@@ -41,9 +41,9 @@ jobs:
       - name: Confrontar amostra efêmera de arquivos públicos e verificar alvos na API
         env:
           CGU_RAP_ARCHIVE_DATE: ${{ inputs.day || '' }}
-          # Coorte de regressão com nove pares ausentes observados; uma das
-          # duas vagas, somente no disparo por alteração deste fluxo.
-          CGU_RAP_FOCUS_DATE: ${{ github.event_name == 'push' && '2025-02-11' || '' }}
+          # Coorte de regressão de históricos confirmados sem catálogo
+          # elegível (run 46100860166); uma das duas vagas no push.
+          CGU_RAP_FOCUS_DATE: ${{ github.event_name == 'push' && '2024-12-19' || '' }}
           CGU_API_KEY: ${{ secrets.CGU_API_KEY }}
         run: |
           set -euo pipefail
