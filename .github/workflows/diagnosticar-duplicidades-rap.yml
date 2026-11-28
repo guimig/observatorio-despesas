@@ -1,4 +1,4 @@
-name: Auditar duplicidades e componentes RAP dirigidos
+name: Auditar inscricoes, cancelamentos e componentes RAP dirigidos
 on:
   workflow_dispatch:
   push:
@@ -33,4 +33,4 @@ jobs:
           CGU_API_KEY: ${{ secrets.CGU_API_KEY }}
         run: |
           set -o pipefail
-          node src/audit-rap-targeted.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+          node src/audit-rap-targeted.mjs --discovery | tee -a "$GITHUB_STEP_SUMMARY"

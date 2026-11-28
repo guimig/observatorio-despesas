@@ -80,3 +80,49 @@ export function mergeInscriptionEvidence(into,from){
  }
  return into;
 }
+
+
+/** Evidência do rótulo, não classificação do evento contábil. Não inferir
+ * cancelamento por anulação, sinal, estorno genérico ou ano do documento. */
+export function rapOperationEvidence(operation){
+ const name=canonical(operation);
+ if(name===null)return 'missing';
+ if(qualifiedRapInscription(name))return 'qualified_inscription';
+ if(name==='inscricao'||/\binscricao\b/.test(name)&&!/\b(estorno|cancelamento|anulacao)\b/.test(name))
+  return 'unqualified_inscription';
+ if(/^(cancelamento|anulacao) (de |dos? )?(rp|restos? a pagar)$/.test(name))
+  return 'qualified_cancellation';
+ if(/^estorno (de |do )?((cancelamento|anulacao|inscricao) (de |dos? )?)?(rp|restos? a pagar)$/.test(name))
+  return 'qualified_reversal';
+ if(/^(anulacao|anulacao (de|do) empenho)$/.test(name))return 'ordinary_annulment_label';
+ if(/\bestorno\b/.test(name))return 'unqualified_reversal';
+ if(/\b(cancelamento|anulacao)\b/.test(name))return 'unqualified_cancellation';
+ return 'other';
+}
+const operationLabels=['qualified_inscription','unqualified_inscription','qualified_cancellation',
+ 'qualified_reversal','ordinary_annulment_label','unqualified_cancellation','unqualified_reversal','other','missing'];
+export function emptyRapOperationEvidence(){
+ return Object.fromEntries(operationLabels.map(k=>[k,{observations:0,years:categories(YEARS),amountSigns:categories(SIGNS)}]));
+}
+export function summarizeRapOperations(events,commitmentYear){
+ const result=emptyRapOperationEvidence();
+ for(const e of events){
+  const row=result[rapOperationEvidence(e.operation)];
+  row.observations++;row.years[dateEvidence(e.date,commitmentYear)]++;
+  row.amountSigns[signEvidence(e.cents)]++;
+ }
+ return result;
+}
+export function mergeRapOperationEvidence(into,from){
+ for(const k of operationLabels){
+  const row=from[k],target=into[k];
+  if(!Number.isSafeInteger(row?.observations)||row.observations<0)throw Error('Contagem de operações inválida');
+  target.observations+=row.observations;
+  for(const [field,keys] of [['years',YEARS],['amountSigns',SIGNS]])for(const label of keys){
+   const n=row[field]?.[label];
+   if(!Number.isSafeInteger(n)||n<0)throw Error('Contagem de operações inválida');
+   target[field][label]+=n;
+  }
+ }
+ return into;
+}

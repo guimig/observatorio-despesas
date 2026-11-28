@@ -463,3 +463,33 @@ Foco de regressão em 2024-12-19 ocupa uma das duas vagas de ZIP no
 push, substituindo amostra de pagamentos já resolvida; manual sem
 data mantém rodízio. Telemetria final inclui consultas adicionais.
 Sem novo cron, saldo ou base; rollback por revert.
+
+
+## Busca de inscrições de 2025 e ajustes documentais — 28/11/2026
+
+Run 46158640332: arquivo 2024-12-19, 12 itens e 15 ocorrências
+coincidentes com o acervo, zero linhas de inscrição sem catálogo/histórico
+correspondente; os três bloqueios anteriores não reapareceram. Não houve
+alvo novo para consulta ou gravação; portanto o novo caminho de recuperação
+de catálogo não foi exercitado contra API real nessa rodada (testes
+sintéticos aprovados). Arquivo 2025-12-19: cinco NEs da coorte vistas,
+nenhuma inscrição identificada. Ausência no ZIP não comprova ausência
+de inscrição. A fonte pode particionar pela última alteração.
+
+A sondagem autenticada somente leitura existente ganha modo --discovery:
+até seis das dez vagas de histórico para origem 2025, com preferência
+por NEs vinculadas a execução de 2026 (prioridade adicional a RP pago
+explícito), itens já conhecidos do catálogo v2 com histórico não consultado
+e itens já consultados sem inscrição. Preserva amostra de controle,
+duplicidades e, quando identificados, rótulos de ajustes. Seleção de
+notas distintas antes de repetir sequenciais, rodízio e sem recuperar
+NE anterior a 2024. Impactos priorizam sinais de cancelamento explícitos
+e origem 2025 dentro de seis documentos. Sem aumento de 48 HTTP/4 min
+ou 4 páginas, sem cron, escrita ou importação de dados. A saída agregada
+distingue inscrições qualificadas/genéricas, cancelamentos/anulações
+explicitamente de RP, estornos explicitamente de RP, anulação ordinária,
+cancelamento/estorno genéricos, outros e ausência. Classificação apenas
+de rótulos; sinais e ano relativo em contagens, nunca baixa, evento SIAFI,
+saldo, modalidade ou exercício de inscrição presumidos. Histórico
+ainda não consultado não entra em comparação de multiplicidade.
+Sem textos livres, valores ou identificadores. Reversão por revert.
