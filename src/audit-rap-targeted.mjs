@@ -6,7 +6,8 @@ import {validateManifest,validateMonth} from './store.mjs';
 import {getCguArray} from './cgu.mjs';
 import {createCguBudget} from './cgu-budget.mjs';
 import {historyUrl,resolveItemMovements} from './item-movements.mjs';
-import {resolvePaymentLinks,resolveLiquidationLinks} from './enrich-cgu.mjs';
+import {resolvePaymentLinks,resolveLiquidationLinks,requestPaymentPage,requestLiquidationPage} from './enrich-cgu.mjs';
+import {emptyRapSchemaEvidence,summarizeRapSchema,mergeRapSchemaEvidence,planRapDetailSamples,auditRapDetailSchema} from './rap-schema-discovery.mjs';
 import {reviewRapItem,isRapInscription,summarizeRapEvidence,IMPACT_FIELDS} from './rap-evidence.mjs';
 import {rapOperationEvidence,emptyRapOperationEvidence,summarizeRapOperations,mergeRapOperationEvidence} from './rap-inscription-review.mjs';
 
@@ -214,7 +215,7 @@ export async function auditTargetHistory(sample,{token,budget,request=getCguArra
    sameUnique?'changed_multiplicity':'changed_content',
   missingStoredSignatures:checked?[...old.keys()].filter(k=>!fresh.has(k)).length:0,
   additionalSignatures:checked?[...fresh.keys()].filter(k=>!old.has(k)).length:0,
-  operationEvidence:summarizeRapOperations(events,year(sample.id)),
+  operationEvidence:summarizeRapOperations(events,year(sample.id)),schemaEvidence:summarizeRapSchema(raw),
   storedInscription:reviewRapItem({movements:sample.stored}),
   freshInscription:reviewRapItem({movements:events}),
   duplicateGroups,rawIdenticalGroups,rawDifferentGroups,extraIdentityFieldGroups,
@@ -223,7 +224,10 @@ export async function auditTargetHistory(sample,{token,budget,request=getCguArra
 const emptyFieldCounts=()=>Object.fromEntries(moneyKeys.map(k=>[k,{positive:0,zero:0,negative:0,unavailable:0}]));
 export async function auditTargetImpact(sample,{token,budget,request}={}){
  const fn=sample.phase===2?resolveLiquidationLinks:resolvePaymentLinks;
- const outcome=await fn(sample.id,{token,budget,limit:4,includeRapComponents:true,...(request?{request}:{})});
+ const source=request||(sample.phase===2?requestLiquidationPage:requestPaymentPage),raw=[];
+ const outcome=await fn(sample.id,{token,budget,limit:4,includeRapComponents:true,request:async(id,p,opts)=>{
+  const rows=await source(id,p,opts);if(Array.isArray(rows))raw.push(...rows);return rows;
+ }});
  if(!outcome.ok)return {cohort:sample.cohort,phase:sample.phase,status:'unavailable',reason:safeReason(outcome.reason)};
  const expected=new Map(sample.links.map(l=>[l.to,l]));
  const fields=emptyFieldCounts();
@@ -243,7 +247,7 @@ export async function auditTargetImpact(sample,{token,budget,request}={}){
  }
  return {cohort:sample.cohort,phase:sample.phase,status:outcome.links.length?'complete':'empty',
   expectedPriorPairs:expected.size,matchedPriorPairs:matched,missingPriorPairs:expected.size-matched,
-  additionalPriorPairs,legacyMatches,legacyDifferences,repeatedPairs:repeated,fields};
+  additionalPriorPairs,legacyMatches,legacyDifferences,repeatedPairs:repeated,fields,schemaEvidence:summarizeRapSchema(raw)};
 }
 export function summarizeTargetAudits(histories,impacts){
  const out={histories:{attempted:histories.length,completed:0,unavailable:0,empty:0,
@@ -299,6 +303,11 @@ async function main(){
   if(plan.impacts[i]&&!budget.stopped())impacts.push(await auditTargetImpact(plan.impacts[i],{token,budget}));
  }
  console.log('Auditoria dirigida RAP (somente contagens): '+JSON.stringify(summarizeTargetAudits(histories,impacts)));
+ const schema={history:emptyRapSchemaEvidence(),liquidation:emptyRapSchemaEvidence(),payment:emptyRapSchemaEvidence()};
+ for(const h of histories)if(h.schemaEvidence)mergeRapSchemaEvidence(schema.history,h.schemaEvidence);
+ for(const i of impacts)if(i.schemaEvidence)mergeRapSchemaEvidence(schema[i.phase===2?'liquidation':'payment'],i.schemaEvidence);
+ const details=await auditRapDetailSchema(planRapDetailSamples(months,{window}),{token,budget});
+ console.log('Sondagem de estrutura RAP (somente contagens): '+JSON.stringify({schema,details}));
  console.log('Orçamento HTTP: '+JSON.stringify(budget.snapshot()));
  if(histories.length+impacts.length===0||(histories.every(x=>x.status==='unavailable')&&impacts.every(x=>x.status==='unavailable')))
   throw Error('Nenhuma consulta concluída');

@@ -493,3 +493,32 @@ de rótulos; sinais e ano relativo em contagens, nunca baixa, evento SIAFI,
 saldo, modalidade ou exercício de inscrição presumidos. Histórico
 ainda não consultado não entra em comparação de multiplicidade.
 Sem textos livres, valores ou identificadores. Reversão por revert.
+
+
+## Sondagem estrutural da modalidade RAP — 28/11/2026
+
+Run 46164540478: 10/10 históricos (seis NEs de 2025), 6/6 documentos
+financeiros; 32 HTTP 200. Nenhuma inscrição nova de 2025, um rótulo
+genérico de cancelamento no mesmo exercício, nenhum cancelamento
+explicitamente RAP ou estorno qualificado, três pares com RP pago
+positivo. Duas duplicidades com linhas brutas idênticas. Na fotografia
+da rodada: 433 pares interanuais, 128 completos, 305 pendentes, 91 NEs
+com inscrições observadas. Não extrapolar a amostra.
+
+A sondagem autenticada passa a examinar estrutura das respostas completas
+de histórico e impactos (sem novas requisições nesses endpoints). No
+orçamento remanescente, até quatro detalhes de dois pares com RP pago
+positivo, origem única e pagamento único, exercícios distintos quando
+possível. Identidade, UG, fase e data validadas pelo normalizador existente.
+Mesma janela total de 48 HTTP/4 min e limite de páginas. Contagens
+fechadas de presença e preenchimento de campos candidatos a modalidade,
+flag processado, exercício de inscrição, evento, conta e identidade de
+lançamento. Rótulos exatos em campos de modalidade recebem apenas
+categorias documentais; valores não reconhecidos e conflitos separados.
+Não interpreta códigos, flags genéricas, datas, textos ou campos
+monetários como modalidade. Examina objeto e objeto empenho imediato,
+não todos os níveis de um esquema desconhecido; ausência na amostra
+não exclui existência em outras fontes ou endpoints. Nunca logs de
+nomes arbitrários, valores, documentos, descrições ou respostas brutas.
+Somente leitura, sem alteração de saldos, cron ou base. Testes de
+regressão e verificação por run após merge; reversão por revert.
