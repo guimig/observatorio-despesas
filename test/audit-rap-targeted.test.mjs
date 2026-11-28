@@ -64,3 +64,43 @@ test('rodízio de inscrições repetidas abrange itens fora da primeira amostra 
  assert.equal(first.histories.length,10);
  assert.equal(new Set([...first.histories,...second.histories].filter(x=>x.cohort==='duplicate').map(x=>x.id)).size,18);
 });
+
+
+test('descoberta reserva vagas para 2025, inclusive histórico não consultado de catálogo v2',()=>{
+ const notes=Array.from({length:8},(_,i)=>'158459264222025NE'+String(i+1).padStart(6,'0'));
+ const pay=Array.from({length:8},(_,i)=>'158459264222026OB'+String(i+1).padStart(6,'0'));
+ const hint=normalizeMovement({...raw,operacao:'CANCELAMENTO DE RP'});
+ const m={documents:[...notes.map(id=>({id,phase:1,itemsDetailVersion:2})),...pay.map(id=>({id,phase:3})),
+  {id:ne,phase:1},{id:ne2,phase:1}],
+  itemsByDocument:{...Object.fromEntries(notes.map((id,i)=>[id,[i%2?{seq:1,historyChecked:true,movements:[]}:{seq:1}]])),
+   [ne]:[{seq:1,historyChecked:true,movements:[event,event]}],
+   [ne2]:[{seq:1,historyChecked:true,movements:[event,hint]}]},
+  relations:notes.map((id,i)=>({from:pay[i],to:id,cents:10000,impactComponents:{rpPaidCents:10000,repeatedRows:0}}))};
+ const p=planTargetedRap([m],{historyLimit:10,impactLimit:6,discovery:true,window:0});
+ assert.equal(p.counts.selectedSearch2025,6);
+ assert.equal(p.counts.selectedSearch2025Notes,6);
+ assert.ok(p.counts.selectedSearch2025Unchecked>0);
+ assert.equal(p.counts.selectedAdjustmentHistories,1);
+ assert.ok(p.counts.selectedDuplicateHistories>0);
+ assert.equal(p.counts.selectedOrigin2025ImpactDocuments,6);
+ assert.ok(p.histories.length<=10&&p.impacts.length<=6);
+ assert.equal(new Set(p.histories.map(x=>x.id+'/'+x.seq)).size,p.histories.length);
+ assert.ok(!JSON.stringify(p.counts).includes(notes[0]));
+});
+test('sondagem distingue rótulos de cancelamento, anulação e estorno sem presumir baixa',async()=>{
+ const e=await auditTargetHistory({id:ne,seq:1,cohort:'search_2025_unchecked',stored:[],storedChecked:false},{
+  token:'fake',request:async u=>new URL(u).searchParams.get('pagina')==='1'?
+   ['CANCELAMENTO DE RP','ANULACAO','ESTORNO DE CANCELAMENTO DE RP','CANCELAMENTO','ESTORNO'].map(operacao=>({...raw,operacao})):[]});
+ assert.equal(e.historyComparison,'not_checked');assert.equal(e.storedMovements,null);
+ assert.equal(e.operationEvidence.qualified_cancellation.observations,1);
+ assert.equal(e.operationEvidence.ordinary_annulment_label.observations,1);
+ assert.equal(e.operationEvidence.qualified_reversal.observations,1);
+ assert.equal(e.operationEvidence.unqualified_cancellation.observations,1);
+ assert.equal(e.operationEvidence.unqualified_reversal.observations,1);
+ assert.equal(e.additionalSignatures,0);
+ const summary=summarizeTargetAudits([e],[]);
+ assert.equal(summary.histories.notPreviouslyChecked,1);
+ assert.equal(summary.histories.operationEvidence.qualified_cancellation.amountSigns.positive,1);
+ assert.equal(summary.histories.byCohort.search_2025_unchecked.operationEvidence.qualified_reversal.years.following,1);
+ assert.ok(!JSON.stringify(summary).includes(ne));
+});

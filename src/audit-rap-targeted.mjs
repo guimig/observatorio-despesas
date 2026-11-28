@@ -8,6 +8,7 @@ import {createCguBudget} from './cgu-budget.mjs';
 import {historyUrl,resolveItemMovements} from './item-movements.mjs';
 import {resolvePaymentLinks,resolveLiquidationLinks} from './enrich-cgu.mjs';
 import {reviewRapItem,isRapInscription,summarizeRapEvidence,IMPACT_FIELDS} from './rap-evidence.mjs';
+import {rapOperationEvidence,emptyRapOperationEvidence,summarizeRapOperations,mergeRapOperationEvidence} from './rap-inscription-review.mjs';
 
 const NE=/^158459\d{5}20\d{2}NE\d{6}$/;
 const DOC=/^158459\d{5}20\d{2}(NS|OB|DF)\d{6}$/;
@@ -35,7 +36,7 @@ const safeReason=value=>reasons.has(value)?value:'other_failure';
 
 /** Escolhe primeiro duplicidades conhecidas, depois inscrições não repetidas.
  * Só usa proprietários únicos, não procura exercício anterior a 2024. */
-export function planTargetedRap(months,{historyLimit=10,impactLimit=6,window=0}={}){
+export function planTargetedRap(months,{historyLimit=10,impactLimit=6,window=0,discovery=false}={}){
  if(!Number.isSafeInteger(historyLimit)||historyLimit<1||historyLimit>12||
     !Number.isSafeInteger(impactLimit)||impactLimit<1||impactLimit>8||
     !Number.isSafeInteger(window)||window<0)throw Error('Limites inválidos');
@@ -44,18 +45,31 @@ export function planTargetedRap(months,{historyLimit=10,impactLimit=6,window=0}=
   if(!owners.has(d.id))owners.set(d.id,[]);
   owners.get(d.id).push({doc:d,month:m});
  }
- const histories=[],search2025=[],knownNotes=new Set(),duplicateNotes=new Set();
- const linked2025=new Set(months.flatMap(m=>(m.relations||[]).filter(l=>scope(l.to)&&year(l.to)===2025&&year(l.from)>2025).map(l=>l.to)));
+ const histories=[],search2025=[],adjustments=[],knownNotes=new Set(),duplicateNotes=new Set();
+ const links2025=months.flatMap(m=>(m.relations||[]).filter(l=>scope(l.to)&&year(l.to)===2025&&year(l.from)>2025));
+ const linked2025=new Set(links2025.map(l=>l.to));
+ const paid2025=new Set(links2025.filter(l=>Number.isSafeInteger(l.impactComponents?.rpPaidCents)&&l.impactComponents.rpPaidCents>0&&l.impactComponents.repeatedRows===0).map(l=>l.to));
+ const adjustmentLabels=new Set(['qualified_cancellation','qualified_reversal','unqualified_cancellation','unqualified_reversal']);
  for(const [id,entries] of owners){
   if(!scope(id)||entries.length!==1||entries[0].doc.phase!==1)continue;
   const items=entries[0].month.itemsByDocument?.[id]||[];
   if(new Set(items.map(i=>i.seq)).size!==items.length)continue;
   for(const item of items){
-   if(item.historyChecked!==true||!Number.isSafeInteger(item.seq)||item.seq<1||item.seq>100000)continue;
+   if(!Number.isSafeInteger(item.seq)||item.seq<1||item.seq>100000)continue;
+   const checked=item.historyChecked===true&&Array.isArray(item.movements);
+   if(!checked){
+    if(discovery&&year(id)===2025&&linked2025.has(id)&&entries[0].doc.itemsDetailVersion===2)
+     search2025.push({id,seq:item.seq,stored:[],storedChecked:false,cohort:'search_2025_unchecked',
+      linked:true,paid:paid2025.has(id)});
+    continue;
+   }
    const review=reviewRapItem(item);
+   if(discovery&&item.movements.some(e=>adjustmentLabels.has(rapOperationEvidence(e.operation))))
+    adjustments.push({id,seq:item.seq,stored:item.movements,cohort:'adjustment_hint',
+     rank:item.movements.some(e=>['qualified_cancellation','qualified_reversal'].includes(rapOperationEvidence(e.operation)))?0:1});
    if(!review.observations){
-    if(year(id)===2025&&Array.isArray(item.movements))search2025.push({id,seq:item.seq,stored:item.movements,
-      cohort:'search_2025',linked:linked2025.has(id)});
+    if(year(id)===2025)search2025.push({id,seq:item.seq,stored:item.movements,
+      cohort:'search_2025',linked:linked2025.has(id),paid:paid2025.has(id)});
     continue;
    }
    knownNotes.add(id);
@@ -75,14 +89,57 @@ export function planTargetedRap(months,{historyLimit=10,impactLimit=6,window=0}=
  };
  // Uma pequena reserva de busca de inscrições ainda não identificadas em
  // NEs de 2025; preferir vínculos explícitos com execução de 2026.
- const searchQuota=historyLimit>=4?Math.min(2,search2025.length):0;
+ const searchQuota=discovery?Math.min(historyLimit>=4?Math.max(1,Math.floor(historyLimit*.6)):1,search2025.length):
+  historyLimit>=4?Math.min(2,search2025.length):0;
  const controlQuota=controls.length&&historyLimit>1?1:0;
  const search=search2025.sort((a,b)=>Number(b.linked)-Number(a.linked)||a.id.localeCompare(b.id)||a.seq-b.seq);
  const linkedSearch=search.filter(x=>x.linked),otherSearch=search.filter(x=>!x.linked);
- const searchChosen=[...rotate(linkedSearch,searchQuota),...rotate(otherSearch,searchQuota)].slice(0,searchQuota)
-  .map(({linked,...x})=>x);
- const chosen=rotate(duplicates,historyLimit-controlQuota-searchChosen.length);
- chosen.push(...searchChosen,...rotate(controls,historyLimit-chosen.length-searchChosen.length));
+ let searchChosen;
+ if(discovery){
+  // Amostrar notas distintas antes de repetir sequenciais. Rotacionar em
+  // estratos de evidência sem tratar vínculo temporal como inscrição.
+  const pool=[...rotate(linkedSearch.filter(x=>x.paid),linkedSearch.filter(x=>x.paid).length?1:0),
+   ...rotate(linkedSearch.filter(x=>!x.paid),linkedSearch.filter(x=>!x.paid).length?1:0)];
+  const ordered=[...pool,...rotate(linkedSearch,Math.min(searchQuota,linkedSearch.length)),
+   ...rotate(otherSearch,Math.min(searchQuota,otherSearch.length)),...linkedSearch,...otherSearch];
+  const picked=new Set(),notes=new Set();searchChosen=[];
+  const pick=x=>{const k=x.id+'/'+x.seq;if(!picked.has(k)&&searchChosen.length<searchQuota){
+   picked.add(k);notes.add(x.id);searchChosen.push(x);
+  }};
+  // Incluir histórico ainda não consultado e controle já consultado quando
+  // há vagas, sem inventar catálogo; o restante segue estratos/rodízio.
+  if(searchQuota>=2){
+   const pending=linkedSearch.filter(x=>x.storedChecked===false);
+   const checked=linkedSearch.filter(x=>x.storedChecked!==false);
+   for(const cohort of [pending,checked]){const x=rotate(cohort,1)[0];if(x)pick(x);}
+  }
+  for(const x of ordered)if(!notes.has(x.id))pick(x);
+  for(const x of ordered)pick(x);
+ }else searchChosen=[...rotate(linkedSearch,searchQuota),...rotate(otherSearch,searchQuota)].slice(0,searchQuota);
+ searchChosen=searchChosen.map(({linked,paid,...x})=>x);
+ const chosen=[];
+ if(discovery){
+  chosen.push(...searchChosen);
+  const used=new Set(chosen.map(x=>x.id+'/'+x.seq));
+  const eligible=adjustments.filter(x=>!used.has(x.id+'/'+x.seq));
+  const ranked=[...rotate(eligible.filter(x=>x.rank===0),1),...rotate(eligible.filter(x=>x.rank===1),1)];
+  if(chosen.length<historyLimit-controlQuota&&ranked.length){
+   const {rank,...sample}=ranked[0];chosen.push(sample);used.add(sample.id+'/'+sample.seq);
+  }
+  const remaining=Math.max(0,historyLimit-chosen.length-controlQuota);
+  for(const x of rotate(duplicates.filter(x=>!used.has(x.id+'/'+x.seq)),remaining)){
+   chosen.push(x);used.add(x.id+'/'+x.seq);
+  }
+  chosen.push(...rotate(controls.filter(x=>!used.has(x.id+'/'+x.seq)),historyLimit-chosen.length));
+  // Se sobra vaga, não abandonar outros controles conhecidos.
+  for(const x of [...duplicates,...controls]){
+   if(chosen.length>=historyLimit)break;
+   if(!chosen.some(y=>y.id===x.id&&y.seq===x.seq))chosen.push(x);
+  }
+ }else{
+  chosen.push(...rotate(duplicates,historyLimit-controlQuota-searchChosen.length));
+  chosen.push(...searchChosen,...rotate(controls,historyLimit-chosen.length-searchChosen.length));
+ }
  const candidates=[];
  for(const [id,entries] of owners){
   if(entries.length!==1||!DOC.test(id))continue;
@@ -93,10 +150,17 @@ export function planTargetedRap(months,{historyLimit=10,impactLimit=6,window=0}=
   if(!links.length)continue;
   const rank=links.some(l=>duplicateNotes.has(l.to))?0:links.some(l=>knownNotes.has(l.to))?1:2;
   candidates.push({id,phase:doc.phase,links,rank,
+   origin2025:links.some(l=>year(l.to)===2025),
+   cancellationHint:links.some(l=>Number.isSafeInteger(l.impactComponents?.rpCancelledCents)&&l.impactComponents.rpCancelledCents!==0),
    cohort:rank===0?'linked_duplicate':rank===1?'linked_inscription':'other_interannual'});
  }
  candidates.sort((a,b)=>a.rank-b.rank||b.id.slice(11,15).localeCompare(a.id.slice(11,15))||a.id.localeCompare(b.id));
- const groups=[2,3].map(phase=>[0,1,2].flatMap(rank=>{
+ const groups=discovery?[2,3].map(phase=>{
+  const pool=candidates.filter(x=>x.phase===phase);
+  const ordered=[...rotate(pool.filter(x=>x.cancellationHint),1),...rotate(pool.filter(x=>x.origin2025),1),
+   ...rotate(pool.filter(x=>x.origin2025),Math.ceil(impactLimit/2)),...rotate(pool,Math.ceil(impactLimit/2)),...pool];
+  return [...new Map(ordered.map(x=>[x.id,x])).values()];
+ }):[2,3].map(phase=>[0,1,2].flatMap(rank=>{
   const group=candidates.filter(x=>x.phase===phase&&x.rank===rank);
   return rotate(group,group.length?1:0).concat(group.length?group.slice((window%group.length)+1).concat(group.slice(0,window%group.length)):[]);
  })),impacts=[];
@@ -105,7 +169,11 @@ export function planTargetedRap(months,{historyLimit=10,impactLimit=6,window=0}=
  }
  return {histories:chosen,impacts,counts:{knownNotes:knownNotes.size,duplicateNotes:duplicateNotes.size,
   candidateHistories:histories.length,duplicateHistories:duplicates.length,search2025Candidates:search2025.length,
-  selectedSearch2025:searchChosen.length,
+  selectedSearch2025:searchChosen.length,selectedSearch2025Unchecked:searchChosen.filter(x=>x.storedChecked===false).length,
+  selectedSearch2025Notes:new Set(searchChosen.map(x=>x.id)).size,
+  adjustmentCandidates:adjustments.length,selectedAdjustmentHistories:chosen.filter(x=>x.cohort==='adjustment_hint').length,
+  selectedOrigin2025ImpactDocuments:impacts.filter(x=>x.origin2025).length,
+  selectedCancellationHintImpactDocuments:impacts.filter(x=>x.cancellationHint).length,
   selectedHistories:chosen.length,selectedDuplicateHistories:chosen.filter(x=>x.cohort==='duplicate').length,
   candidateImpactDocuments:candidates.length,selectedImpactDocuments:impacts.length}};
 }
@@ -122,6 +190,7 @@ export async function auditTargetHistory(sample,{token,budget,request=getCguArra
   }});
  if(!result.ok)return {cohort:sample.cohort,status:'unavailable',reason:safeReason(result.reason)};
  const events=result.movements;
+ const checked=sample.storedChecked!==false;
  const old=multiset(sample.stored),fresh=multiset(events);
  const groups=new Map();
  for(let i=0;i<events.length;i++){
@@ -140,11 +209,12 @@ export async function auditTargetHistory(sample,{token,budget,request=getCguArra
     .map(r=>rawKey(r[k]))).size>1))extraIdentityFieldGroups++;
  }
  const sameUnique=old.size===fresh.size&&[...old.keys()].every(k=>fresh.has(k));
- return {cohort:sample.cohort,status:events.length?'complete':'empty',storedMovements:sample.stored.length,
-  observedMovements:events.length,historyComparison:sameCounts(old,fresh)?'same_multiset':
+ return {cohort:sample.cohort,status:events.length?'complete':'empty',storedMovements:checked?sample.stored.length:null,
+  observedMovements:events.length,historyComparison:!checked?'not_checked':sameCounts(old,fresh)?'same_multiset':
    sameUnique?'changed_multiplicity':'changed_content',
-  missingStoredSignatures:[...old.keys()].filter(k=>!fresh.has(k)).length,
-  additionalSignatures:[...fresh.keys()].filter(k=>!old.has(k)).length,
+  missingStoredSignatures:checked?[...old.keys()].filter(k=>!fresh.has(k)).length:0,
+  additionalSignatures:checked?[...fresh.keys()].filter(k=>!old.has(k)).length:0,
+  operationEvidence:summarizeRapOperations(events,year(sample.id)),
   storedInscription:reviewRapItem({movements:sample.stored}),
   freshInscription:reviewRapItem({movements:events}),
   duplicateGroups,rawIdenticalGroups,rawDifferentGroups,extraIdentityFieldGroups,
@@ -177,18 +247,20 @@ export async function auditTargetImpact(sample,{token,budget,request}={}){
 }
 export function summarizeTargetAudits(histories,impacts){
  const out={histories:{attempted:histories.length,completed:0,unavailable:0,empty:0,
-  sameMultiset:0,changedMultiplicity:0,changedContent:0,duplicateGroups:0,
+  sameMultiset:0,changedMultiplicity:0,changedContent:0,notPreviouslyChecked:0,operationEvidence:emptyRapOperationEvidence(),duplicateGroups:0,
   rawIdenticalGroups:0,rawDifferentGroups:0,extraIdentityFieldGroups:0,missingStoredSignatures:0,
   additionalSignatures:0,byCohort:{},reasons:{}},impacts:{attempted:impacts.length,
   completed:0,unavailable:0,empty:0,matchedPriorPairs:0,missingPriorPairs:0,additionalPriorPairs:0,
   legacyMatches:0,legacyDifferences:0,repeatedPairs:0,fields:emptyFieldCounts(),byPhase:{},reasons:{}}};
  for(const r of histories){
   const h=out.histories,c=h.byCohort[r.cohort]||={attempted:0,completed:0,unavailable:0,empty:0,
-   repeatedInscriptionObservations:0,inscriptionObservations:0};
+   repeatedInscriptionObservations:0,inscriptionObservations:0,operationEvidence:emptyRapOperationEvidence()};
   c.attempted++;
   if(r.status==='unavailable'){h.unavailable++;c.unavailable++;h.reasons[r.reason]=(h.reasons[r.reason]||0)+1;continue;}
   h.completed++;c.completed++;if(r.status==='empty'){h.empty++;c.empty++;}
-  h[r.historyComparison==='same_multiset'?'sameMultiset':r.historyComparison==='changed_multiplicity'?'changedMultiplicity':'changedContent']++;
+  h[r.historyComparison==='not_checked'?'notPreviouslyChecked':r.historyComparison==='same_multiset'?'sameMultiset':r.historyComparison==='changed_multiplicity'?'changedMultiplicity':'changedContent']++;
+  mergeRapOperationEvidence(h.operationEvidence,r.operationEvidence);
+  mergeRapOperationEvidence(c.operationEvidence,r.operationEvidence);
   for(const k of ['duplicateGroups','rawIdenticalGroups','rawDifferentGroups','extraIdentityFieldGroups','missingStoredSignatures','additionalSignatures'])h[k]+=r[k];
   c.repeatedInscriptionObservations+=r.freshInscription.repeated;
   c.inscriptionObservations+=r.freshInscription.observations;
@@ -213,7 +285,7 @@ async function main(){
   months.push(validateMonth(JSON.parse(await readFile(join(root,'data/months',month+'.json'),'utf8'))));
  const runNumber=Number(process.env.GITHUB_RUN_NUMBER||0);
  const window=Number.isSafeInteger(runNumber)&&runNumber>=0?runNumber:0;
- const plan=planTargetedRap(months,{window});
+ const plan=planTargetedRap(months,{window,discovery:process.argv.includes('--discovery')});
  console.log('Cobertura RAP canônica (somente contagens): '+JSON.stringify(summarizeRapEvidence(months)));
  console.log('Plano dirigido RAP (somente contagens): '+JSON.stringify(plan.counts));
  if(process.argv.includes('--dry-run'))return;

@@ -49,3 +49,18 @@ test('agregação soma categorias fechadas, não dados individuais',()=>{
  assert.throws(()=>addInscriptionEvidence(one,{label:'CPF',year:'following',amountSign:'positive'}));
  assert.throws(()=>mergeInscriptionEvidence(one,{candidateMovements:1,labels:{exact:-1}}));
 });
+
+
+test('rótulos de ajustes RAP são estritos e sinais não mudam sua classe documental',async()=>{
+ const {rapOperationEvidence,summarizeRapOperations}=await import('../src/rap-inscription-review.mjs');
+ for(const [label,kind] of [
+  ['Cancelamento de Restos a Pagar','qualified_cancellation'],['Anulação de RP','qualified_cancellation'],
+  ['Estorno de Cancelamento de RP','qualified_reversal'],['Estorno de Inscrição em RP','unqualified_reversal'],
+  ['Anulação','ordinary_annulment_label'],['Anulação de empenho','ordinary_annulment_label'],
+  ['Cancelamento','unqualified_cancellation'],['Cancelamento de contrato RP','unqualified_cancellation'],
+  ['Inscrição','unqualified_inscription'],['Inscrição em RP','qualified_inscription']])
+  assert.equal(rapOperationEvidence(label),kind,label);
+ const r=summarizeRapOperations([{operation:'ANULACAO',date:'2026-01-01',cents:-100}],2025);
+ assert.equal(r.ordinary_annulment_label.amountSigns.negative,1);
+ assert.equal(r.qualified_cancellation.observations,0);
+});
