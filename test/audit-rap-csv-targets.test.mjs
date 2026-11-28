@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {validateCsvPlan,auditCsvTargets,planConfirmedCsvRecovery,fetchMissingPaymentDetails} from '../src/audit-rap-csv-targets.mjs';
+import {validateCsvPlan,auditCsvTargets,planConfirmedCsvRecovery,fetchMissingPaymentDetails,fetchMissingHistoryCatalogs} from '../src/audit-rap-csv-targets.mjs';
 import {emptyMonth,applyDocumentEnrichment,validateMonth,applyTargetedDocument} from '../src/store.mjs';
 const ne='158459264222025NE000001',ob='158459264222026OB000001';
 const event={date:'2026-01-10',operation:'inscricao em rp',quantity:'1.00',unitPrice:'100.000',cents:10000,count:2};
@@ -198,4 +198,65 @@ test('diagnóstico diferencia conflito legado de complemento não confirmado e r
   const p=planConfirmedCsvRecovery(months,confirmed,dateNow);
   assert.equal(p.tasks.length,0);assert.equal(p.summary.paymentGapReasons[reason],1);
  }
+});
+
+
+function catalogFixture(){
+ const {months,confirmed}=recoveryFixture(),m=months[1];
+ confirmed.impacts=[];
+ delete m.documents[0].itemsDetailVersion;
+ delete m.itemsByDocument;
+ const items=[{seq:1,cents:10000},{seq:2,cents:2000,description:'Item complementar'}];
+ return {months,confirmed,items,catalogs:new Map([[ne,items]])};
+}
+test('catálogo ausente recupera todos os itens API e histórico confirmado em um checkpoint',()=>{
+ const {months,confirmed,catalogs}=catalogFixture(),before=JSON.stringify(months);
+ const p=planConfirmedCsvRecovery(months,confirmed,dateNow,new Map(),catalogs);
+ assert.equal(p.tasks.length,1);assert.equal(p.summary.catalogsAdded,1);
+ assert.equal(p.summary.historiesAdded,1);assert.equal(p.summary.historiesWithCatalogAdded,1);
+ const task=p.tasks[0],saved=applyDocumentEnrichment(months[1],task.id,task.result,dateNow).data;
+ assert.equal(saved.documents[0].itemsDetailVersion,2);
+ assert.equal(saved.documents[0].cents,10000);
+ assert.deepEqual(saved.coverage,months[1].coverage);
+ assert.equal(saved.itemsByDocument[ne].length,2);
+ assert.equal(saved.itemsByDocument[ne][0].movements.length,2);
+ assert.equal(saved.itemsByDocument[ne][1].historyChecked,undefined);
+ validateMonth(saved);assert.equal(JSON.stringify(months),before);
+ assert.equal(planConfirmedCsvRecovery([months[0],saved],confirmed,dateNow,new Map(),catalogs).tasks.length,0);
+});
+test('complementa catálogo v2 sem alterar sequenciais e históricos existentes',()=>{
+ const {months,confirmed,items,catalogs}=catalogFixture(),m=months[1];
+ m.documents[0].itemsDetailVersion=2;
+ const old={seq:2,cents:2000,description:'Item complementar',historyChecked:true,movements:[],historyCheckedAt:'2026-11-26'};
+ m.itemsByDocument={[ne]:[old]};
+ const p=planConfirmedCsvRecovery(months,confirmed,dateNow,new Map(),catalogs);
+ assert.equal(p.summary.catalogsAdded,1);
+ const saved=applyDocumentEnrichment(m,ne,p.tasks[0].result,dateNow).data;
+ assert.deepEqual(saved.itemsByDocument[ne][1],old);
+ for(const bad of [[items[0]],[items[0],{...items[1],cents:2001}],
+   [items[0],items[0],items[1]],[items[1]]]){
+  const q=planConfirmedCsvRecovery(months,confirmed,dateNow,new Map(),new Map([[ne,bad]]));
+  assert.equal(q.tasks.length,0);assert.equal(q.summary.skipped.catalog_or_history_conflict,1);
+ }
+});
+test('consulta dirigida agrupa por NE, rejeita origem ambígua e sequencial não retornado',async()=>{
+ const {months,confirmed,items}=catalogFixture();
+ let calls=0;
+ const itemResolver=async(id,opts)=>{calls++;assert.equal(id,ne);assert.equal(opts.limit,4);return {ok:true,items};};
+ const r=await fetchMissingHistoryCatalogs(months,confirmed,{itemResolver});
+ assert.equal(r.report.verified,1);assert.equal(calls,1);
+ const missing=await fetchMissingHistoryCatalogs(months,confirmed,{itemResolver:async()=>({ok:true,items:[items[1]]})});
+ assert.equal(missing.report.missingSequence,1);assert.equal(missing.catalogs.size,0);
+ const absent=await fetchMissingHistoryCatalogs([months[0]],confirmed,{itemResolver});
+ assert.equal(absent.report.originMissing,1);assert.equal(calls,1);
+ const duplicate=await fetchMissingHistoryCatalogs([...months,months[1]],confirmed,{itemResolver});
+ assert.equal(duplicate.report.originAmbiguous,1);assert.equal(calls,1);
+ const stopped=await fetchMissingHistoryCatalogs(months,confirmed,{itemResolver,budget:{stopped:()=>true}});
+ assert.equal(stopped.report.attempted,0);assert.equal(calls,1);
+ assert.ok(!JSON.stringify(r.report).includes(ne));
+});
+test('não cria catálogo quando sequencial confirmado já está presente no catálogo v2',async()=>{
+ const {months,confirmed}=recoveryFixture();
+ const r=await fetchMissingHistoryCatalogs(months,confirmed,{itemResolver:async()=>{throw Error('não consultar');}});
+ assert.equal(r.report.attempted,0);
 });

@@ -432,3 +432,34 @@ Não se presume a causa de oscilações em componentes já recuperados;
 a proteção incide nas reconsultas dirigidas, não substitui auditoria
 de atualização de listagens. Sem novo cron, base ou saldo.
 Reversão por revert, três regressões adicionais.
+
+
+## Recuperação dirigida de catálogos — 28/11/2026
+
+Run 46141589359 (PR #208): 430 pares interanuais, 128 completos, 302
+pendentes, 91 NEs com inscrição, 93 itens, 126 ocorrências, 33
+repetições. 18 documentos priorizados, 13 com evidência explícita
+e potencial de fechar a última lacuna de impacto em 5 casos.
+Nenhuma NE homologada; cobertura diária parcial em todos os 218
+candidatos no planejamento da rodada. 240 HTTP 200; sem ampliar cotas.
+
+No run 46100860166, quatro históricos tiveram multiconjunto CSV/API
+coincidente; um foi incorporado e três bloqueados por origem/catalogo
+inelegível. O motivo antigo não discrimina falta da NE de falta
+de catálogo. A nova rotina distingue origem ausente/ambígua,
+catálogo/sequencial ausente, resposta incompleta e conflito.
+Após confronto do histórico, consulta lista integral de itens da
+NE já localizada de forma única, fase 1, quando falta catálogo v2
+ou sequencial. Até quatro NEs, quatro páginas por consulta,
+no mesmo orçamento de 48 requisições/4 minutos. Não recupera NE
+ausente nesta etapa. Preserva todos os sequenciais e campos antigos
+(conflito ou omissão bloqueia), históricos previamente consultados,
+valor/documento/cobertura. Exige todos os sequenciais confirmados
+no catálogo retornado; grava catálogo integral e históricos inéditos
+em uma única operação atômica do JSON mensal. Itens complementares
+sem histórico consultado permanecem pendentes. Nunca importa valores
+ou descrições do CSV nem cria sequencial a partir de inscrição.
+Foco de regressão em 2024-12-19 ocupa uma das duas vagas de ZIP no
+push, substituindo amostra de pagamentos já resolvida; manual sem
+data mantém rodízio. Telemetria final inclui consultas adicionais.
+Sem novo cron, saldo ou base; rollback por revert.

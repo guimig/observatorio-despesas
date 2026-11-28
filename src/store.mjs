@@ -6,7 +6,7 @@ import { UG, CGU_NATURE_FIELDS } from './cgu.mjs';
 import { publicItemDescription } from './enrich-cgu.mjs';
 import {publicNarrativeText} from './public-narrative.mjs';
 import {officialDecimal,movementClass} from './item-movements.mjs';
-import {validateImpactComponents} from './rap-evidence.mjs';
+import {validateImpactComponents,isRapInscription} from './rap-evidence.mjs';
 import {inScopeRelatedDocument,validRelatedPair} from '../assets/trajectory.js';
 
 export const VERSION = 1;
@@ -561,6 +561,43 @@ export function applyDocumentEnrichment(existing,id,result,now=new Date()){
     next.relations.push(...structuredClone(result.links));
     next.relations.sort((a,b)=>a.from.localeCompare(b.from)||
       a.to.localeCompare(b.to)||a.cents-b.cents);
+  }else if(result.kind==='confirmedCatalogHistories'){
+    // Um único checkpoint atômico. Catálogo completo da API, não itens
+    // reconstruídos do CSV. Preenche lacunas, nunca retifica registro antigo.
+    if(target.phase!==1||!NE_RE.test(id)||Number(id.slice(11,15))<2024||
+       !Array.isArray(result.items)||!result.items.length||!Array.isArray(result.histories)||
+       !result.histories.length||result.histories.length>4||!DATE_RE.test(result.checkedAt))
+      throw Error('Recuperação de catálogo/histórico inválida');
+    const previous=next.itemsByDocument?.[id]||[],fresh=new Map();
+    const historyKeys=new Set(['historyChecked','historyCheckedAt','movements']);
+    for(const item of result.items){
+      if(!item||fresh.has(item.seq)||Object.keys(item).some(k=>historyKeys.has(k)))
+        throw Error('Catálogo autenticado ambíguo');
+      fresh.set(item.seq,structuredClone(item));
+    }
+    for(const old of previous){
+      const item=fresh.get(old.seq);
+      if(!item||Object.entries(old).some(([k,v])=>!historyKeys.has(k)&&item[k]!==v))
+        throw Error('Catálogo diverge de item previamente armazenado');
+      // Preservar integralmente metadados e históricos conhecidos.
+      fresh.set(old.seq,{...item,...old});
+    }
+    if(target.itemsDetailVersion===2&&result.histories.every(h=>previous.some(i=>i.seq===h.seq)))
+      throw Error('Catálogo já disponível; usar recuperação de histórico');
+    const seen=new Set();
+    for(const h of result.histories){
+      const item=fresh.get(h.seq);
+      if(!item||seen.has(h.seq)||item.historyChecked===true||
+        !Array.isArray(h.movements)||!h.movements.some(isRapInscription))
+        throw Error('Histórico sem sequencial confirmado ou já consultado');
+      seen.add(h.seq);
+      item.historyChecked=true;item.historyCheckedAt=result.checkedAt;
+      item.movements=structuredClone(h.movements);
+    }
+    next.itemsByDocument||={};
+    next.itemsByDocument[id]=[...fresh.values()].sort((a,b)=>a.seq-b.seq);
+    next.itemsByDocument=Object.fromEntries(Object.entries(next.itemsByDocument).sort(([a],[b])=>a.localeCompare(b)));
+    target.itemsDetailVersion=2;
   }else if(result.kind==='items'){
     if(target.phase!==1||!Array.isArray(result.items))throw Error('Itens de empenho inválidos');
     next.itemsByDocument ||= {};

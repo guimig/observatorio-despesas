@@ -7,7 +7,7 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createCguBudget} from './cgu-budget.mjs';
 import {resolveItemMovements} from './item-movements.mjs';
-import {resolvePaymentLinks,resolveLiquidationLinks} from './enrich-cgu.mjs';
+import {resolvePaymentLinks,resolveLiquidationLinks,resolveItems} from './enrich-cgu.mjs';
 import {isRapInscription,IMPACT_FIELDS,validateImpactComponents} from './rap-evidence.mjs';
 import {validateManifest,validateMonth,applyDocumentEnrichment,persistEnrichment,validatePublishedData,applyTargetedDocument,persistTargetedPaymentWithLinks} from './store.mjs';
 import {fetchCguDocumentDetail,normalizeRelatedFinancialDetail} from './recover-cgu-originals.mjs';
@@ -182,13 +182,50 @@ export async function fetchMissingPaymentDetails(months,confirmed,{token,budget,
  return {details,report};
 }
 
+/** Uma consulta completa de catálogo por NE já coletada, apenas quando
+ * existe histórico qualificado confrontado e falta catálogo v2/sequencial.
+ * Limites compartilham o orçamento dos impactos; nenhum identificador em logs. */
+export async function fetchMissingHistoryCatalogs(months,confirmed,{token,budget,itemResolver=resolveItems}={}){
+ const owners=new Map(),groups=new Map(),catalogs=new Map();
+ const report={eligible:0,attempted:0,verified:0,unavailable:0,missingSequence:0,
+  originMissing:0,originAmbiguous:0};
+ for(const m of months)for(const d of m.documents){
+  if(!owners.has(d.id))owners.set(d.id,[]);
+  owners.get(d.id).push({doc:d,month:m});
+ }
+ for(const h of confirmed.histories){
+  if(!valid(h.id,NE)||!Array.isArray(h.movements)||!h.movements.some(isRapInscription))continue;
+  if(!groups.has(h.id))groups.set(h.id,[]);
+  groups.get(h.id).push(h);
+ }
+ for(const [id,hs] of groups){
+  const rows=owners.get(id)||[];
+  if(!rows.length){report.originMissing++;continue;}
+  if(rows.length!==1||rows[0].doc.phase!==1){report.originAmbiguous++;continue;}
+  const {doc,month}=rows[0],items=month.itemsByDocument?.[id]||[];
+  const missing=hs.some(h=>doc.itemsDetailVersion!==2||!items.some(i=>i.seq===h.seq));
+  if(!missing||hs.every(h=>items.some(i=>i.seq===h.seq&&i.historyChecked===true)))continue;
+  report.eligible++;
+  if(report.attempted>=4||budget?.stopped())continue;
+  report.attempted++;
+  try{
+   const result=await itemResolver(id,{token,budget,limit:4});
+   if(!result.ok||!Array.isArray(result.items)||!result.items.length||
+     new Set(result.items.map(i=>i.seq)).size!==result.items.length){report.unavailable++;continue;}
+   if(!hs.every(h=>result.items.some(i=>i.seq===h.seq))){report.missingSequence++;continue;}
+   catalogs.set(id,result.items);report.verified++;
+  }catch{report.unavailable++;}
+ }
+ return {catalogs,report};
+}
+
 /** Plano de enriquecimento estritamente aditivo; nenhuma retificação.
  * Reutiliza o validador e o gravador canônico. Todos os documentos e pares
  * legados devem continuar idênticos em identidade/centavos. */
-export function planConfirmedCsvRecovery(months,confirmed,now=new Date(),details=new Map()){
+export function planConfirmedCsvRecovery(months,confirmed,now=new Date(),details=new Map(),catalogs=new Map()){
  const working=new Map(),owners=new Map(),tasks=[];
  const summary={historiesEligible:confirmed.histories.length,impactsEligible:confirmed.impacts.length,
-  historiesAdded:0,impactsAdded:0,paymentPairsAdded:0,paymentDocumentsAdded:0,
+  historiesAdded:0,catalogsAdded:0,historiesWithCatalogAdded:0,impactsAdded:0,paymentPairsAdded:0,paymentDocumentsAdded:0,
   paymentGapDocuments:0,paymentGapReasons:{},skipped:{},monthsChanged:0};
  const skip=reason=>summary.skipped[reason]=(summary.skipped[reason]||0)+1;
  for(const m of months){
@@ -211,12 +248,32 @@ export function planConfirmedCsvRecovery(months,confirmed,now=new Date(),details
   working.set(m.month,outcome.data);changed.add(m.month);
   tasks.push({month:m.month,id,result});return true;
  };
+ // Catálogo e históricos confirmados entram na mesma transação mensal.
+ const appliedHistories=new Set();
+ for(const [id,items] of catalogs){
+  const m=owner(id),doc=m?.documents.find(d=>d.id===id);
+  if(!m||!valid(id,NE)||doc?.phase!==1){skip('catalog_origin_missing_or_ambiguous');continue;}
+  const old=m.itemsByDocument?.[id]||[];
+  const hs=confirmed.histories.filter(h=>h.id===id&&Array.isArray(h.movements)&&h.movements.some(isRapInscription));
+  if(!hs.some(h=>doc.itemsDetailVersion!==2||!old.some(i=>i.seq===h.seq)))continue;
+  const pending=hs.filter(h=>!old.some(i=>i.seq===h.seq&&i.historyChecked===true));
+  if(!pending.length)continue;
+  try{
+   if(add(m,id,{kind:'confirmedCatalogHistories',items,histories:pending.map(h=>({seq:h.seq,movements:h.movements})),
+    checkedAt:now.toISOString().slice(0,10)})){
+    summary.catalogsAdded++;summary.historiesWithCatalogAdded+=pending.length;summary.historiesAdded+=pending.length;
+    for(const h of pending)appliedHistories.add(id+'/'+h.seq);
+   }
+  }catch{skip('catalog_or_history_conflict');}
+ }
  for(const h of confirmed.histories){
+  if(appliedHistories.has(h.id+'/'+h.seq))continue;
   const m=owner(h.id),doc=m?.documents.find(d=>d.id===h.id);
   const items=m?.itemsByDocument?.[h.id]||[],item=items.find(i=>i.seq===h.seq);
-  if(!m||!valid(h.id,NE)||doc?.phase!==1||doc.itemsDetailVersion!==2||!item){
-   skip('history_owner_or_catalog_missing');continue;
+  if(!m||!valid(h.id,NE)||doc?.phase!==1){
+   skip((owners.get(h.id)||[]).length>1?'history_origin_ambiguous':'history_origin_missing');continue;
   }
+  if(doc.itemsDetailVersion!==2||!item){skip('history_catalog_or_sequence_missing');continue;}
   if(item.historyChecked===true){skip('history_already_checked');continue;}
   if(!Array.isArray(h.movements)||!h.movements.some(isRapInscription)){
    skip('history_without_qualified_evidence');continue;
@@ -301,10 +358,11 @@ async function recoverConfirmed(root,confirmed,{token,budget}={}){
  for(const month of manifest.months.filter(m=>m>='2024-01'))
   months.push(validateMonth(JSON.parse(await readFile(join(root,'data/months',month+'.json'),'utf8'))));
  const now=new Date(),{details,report}=await fetchMissingPaymentDetails(months,confirmed,{token,budget,now});
+ const {catalogs,report:catalogReport}=await fetchMissingHistoryCatalogs(months,confirmed,{token,budget});
  const stop=budget?.snapshot().stopReason;
  if(stop&&stop!=='request_budget'&&stop!=='time_budget')
-  return {persisted:0,stopped:true,detailReport:report};
- const plan=planConfirmedCsvRecovery(months,confirmed,now,details);
+  return {persisted:0,stopped:true,detailReport:report,catalogReport};
+ const plan=planConfirmedCsvRecovery(months,confirmed,now,details,catalogs);
  let persisted=0;
  for(const t of plan.tasks){
   const changed=t.newDocument?
@@ -314,7 +372,7 @@ async function recoverConfirmed(root,confirmed,{token,budget}={}){
   persisted++;
  }
  await validatePublishedData(root);
- return {...plan.summary,persisted,detailReport:report};
+ return {...plan.summary,persisted,detailReport:report,catalogReport};
 }
 async function main(){
  const path=process.env.CGU_RAP_TARGETS_PATH;
@@ -337,6 +395,7 @@ async function main(){
    console.log('Recuperação CSV/API interrompida por restrição ou instabilidade; nenhum dado gravado.');
   }else console.log('Recuperação CSV/API canônica (somente contagens): '+
    JSON.stringify(await recoverConfirmed(process.cwd(),confirmed,{token,budget})));
+  console.log('Orçamento HTTP final CSV/API (inclui detalhe e catálogo): '+JSON.stringify(budget.snapshot()));
  }
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1]))
