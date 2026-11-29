@@ -935,3 +935,33 @@ contábil. Teste de configuração protege ambos os caminhos.
 Não alterar algoritmo de coleta, cron, limites ou armazenamento.
 O novo CI não replica o cache nem as consultas reais autenticadas.
 Reversão por revert.
+
+
+## Retomada orientada pelo passivo monetário conhecido — 29/11/2026
+
+A execução [46312868086](https://github.com/guimig/observatorio-despesas/actions/runs/46312868086)
+concluiu nove dias, com cinco parcialmente recuperados de 14
+tentados, 32 fases consultadas, nenhuma falha, 146 valores recuperados
+de 147 tentativas e 360 HTTP 200. Dados publicados no commit
+ffb9105 (execução 46313747794): 13.693 documentos (+371), 6.747
+enriquecimentos pendentes (+225), 33 origens referenciadas ausentes.
+Cobertura 716 -> 725 de 1.063 dias encerrados (68,20%); 64 dias
+parciais e 274 não consultados. A rodada anterior concluiu 15 dias
+com igual orçamento, mas o custo e conteúdo dos lotes são distintos.
+Entre as retomadas priorizadas, houve passivos de 57, 157 e 19
+liquidações; somente o último cabia no teto de 24 valores por data.
+
+Consulta local dos JSONs canônicos de nove competências encontrou
+passivos retomáveis de 2, 3, 21 e 22 valores em quatro competências,
+além de outros com 33 a 133. Uma das três vagas extras passa a
+priorizar o menor passivo conhecido (1 a MAX_VALUES_PER_DATE),
+exigindo as outras duas fases completas, listagem de liquidações
+completa e quantidade de valores ausentes exatamente confirmada
+pelos documentos via canResumeLiquidations. Empates preservam ordem
+mensal rotacionada. Não duplica mês já reservado, não aumenta vagas
+e mantém as outras retomadas e fila geral, inclusive casos caros.
+Telemetria agregada distingue competências elegíveis e vaga
+efetivamente reservada. O custo HTTP e o sucesso continuam
+dependentes da fonte; não marcar dia completo sem valores validados.
+Dois testes de regressão, sem mudança de teto, frequência, base,
+critério monetário ou CSV. Reversão por revert.
