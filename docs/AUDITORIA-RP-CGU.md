@@ -965,3 +965,33 @@ efetivamente reservada. O custo HTTP e o sucesso continuam
 dependentes da fonte; não marcar dia completo sem valores validados.
 Dois testes de regressão, sem mudança de teto, frequência, base,
 critério monetário ou CSV. Reversão por revert.
+
+
+## Reaproveitamento de componentes RAP na recuperação monetária — 29/11/2026
+
+A execução [46315147331](https://github.com/guimig/observatorio-despesas/actions/runs/46315147331)
+concluiu nove de 15 dias tentados, seis parcialmente recuperados,
+26 fases consultadas, 161/161 valores recuperados e 360 HTTP 200.
+A reserva de menor passivo selecionou uma data com dois valores,
+ambos recuperados. Cobertura 725 -> 734 de 1063 dias (69,05%);
+60 parciais, 269 ausentes; 13.792 documentos (+99), 6.687
+enriquecimentos pendentes (-60), 35 origens referenciadas ausentes.
+Commit e7b8c33 e publicação 46316064782 confirmados.
+
+A retomada de valores usava resolveLiquidation, que já lê todas
+as páginas de empenhos impactados, mas não preservava os campos
+RAP da mesma resposta. Passar opcionalmente o agregador existente
+aggregateImpactComponents nessa retomada, agrupado pelo mesmo
+identificador validado do vínculo, inclusive formas alternativas
+já aceitas. Manter comportamento padrão de resolveLiquidation,
+valores legados, limites, proteção contra páginas repetidas e
+interrupções, e validação do total. Não inferir campos ausentes,
+zerar lacunas, deduplicar impactos indistinguíveis ou classificar
+RPP/RPNP. Conflito com vínculo ou componente conhecido impede
+a recuperação daquela liquidação; não sobrescrever evidência.
+Contar pares com componentes e pares interanuais completos após
+persistência; não confundir contagem com novas inscrições ou saldo.
+Três testes de regressão. Sem chamadas HTTP adicionais, cron,
+cota ou base nova; somente campos normalizados já autorizados
+no esquema canônico, nenhuma resposta bruta. Reversão por revert
+do código, preservando dados validados já recuperados.

@@ -79,6 +79,7 @@ async function main() {
   const budget=createCguBudget(limits);
   let completedDays=0,partiallyRecoveredDays=0,failedPhases=0,totalDocs=0,attemptedDays=0,attemptedPhases=0,consultedPhases=0,deferredPhases=0,valuesRecovered=0,valuesAttempted=0,valuesUnresolved=0;
   const failureKinds={};
+  let valueComponentPairs=0,valueCompleteInterannualPairs=0;
   for(const {month,date} of days){
     if(budget.stopped())break;
     attemptedDays++;
@@ -121,6 +122,7 @@ async function main() {
         persist:(id,value)=>persistEnrichment(process.cwd(),month,id,value,now)});
       latest=resume.data;recovered=resume.summary.recovered;
       valuesRecovered+=recovered;valuesAttempted+=resume.summary.attempted;valuesUnresolved+=resume.summary.unresolved;
+      valueComponentPairs+=resume.summary.componentPairs;valueCompleteInterannualPairs+=resume.summary.completeInterannualPairs;
       console.log(date+': recuperacao de valores de liquidacoes '+JSON.stringify(resume.summary));
     }
     const fullyComplete=options.recheck?result.fullyComplete:phasesMissingOnDate(latest,date).length===0;
@@ -136,7 +138,7 @@ async function main() {
   }
   await validatePublishedData(process.cwd());
   const measurement=budget.snapshot();
-  console.log('Telemetria CGU backfill: '+JSON.stringify({adaptive,plannedDays:days.length,attemptedDays,completedDays,partiallyRecoveredDays,attemptedPhases,consultedPhases,failedPhases,deferredPhases,valuesRecovered,valuesAttempted,valuesUnresolved,documents:totalDocs,...measurement,limits}));
+  console.log('Telemetria CGU backfill: '+JSON.stringify({adaptive,plannedDays:days.length,attemptedDays,completedDays,partiallyRecoveredDays,attemptedPhases,consultedPhases,failedPhases,deferredPhases,valuesRecovered,valuesAttempted,valuesUnresolved,valueComponentPairs,valueCompleteInterannualPairs,documents:totalDocs,...measurement,limits}));
   console.log('Resultado da coleta histórica: '+completedDays+
     ' dia(s) com tres fases completas; '+partiallyRecoveredDays+
     ' dia(s) com novas fases mas incompletos; '+failedPhases+

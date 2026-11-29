@@ -228,11 +228,13 @@ function relatedEmpenho(row) {
  * Se houver paginação truncada ou valor ilegível, nunca publica total monetário.
  */
 export async function resolveLiquidation(id, {
-  token, maxPages = 8, request = requestImpacts, budget
+  token, maxPages = 8, request = requestImpacts, budget, aggregateComponents = null
 } = {}) {
   const limit = integer(maxPages, 8, 30);
   const seen = new Set();
   const byEmpenho = new Map();
+  // Agregador opcional compartilha a semantica RAP sem dependencia circular.
+  const componentRows = aggregateComponents ? new Map() : null;
   let total = 0, count = 0, unlinked = 0;
   try {
     for (let page = 1; page <= limit; page++) {
@@ -241,7 +243,9 @@ export async function resolveLiquidation(id, {
       if (!rows.length) {
         if (!count) return { cents: null, links: [], reason: 'empty_impact' };
         return { cents: total, links: [...byEmpenho.entries()].map(([to, cents]) =>
-          ({ from: id, to, cents })), unlinked };
+          ({ from: id, to, cents, ...(componentRows ? {
+            impactComponents: aggregateComponents(componentRows.get(to))
+          } : {}) })), unlinked };
       }
       const key = fingerprint(rows, ['empenho', 'subitem', 'valorLiquidado']);
       if (seen.has(key)) return { cents: null, links: [], reason: 'repeat_impact_page' };
@@ -254,8 +258,15 @@ export async function resolveLiquidation(id, {
         total += cents;
         count++;
         const to = relatedEmpenho(impact);
-        if (to) byEmpenho.set(to, (byEmpenho.get(to) || 0) + cents);
-        else unlinked++;
+        if (to) {
+          const next=(byEmpenho.get(to)||0)+cents;
+          if(!Number.isSafeInteger(next))return {cents:null,links:[],reason:'invalid_impact_amount'};
+          byEmpenho.set(to,next);
+          if(componentRows){
+            if(!componentRows.has(to))componentRows.set(to,[]);
+            componentRows.get(to).push(impact);
+          }
+        } else unlinked++;
       }
     }
     return { cents: null, links: [], reason: 'impact_limit' };
