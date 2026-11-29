@@ -469,7 +469,10 @@ async function main(){
   console.log('Divergencias de catalogo antes da rodada (somente contagens): '+JSON.stringify(beforeDivergences));
   console.log('Cobertura contratual antes da rodada: '+JSON.stringify(beforeContracts));
   const impactPlan=prioritizeRelatedImpacts(planEnrichmentAcrossMonths(months,args,{review:Boolean(statePath)}),months,{slot,state:historyState,now,cguContracts});
-  const rapTrajectories=statePath?buildRapTrajectories(months,{today,totalMonths:manifest.months.length}):new Map();
+  // A simulacao tambem deve exercitar a prioridade RAP no acervo real,
+  // sem criar cache, autenticar ou persistir dados.
+  const rapTrajectories=(statePath||process.argv.includes('--dry-run'))?
+    buildRapTrajectories(months,{today,totalMonths:manifest.months.length}):new Map();
   const rapPlan=statePath?prioritizeRapComponentRecovery(impactPlan.tasks,months,{
     state:historyState,now,slot,protectedIds:impactPlan.protectedIds,totalMonths:manifest.months.length,rapTrajectories
   }):{tasks:impactPlan.tasks,summary:null};

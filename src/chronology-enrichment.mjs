@@ -6,7 +6,7 @@ import {stateKey,validDay} from './operational-state.mjs';
 import {currentDateInBrazil} from './backfill.mjs';
 
 const DAY=86400000,STABLE_CATALOG_REVIEW_DAYS=30;
-const MAX_GROUP=6,MAX_FOLLOWUP=4,MAX_REPAIRS=2,MAX_RAP_HISTORY_RESERVE=4;
+const MAX_GROUP=6,MAX_FOLLOWUP=4,MAX_REPAIRS=2,MAX_RAP_HISTORY_RESERVE=4,MAX_RAP_CATALOG_RESERVE=2;
 const isNeTask=t=>t.kind==='items'||t.kind==='itemHistory';
 const key=t=>[t.kind,t.id,t.seq||0].join('/');
 const rotate=(rows,slot)=>rows.length?rows.slice(slot%rows.length).concat(rows.slice(0,slot%rows.length)):[];
@@ -97,7 +97,7 @@ export function summarizeCatalogBacklog(months){
 /** Uma vaga por exercicio ativo, seguida de alocacao proporcional ao passivo.
  * Tentativas antigas primeiro dentro do exercicio, com rodizio dos empates.
  * A reserva contratual usa as mesmas vagas, sem aumentar o teto. */
-export function orderMissingCatalogs(rows,{limit,slot=0,contractual=()=>false}={}){
+export function orderMissingCatalogs(rows,{limit,slot=0,contractual=()=>false,rapPriority=()=>false}={}){
  if(!Number.isSafeInteger(limit)||limit<0||!Number.isSafeInteger(slot)||slot<0)throw Error('Cota de catalogos invalida');
  const years=rotate([...new Set(rows.map(x=>x.year))].sort(),slot);
  const groups=years.map(year=>{
@@ -113,6 +113,17 @@ export function orderMissingCatalogs(rows,{limit,slot=0,contractual=()=>false}={
  for(let i=0;i<reserve&&selected.length<Math.max(0,limit-years.length);i++){
   const g=groups.find(x=>x.queue.some(r=>contractual(r.id)));
   if(!g)break;take(g,g.queue.findIndex(r=>contractual(r.id)));
+ }
+ // Depois da reserva contratual, ate duas vagas de catalogo para RAP.
+ // Preservar uma vaga para cada exercicio ainda nao representado.
+ const rapReserve=Math.min(MAX_RAP_CATALOG_RESERVE,Math.floor(limit/6));
+ for(let i=0;i<rapReserve;i++){
+  const g=groups.find(x=>x.queue.some(r=>rapPriority(r.id)));
+  if(!g)break;
+  const unrepresented=groups.filter(x=>!x.allocated).length;
+  if(selected.length+unrepresented+(g.allocated?1:0)>limit)break;
+  if(selected.length>=limit)break;
+  take(g,g.queue.findIndex(r=>rapPriority(r.id)));
  }
  for(const g of groups)if(!g.allocated)take(g);
  while(selected.length<limit){
@@ -293,7 +304,15 @@ export function planChronologyEnrichment(base,months,{
  const baseItems=base.filter(t=>t.kind==='items');
  const baseHistory=base.filter(t=>t.kind==='itemHistory');
  const missing=catalogs.filter(x=>x.missingCatalog);
- const initial=orderMissingCatalogs(missing,{limit:maxItems,slot,contractual});
+ // Um catalogo ausente impede investigar os sequenciais da NE.
+ // Reservar apenas origens 2025 com componente RAP explicito, nao
+ // simples referencias interanuais. Identidade/cooldown ja validados.
+ const rapCatalogPriority=id=>{
+  const e=rapTrajectories.get(id);
+  return e?.originStatus==='collected'&&e.originYear===2025&&
+   e.explicitRapEvidence&&e.history.status==='unavailable'&&e.history.observations===0;
+ };
+ const initial=orderMissingCatalogs(missing,{limit:maxItems,slot,contractual,rapPriority:rapCatalogPriority});
  const initialTasks=initial.map(x=>({...priorityTask(x.task,'catalog_pending'),initialCatalog:true}));
  const reviewCatalogs=rotate(catalogs.filter(x=>!x.missingCatalog).sort((a,b)=>
   Number(b.observed)-Number(a.observed)||a.id.localeCompare(b.id)),slot);
@@ -377,6 +396,8 @@ export function planChronologyEnrichment(base,months,{
    independentHistoryNotes:[...groups,...largeGroups].filter(g=>g.independent).length,
    independentHistoryTasks:histories.filter(t=>needsIndependentHistory(byId.get(t.id))).length,
    historyTasksByYear:Object.fromEntries([...new Set(histories.map(t=>t.id.slice(11,15)))].map(y=>[y,histories.filter(t=>t.id.slice(11,15)===y).length])),
+   rapCatalogEligible2025:missing.filter(x=>rapCatalogPriority(x.id)).length,
+   rapCatalogSelected2025:initial.filter(x=>rapCatalogPriority(x.id)).length,
    initialCatalogEligible:missing.length,initialCatalogSelected:initialTasks.length,initialCatalogByYear:Object.fromEntries([...new Set(initial.map(x=>x.year))].map(y=>[y,initial.filter(x=>x.year===y).length])),
    contractCatalogTasks:items.filter(t=>contractual(t.id)).length,contractHistoryTasks:histories.filter(t=>contractual(t.id)).length,
    filledCatalogSlots:items.filter(t=>!baseItems.some(b=>key(b)===key(t))).length,
