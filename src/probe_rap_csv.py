@@ -26,6 +26,7 @@ LIMIT = 50000
 SAFE_CENTS = 9007199254740991
 NORMAL_IMPACT_DOCS, NORMAL_IMPACT_PAIRS = 6, 16
 EXPANDED_IMPACT_DOCS, EXPANDED_IMPACT_PAIRS = 18, 48
+NORMAL_HISTORY_ITEMS, EXPANDED_HISTORY_ITEMS = 4, 12
 HISTORY = "ItemEmpenhoHistorico"
 IMPACTS = {"Liquidacao_EmpenhosImpactados": "Liquidacao",
            "Pagamento_EmpenhosImpactados": "Pagamento"}
@@ -241,6 +242,9 @@ def canonical_index(months):
             "paymentGapDays": payment_gap_days,
             "storedPairs": stored_pairs,
             "sourceOwners": {key: len(rows) for key, rows in owners.items()},
+            "historyRecoverableNotes": {key for key, rows in owners.items()
+                                        if len(rows) == 1 and NE_RE.fullmatch(key)
+                                        and rows[0][0].get("phase") == 1},
             "sourceDates": {key: day_value(rows[0][0].get("date"))
                             for key, rows in owners.items() if len(rows) == 1}}
 
@@ -688,7 +692,8 @@ def inspect_rap_archive(stream, day, index, targets=None):
         return out
 
 
-def bounded_targets(targets, index=None, window=0, expand_existing_payments=False, focus_days=()):
+def bounded_targets(targets, index=None, window=0, expand_existing_payments=False, focus_days=(),
+                    expand_histories=False):
     # Uma identidade por amostra, nunca fundir snapshots divergentes.
     def unique(rows, key):
         by_key, conflicts = {}, set()
@@ -745,7 +750,25 @@ def bounded_targets(targets, index=None, window=0, expand_existing_payments=Fals
             continue
         documents += 1
         selected.extend(rows)
-    return {"version": 1, "histories": histories[:4], "impacts": selected}
+    chosen_histories = histories[:NORMAL_HISTORY_ITEMS]
+    if expand_histories and not selected and index is not None:
+        recoverable = index.get("historyRecoverableNotes", set())
+        known = index.get("histories", {})
+        # Somente lacunas em NEs univocas ganham vagas adicionais.
+        # Comparacoes de historico ja consultado continuam diagnosticas.
+        priority = [h for h in histories if h["id"] in recoverable
+                    and (h["id"], h["seq"]) not in known]
+        priority_keys = {(h["id"], h["seq"]) for h in priority}
+        others = [h for h in histories if (h["id"], h["seq"]) not in priority_keys]
+        ordered = []
+        for origin2025 in (True, False):
+            cohort = [h for h in priority if (h["id"][11:15] == "2025") == origin2025]
+            if cohort:
+                offset = window % len(cohort)
+                ordered.extend(cohort[offset:] + cohort[:offset])
+        chosen_histories = ordered[:EXPANDED_HISTORY_ITEMS]
+        chosen_histories.extend(others[:max(0, NORMAL_HISTORY_ITEMS - len(chosen_histories))])
+    return {"version": 1, "histories": chosen_histories, "impacts": selected}
 
 
 def main():
@@ -793,13 +816,17 @@ def main():
             break
     if target_file:
         expanded = os.environ.get("CGU_RAP_EXPAND_EXISTING_PAYMENTS") == "true"
+        expand_histories = os.environ.get("CGU_RAP_EXPAND_HISTORIES") == "true"
         plan = bounded_targets(targets, index, window, expand_existing_payments=expanded,
-                               focus_days=set(days) & set(index["cancellationDays"]))
+                               focus_days=set(days) & set(index["cancellationDays"]),
+                               expand_histories=expand_histories)
         # Workflow usa diretório temporário exclusivo, sem upload de artefatos.
         with open(target_file, "x", encoding="utf-8") as stream:
             json.dump(plan, stream, ensure_ascii=True)
         print("Alvos CSV para API (somente contagens): " + json.dumps({
             "histories": len(plan["histories"]),
+            "historyCandidates": len({(h["id"], h["seq"]) for h in targets["histories"]}),
+            "expandedHistories": expand_histories and len(plan["histories"]) > NORMAL_HISTORY_ITEMS,
             "impactDocuments": len({r["id"] for r in plan["impacts"]}),
             "impactPairs": len(plan["impacts"]),
             "expandedExistingPayments": expanded,

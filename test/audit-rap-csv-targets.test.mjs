@@ -290,3 +290,32 @@ test('lote ampliado mantém orçamento compartilhado e não consulta documentos 
  assert.equal(calls,7);assert.equal(r.impacts.plannedDocuments,18);
  assert.equal(r.impacts.attemptedDocuments,7);assert.equal(r.impacts.completedDocuments,0);
 });
+
+
+test('históricos ampliados somente sem impactos, preservando limites e interrupção',async()=>{
+ const histories=Array.from({length:12},(_,i)=>({id:ne,seq:i+1,events:[{...event}]}));
+ const plan={version:1,histories,impacts:[]};
+ assert.throws(()=>validateCsvPlan(plan),/Plano CSV inválido/);
+ assert.doesNotThrow(()=>validateCsvPlan(plan,{expandHistories:true}));
+ assert.throws(()=>validateCsvPlan({...plan,histories:[...histories,{...histories[0],seq:13}]},{expandHistories:true}),/Plano CSV inválido/);
+ assert.throws(()=>validateCsvPlan({...plan,impacts:fixture().impacts},{expandHistories:true}),/Plano CSV inválido/);
+ let calls=0;
+ const r=await auditCsvTargets(plan,{expandHistories:true,budget:{stopped:()=>calls>=7},
+  historyResolver:async()=>{calls++;return {ok:true,movements:[actualMovement,actualMovement]}}});
+ assert.equal(r.history.planned,12);assert.equal(r.history.completed,7);
+ assert.equal(r.history.sameMultiset,7);assert.equal(calls,7);
+});
+test('catálogos ampliados ficam limitados a oito e retornam ao teto normal em lote misto',async()=>{
+ const ids=Array.from({length:10},(_,i)=>'158459264222025NE'+String(i+20).padStart(6,'0'));
+ const months=[{documents:ids.map(id=>({id,phase:1})),itemsByDocument:{}}];
+ const confirmed={histories:ids.map(id=>({id,seq:1,movements:[actualMovement]})),impacts:[]};
+ const itemResolver=async()=>({ok:true,items:[{seq:1}]});
+ const normal=await fetchMissingHistoryCatalogs(months,confirmed,{itemResolver});
+ assert.equal(normal.report.attempted,4);
+ const expanded=await fetchMissingHistoryCatalogs(months,confirmed,{itemResolver,expandHistories:true});
+ assert.equal(expanded.report.attempted,8);assert.equal(expanded.report.verified,8);
+ const mixed=await fetchMissingHistoryCatalogs(months,{...confirmed,impacts:fixture().impacts},{itemResolver,expandHistories:true});
+ assert.equal(mixed.report.attempted,4);
+ const stopped=await fetchMissingHistoryCatalogs(months,confirmed,{itemResolver,expandHistories:true,budget:{stopped:()=>true}});
+ assert.equal(stopped.report.attempted,0);
+});

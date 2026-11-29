@@ -664,3 +664,28 @@ não concluído. Isso é pista de localização, não evidência de RAP.
 Sem novo cron, base persistente, download adicional, ampliação
 do orçamento HTTP ou mudança de critérios de confirmação.
 Dois testes de regressão; reversão por revert.
+
+
+## Lotes adaptativos de históricos de itens — 29/11/2026
+
+Run [46294270090](https://github.com/guimig/observatorio-despesas/actions/runs/46294270090):
+rodízio selecionou 20/12/2024 e 19/08/2025. O primeiro ZIP
+trouxe 24 ocorrências qualificadas de inscrição, 14 linhas sem
+histórico comparável no índice; linhas não equivalem a itens únicos.
+Quatro históricos confrontados, quatro recuperados, um catálogo
+completo recuperado, dez HTTP 200; sem alvos de impacto.
+Commit 1dcb96e, publicação confirmada.
+
+Incremento opt-in: em lotes sem alvos de impacto, ampliar de quatro
+para até doze históricos, reservando vagas extras exclusivamente a
+itens ainda não comparáveis em NEs únicas, fase 1, presentes no acervo.
+Priorizar origens 2025 e rodiziar dentro de cada coorte. Consultas
+diagnósticas restantes não ampliam o teto normal; em lote misto,
+manter quatro históricos. Catálogos completos passam de quatro
+para até oito somente sem alvos de impacto. API e CSV validam
+os mesmos multiconjuntos; preservar registros legados e bloquear
+divergências. Teto compartilhado permanece 48 HTTP/4 min, 1,5 s
+entre chamadas, máximo quatro páginas por consulta; dois ZIPs
+efêmeros, nenhuma agenda nova ou resposta bruta armazenada.
+Quatro testes adicionados; recuperação depende de novo run.
+Reversão: revert da PR.

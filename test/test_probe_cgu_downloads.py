@@ -354,3 +354,38 @@ class RapCsvTests(unittest.TestCase):
         idx["historyTargets"][self.day].add((self.ne, 1))
         idx["paymentGapDays"]["2025-01-12"].add(ids[2])
         self.assertEqual(choose_dates(idx, window=2, **kwargs), [self.day, "2025-01-12"])
+
+
+    def test_adaptive_history_batch_only_without_impacts_and_prioritizes_recoverable_notes(self):
+        from src.probe_rap_csv import bounded_targets
+        idx = self.fixture()
+        ids = ["158459264222024NE" + str(i).zfill(6) for i in range(10, 24)]
+        first2025 = "158459264222025NE000010"
+        unknown = "158459264222025NE000011"
+        checked = self.ne
+        idx["historyRecoverableNotes"].update(ids + [first2025])
+        rows = [{"id": id, "seq": 1, "events": []} for id in ids + [first2025, unknown, checked]]
+        targets = {"histories": rows, "impacts": []}
+        normal = bounded_targets(targets, idx)
+        self.assertEqual(len(normal["histories"]), 4)
+        expanded = bounded_targets(targets, idx, expand_histories=True, window=1)
+        self.assertEqual(len(expanded["histories"]), 12)
+        self.assertEqual(expanded["histories"][0]["id"], first2025)
+        self.assertNotIn(unknown, {h["id"] for h in expanded["histories"]})
+        self.assertNotIn(checked, {h["id"] for h in expanded["histories"]})
+        c = {"paidCents": 0, "liquidatedCents": None, "rpInscribedCents": 0,
+             "rpCancelledCents": 0, "rpPaidCents": 100}
+        targets["impacts"] = [{"id": self.ob, "ne": self.ne, "phase": 3, "components": c}]
+        mixed = bounded_targets(targets, idx, expand_histories=True)
+        self.assertEqual(len(mixed["histories"]), 4)
+        self.assertEqual(len(mixed["impacts"]), 1)
+
+    def test_history_expansion_does_not_fill_extra_slots_with_unrecoverable_targets(self):
+        from src.probe_rap_csv import bounded_targets
+        idx = self.fixture()
+        ids = ["158459264222024NE" + str(i).zfill(6) for i in range(30, 40)]
+        idx["historyRecoverableNotes"].update(ids[:2])
+        rows = [{"id": id, "seq": 1, "events": []} for id in ids]
+        selected = bounded_targets({"histories": rows, "impacts": []}, idx, expand_histories=True)
+        self.assertEqual(len(selected["histories"]), 4)
+        self.assertEqual({h["id"] for h in selected["histories"][:2]}, set(ids[:2]))
