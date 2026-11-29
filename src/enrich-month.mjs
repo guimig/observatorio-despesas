@@ -12,7 +12,7 @@ import { validateManifest, validateMonth, persistEnrichment,
   validatePublishedData } from './store.mjs';
 import { resolveLiquidationLinks, resolvePaymentLinks, resolveItems } from './enrich-cgu.mjs';
 import {resolveItemMovements} from './item-movements.mjs';
-import {summarizeRapEvidence,needsRapComponentReview,IMPACT_FIELDS} from './rap-evidence.mjs';
+import {summarizeRapEvidence,needsRapComponentReview,IMPACT_FIELDS,reviewRapItem} from './rap-evidence.mjs';
 import {buildRapTrajectories,summarizeRapReadiness} from '../assets/rap-trajectory.js';
 import {buildCommitmentChronology,indexCommitmentChronology,summarizeCommitmentValues} from '../assets/siafi-movement-reconciliation.js';
 import {currentDateInBrazil} from './backfill.mjs';
@@ -379,6 +379,39 @@ export function planEnrichmentAcrossMonths(months,args={}, {review=false}={}){
  }
  return roundRobin(queues,queues.reduce((n,q)=>n+q.length,0));
 }
+/** Resultado de uma consulta de histórico já persistida e relida.
+ * Primeira observação no item não significa nova inscrição contábil. */
+export function historyExecutionEvidence(before,after){
+ const observed=item=>item?.historyChecked===true&&reviewRapItem(item).observations>0;
+ const withInscription=observed(after);
+ return {status:'completed',newlyChecked:before?.historyChecked!==true&&after?.historyChecked===true,
+  withInscription,firstItemInscription:withInscription&&!observed(before)};
+}
+/** Telemetria em memória, baseada na fila final após promoções de catálogo.
+ * Separar ausência de tentativa, item não localizado e falha de execução.
+ * Nenhum identificador ou evento é serializado no relatório. */
+export function summarizeHistoryExecution(tasks,outcomes){
+ const counts=()=>({planned:0,attempted:0,completed:0,failed:0,skipped:0,notAttempted:0,
+  newlyChecked:0,withInscription:0,firstItemInscription:0});
+ const result={priority:{...counts(),byYear:{}},other:{...counts(),byYear:{}}};
+ for(const task of tasks){
+  if(task.kind!=='itemHistory')continue;
+  const cohort=task.chronologyPriority==='rap_history'?result.priority:result.other;
+  const year=task.id.slice(11,15);
+  const byYear=cohort.byYear[year]||=counts(),outcome=outcomes.get(task);
+  for(const bucket of [cohort,byYear]){
+   bucket.planned++;
+   if(!outcome){bucket.notAttempted++;continue;}
+   if(outcome.status==='skipped'){bucket.skipped++;continue;}
+   bucket.attempted++;
+   if(outcome.status!=='completed'){bucket.failed++;continue;}
+   bucket.completed++;
+   for(const k of ['newlyChecked','withInscription','firstItemInscription'])
+    if(outcome[k]===true)bucket[k]++;
+  }
+ }
+ return result;
+}
 export function summarizeFailures(failures){
   const counts={};
   for(const reason of failures){
@@ -475,6 +508,7 @@ async function main(){
   let successes=0,errors=0,links=0,items=0,attempted=0,completedReviews=0,followupsPromoted=0;
   const failures=[],phaseResults={},catalogRecovery={attempted:0,recovered:0,empty:0,failed:0,paginationExtended:0,byYear:{}};
   const historyRecovery={attempted:0,completed:0,newlyChecked:0,empty:0,failed:0,paginationExtended:0,byYear:{}};
+  const historyExecution=new Map();
   for(let taskIndex=0;taskIndex<tasks.length;taskIndex++){
     const task=tasks[taskIndex];
     if(budget.stopped())break;
@@ -482,7 +516,10 @@ async function main(){
     const before=await readMonth(root,month);
     const doc=before.documents.find(d=>d.id===id);
     const old=kind==='itemHistory'?before.itemsByDocument?.[id]?.find(x=>x.seq===seq):null;
-    if(!doc||kind==='itemHistory'&&!old)continue;
+    if(!doc||kind==='itemHistory'&&!old){
+      if(kind==='itemHistory')historyExecution.set(task,{status:'skipped'});
+      continue;
+    }
     const record=records.get(id);
     const currentRecord=record?.owners.length===1?{...record,owners:[{doc,month,items:before.itemsByDocument?.[id]}]}:record;
     const attemptKey=chronologyAttemptKey(currentRecord,task);
@@ -494,6 +531,7 @@ async function main(){
     const historyYear=kind==='itemHistory'?(historyRecovery.byYear[id.slice(11,15)]||={attempted:0,completed:0,newlyChecked:0,empty:0,failed:0}):null;
     if(historyYear){historyRecovery.attempted++;historyYear.attempted++;if(pageLimit>8)historyRecovery.paginationExtended++;}
     attempted++;
+    if(kind==='itemHistory')historyExecution.set(task,{status:'failed'});
     const phase=phaseResults[kind]||=( {attempted:0,successes:0,errors:0} );phase.attempted++;
     const outcome=kind==='liquidation'?await resolveLiquidationLinks(id,{token,budget,includeRapComponents:true}):
       kind==='payment'?await resolvePaymentLinks(id,{token,budget,includeRapComponents:true}):
@@ -552,6 +590,7 @@ async function main(){
         delete historyState[previousKey];
         historyState[currentKey]=new Date().toISOString().slice(0,10);
       }
+      if(kind==='itemHistory')historyExecution.set(task,historyExecutionEvidence(old,after.itemsByDocument[id].find(x=>x.seq===seq)));
     }catch{
       if(historyYear){historyRecovery.failed++;historyYear.failed++;}
       if(initialCatalog){catalogRecovery.failed++;catalogYear.failed++;}
@@ -580,6 +619,7 @@ async function main(){
   const afterChronology=buildCommitmentChronology(comparedMonths,{today});
   const afterCatalogs=summarizeCatalogBacklog(comparedMonths);
   console.log('Evidencia RAP depois da rodada (somente contagens): '+JSON.stringify(summarizeRapEvidence(comparedMonths)));
+  console.log('Execucao de historicos RAP por prioridade e origem (somente contagens): '+JSON.stringify(summarizeHistoryExecution(tasks,historyExecution)));
   const afterHistories=summarizeHistoryBacklog(comparedMonths),afterValues=summarizeCommitmentValues(comparedMonths,{today});
   console.log('Resultado da recuperacao de historicos de itens (somente contagens): '+JSON.stringify({before:beforeHistories,after:afterHistories,reconstruction:{before:beforeValues.internal,after:afterValues.internal,documentDifferentBefore:beforeValues.documentDifferent,documentDifferentAfter:afterValues.documentDifferent},...historyRecovery}));
   console.log('Resultado da recuperacao de catalogos NE (somente contagens): '+JSON.stringify({before:beforeCatalogs,after:afterCatalogs,deltaMissing:afterCatalogs.missing-beforeCatalogs.missing,...catalogRecovery}));

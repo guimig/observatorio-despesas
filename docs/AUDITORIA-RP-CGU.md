@@ -744,3 +744,28 @@ Mantém teto, frequência, cache, regras de persistência e privacidade;
 sem novo cron ou nova base. O workflow reage também a mudanças na
 trajetória usada pelo planejador. Dois testes de regressão.
 Reversão por revert; efetividade depende da próxima execução API.
+
+
+## Medição da efetividade da reserva API — 29/11/2026
+
+PR #219 aprovada (725 JS, 22 Python) e publicada. A primeira execução
+autenticada 46296779116 ainda estava em andamento na revisão.
+As duas rodadas anteriores da rotina regular (46247686438 e
+46280577920) planejaram 144 tarefas, concluíram 108 cada, todas
+bem-sucedidas, com 240 HTTP 200 em cada execução; a quota foi
+integralmente utilizada (24 chamadas da sondagem de divergências,
+216 para as consultas regulares). A última dessas rodadas passou
+de 377 a 359 pares interanuais sem componentes, apesar de descobrir
+seis novos pares. Não há evidência de folga de requisições.
+
+Aprimorar telemetria sem modificar a seleção: separar históricos
+reservados para RAP dos demais, por exercício de origem, contando
+planejados, tentados, concluídos, falhas, itens não localizados,
+não tentados, checkpoints novos, itens com inscrição qualificada
+e primeira observação qualificada naquele item. Resultado positivo
+somente após persistência e releitura do item canônico; uma primeira
+observação não é uma nova inscrição contábil, tampouco implica
+saldo. Contagens por item, não por evento ou NE. A fila final
+considera promoções de catálogo. Nenhum ID, valor, evento ou
+registro adicional persistido, nenhuma requisição ou cota nova.
+Dois testes de regressão. Reversão por revert.
