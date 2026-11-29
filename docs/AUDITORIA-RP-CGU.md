@@ -581,3 +581,28 @@ Falha da fonte não se torna zero; nenhuma soma, documento, ID,
 valor ou texto livre é registrado. Sem modificar dados canônicos,
 cron ou orçamento 48 HTTP/4 min. Não comprova baixa, modalidade,
 sinal jurídico ou saldo. Reversão por revert.
+
+
+## Confronto dos cancelamentos com arquivos diários — 29/11/2026
+
+Run [46268566230](https://github.com/guimig/observatorio-despesas/actions/runs/46268566230):
+38 HTTP 200, 10 históricos, seis documentos de impacto e seis detalhes
+verificados. Os dois pares com valorRestoCancelado positivo foram
+reconfirmados com igualdade exata de centavos, ambos em fase 2
+interanual; nenhuma divergência. Dois históricos de itens das NEs
+correspondentes exibiram inscrição qualificada no exercício seguinte
+e nenhuma operação de cancelamento explícita. A ausência no histórico
+não desfaz a evidência de impacto nem comprova o evento contábil.
+
+Incremento: usar a data documental de um par interanual com componente
+de cancelamento conhecido não zero e não repetido, a partir de documento
+único, vínculos consultados e fase validada, como uma das duas vagas
+do confronto ZIP existente. A outra permanece no rodízio de inscrições.
+Data manual prevalece; rodízio por execução entre datas candidatas.
+Comparar o campo de cancelamento do mesmo par integral, em memória,
+com contagens de coincidência, divergência não zero, zero explícito,
+indisponibilidade e não localização naquela partição. Arquivo ausente,
+esquema insuficiente ou linha inválida não permite concluir ausência;
+nem partição válida prova ausência contábil. As regras de recuperação
+CSV/API já existentes não mudam. Nenhum ID, valor ou resposta bruta
+é registrado. Dois testes adicionais; reversão por revert.
