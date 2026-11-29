@@ -72,3 +72,19 @@ test('baseline lista meses sem arquivo e usa somente dias encerrados nas linhas'
  assert.equal(baseline.history.closedDays,28);
  assert.match(baselineMarkdown(baseline),/\| 2026-02 \| Ausente \| 0\/28 \| 0 \| 28 \| — \|/);
 });
+
+
+test('CI valida tanto o planejamento convencional quanto o intensivo sem credenciais',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const ci=await readFile('.github/workflows/ci.yml','utf8');
+ const pkg=JSON.parse(await readFile('package.json','utf8'));
+ assert.match(ci,/Validar planejamento de coleta historica\s+run: npm run backfill:plan/);
+ const adaptive=ci.split('      - name: Validar planejamento historico adaptativo intensivo sem API\n')[1]?.split('      - name:')[0];
+ assert.ok(adaptive);
+ for(const flag of ['BACKFILL_ADAPTIVE','BACKFILL_INTENSIVE','BACKFILL_PRIORITY_REFERENCES'])
+  assert.ok(adaptive.includes(flag+": 'true'"));
+ assert.ok(adaptive.includes('run: npm run backfill:plan'));
+ assert.ok(!adaptive.includes('CGU_API_KEY')&&!adaptive.includes('secrets.'));
+ assert.match(pkg.scripts['backfill:plan'],/--dry-run$/);
+ assert.ok(ci.includes('node src/diagnose-coverage.mjs --audit-md | tee -a "$GITHUB_STEP_SUMMARY"'));
+});

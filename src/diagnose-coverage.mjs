@@ -159,6 +159,7 @@ async function main(){
     console.log('Cobertura UG 158459: '+report.documents+' documentos; '+report.relations+' vínculos; '+
       report.commitmentsCollected+' NEs coletadas; '+report.commitmentsMissing+' NEs referenciadas sem documento; '+
       report.pendingEnrichment+' enriquecimentos pendentes.');
+    console.log('Cobertura historica do calendario encerrado (somente contagens): '+JSON.stringify(report.history));
     console.log('Pendências por exercício: '+JSON.stringify(report.missingByYear));
     for(const m of report.months)console.log(m.month+': '+m.fullyCoveredDays+' dia(s) com três fases completas de '+m.daysWithCoverage+' dia(s) consultados; '+
       m.pendingTotal+' enriquecimentos pendentes (NS '+m.pendingLiquidations+', pagamento '+m.pendingPayments+', itens '+m.pendingItems+').');

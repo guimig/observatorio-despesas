@@ -915,3 +915,23 @@ de menor custo HTTP. Contar competências elegíveis e vagas
 adicionais no log. Sem novo cron, aumento de orçamento de
 360 HTTP, redução de espaçamento, mudança de regra de valores
 ou base persistente. Dois testes de regressão; reversão por revert.
+
+
+## Validação do planejamento intensivo e cobertura histórica — 29/11/2026
+
+PR #225 integrada (736 JS, 22 Python), pós-merge e publicação
+46312868097 confirmados; recuperação autenticada 46312868086
+ainda em execução nesta revisão. Acervo 13.322 documentos,
+6.522 enriquecimentos pendentes, 358 licitações, 1.302 atas.
+O CI validava a simulação convencional, mas não o caminho
+adaptativo intensivo usado pela automação. Acrescentar a segunda
+simulação, sem token e sem persistência, preservando a convencional.
+Exibir o resumo agregado do calendário encerrado nos logs da
+coleta e o resumo Markdown já calculado pelo CI também no stdout,
+além do Job Summary. Distinguir dias completos, parciais e
+sem consulta, inclusive competências sem arquivo; nenhum ID
+documental ou valor novo no log. A cobertura não é conciliação
+contábil. Teste de configuração protege ambos os caminhos.
+Não alterar algoritmo de coleta, cron, limites ou armazenamento.
+O novo CI não replica o cache nem as consultas reais autenticadas.
+Reversão por revert.
