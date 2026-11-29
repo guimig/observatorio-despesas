@@ -230,3 +230,44 @@ class RapCsvTests(unittest.TestCase):
         self.assertEqual(result["companionPairs"], 1)
         self.assertEqual({r["ne"] for r in bounded_targets(targets, idx)["impacts"]}, {self.ne, current})
         self.assertNotIn(self.ob, str(result))
+
+
+    def test_directed_cancellation_dates_and_comparison(self):
+        c = {"rowCount": 1, "repeatedRows": 0, "liquidatedCents": 0,
+             "paidCents": 0, "rpInscribedCents": 0, "rpCancelledCents": 12345, "rpPaidCents": 0}
+        notes = ["158459264222024NE" + str(i).zfill(6) for i in range(1, 6)]
+        ids = ["158459264222025NS" + str(i).zfill(6) for i in range(1, 6)]
+        idx = canonical_index([{"unit": "158459", "month": "2025-01",
+             "documents": [{"id": id, "phase": 2, "date": self.day, "liquidationLinksChecked": True} for id in ids],
+             "relations": [{"from": id, "to": ne, "impactComponents": c} for id, ne in zip(ids, notes)]}])
+        self.assertEqual(len(idx["cancellationDays"][self.day]), 5)
+        self.assertIn(self.day, choose_dates(idx, prioritize_cancellations=True))
+        self.assertEqual(choose_dates(idx, "2025-02-11", prioritize_cancellations=True), ["2025-02-11"])
+        header = "Código Liquidação;Código Empenho;Valor Liquidado;Valor Resto Cancelado\n"
+        body = "".join(f"{ids[i]};{notes[i]};0,00;{v}\n" for i, v in enumerate(["123,45", "10,00", "0,00", ""]))
+        result = inspect_rap_archive(self.archive({"Liquidacao_EmpenhosImpactados": header + body}), self.day, idx)
+        self.assertEqual(result["Liquidacao_EmpenhosImpactados"]["targetedCancellations"],
+                         {"planned": 5, "seen": 4, "equal": 1, "differentNonzero": 1,
+                          "explicitZero": 1, "unavailable": 1, "notLocated": 1})
+        self.assertNotIn(self.ne, str(result))
+        self.assertNotIn("12345", str(result))
+
+    def test_cancellation_missing_or_partial_archive_never_counts_absence(self):
+        idx = self.fixture()
+        key = (self.ob, self.ne)
+        idx["cancellationDays"][self.day].add(key)
+        idx["pairs"][key]["rpCancelledCents"] = 100
+        missing = inspect_rap_archive(self.archive({}), self.day, idx)["Pagamento_EmpenhosImpactados"]
+        self.assertEqual(missing["targetedCancellations"]["planned"], 1)
+        self.assertIsNone(missing["targetedCancellations"]["notLocated"])
+        result = inspect_rap_archive(self.archive({"Pagamento_EmpenhosImpactados":
+            "Código Pagamento;Código Empenho;Valor Resto Cancelado;Subitem\n"
+            + f"{self.ob};{self.ne};1,00\n"}), self.day, idx)["Pagamento_EmpenhosImpactados"]
+        self.assertEqual(result["status"], "partial_invalid_rows")
+        self.assertIsNone(result["targetedCancellations"]["notLocated"])
+        self.assertEqual(result["targetedCancellations"]["equal"], 0)
+        ambiguous = inspect_rap_archive(self.archive({"Pagamento_EmpenhosImpactados":
+            "Código Pagamento;Código Empenho;Valor Resto Cancelado\n"
+            + f"{self.ob};{self.ne};1,00\n" * 2}), self.day, idx)["Pagamento_EmpenhosImpactados"]
+        self.assertEqual(ambiguous["targetedCancellations"]["unavailable"], 1)
+        self.assertEqual(ambiguous["targetedCancellations"]["equal"], 0)

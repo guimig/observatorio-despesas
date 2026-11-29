@@ -132,6 +132,7 @@ def canonical_index(months):
     history_targets = defaultdict(set)
     origin2025_targets = defaultdict(set)
     pending_impact_days = defaultdict(set)
+    cancellation_days = defaultdict(set)
     note_dates = defaultdict(set)
     # A data de observação é pista de localização, não data de inscrição.
     for ne, records in owners.items():
@@ -213,6 +214,8 @@ def canonical_index(months):
                 pending_impact_days[d].add(key)
             if c and c["rpPaidCents"] not in (None, 0) and phase == 3:
                 payment_days[d] += 1
+            if c and c["rpCancelledCents"] not in (None, 0):
+                cancellation_days[d].add(key)
         if key[1][11:15] == "2025" and key[0][11:15] > "2025":
             for note_day in note_dates[key[1]]:
                 origin2025_targets[note_day].add(key[1])
@@ -220,6 +223,7 @@ def canonical_index(months):
             "eventDays": event_days, "paymentDays": payment_days,
             "historyTargets": history_targets, "origin2025Targets": origin2025_targets,
             "pendingImpactDays": pending_impact_days,
+            "cancellationDays": cancellation_days,
             "storedPairs": stored_pairs,
             "sourceOwners": {key: len(rows) for key, rows in owners.items()}}
 
@@ -234,7 +238,7 @@ def load_canonical(root="."):
     return canonical_index(months)
 
 
-def choose_dates(index, explicit=None, window=0, focus=None):
+def choose_dates(index, explicit=None, window=0, focus=None, prioritize_cancellations=False):
     if explicit:
         archive_url(explicit)
         return [explicit]
@@ -272,6 +276,11 @@ def choose_dates(index, explicit=None, window=0, focus=None):
     if impacts:
         rotated = impacts[(window // 2) % len(impacts):] + impacts[:(window // 2) % len(impacts)]
         dates.append(next((d for d in rotated if d not in dates), rotated[0]))
+    if prioritize_cancellations and not focus:
+        cancellations = ranked(index.get("cancellationDays", {}))
+        if cancellations:
+            # Uma das vagas existentes; data documental nao garante a particao.
+            focus = cancellations[window % len(cancellations)]
     if focus:
         archive_url(focus)
         # Uma das duas vagas existentes; nunca aumentar o número de ZIPs.
@@ -446,7 +455,7 @@ def inspect_history(archive, member, parent, index, day, targets=None):
     return counts
 
 
-def inspect_impacts(archive, member, parents, kind, index, targets=None):
+def inspect_impacts(archive, member, parents, kind, index, targets=None, day=None):
     fields = {k: {"positive": 0, "zero": 0, "negative": 0, "unavailable": 0,
                   "compared": 0, "equal": 0, "different": 0} for k in FIELDS}
     out = {"status": "inspected", "interannualRows": 0, "invalidRows": 0,
@@ -455,6 +464,12 @@ def inspect_impacts(archive, member, parents, kind, index, targets=None):
            "missingPairSourcePresent": 0, "missingPairSourceAbsent": 0,
            "missingPairSourceAmbiguous": 0, "unmatchedButStored": 0,
            "missingPaymentCandidates": 0, "companionPairs": 0}
+    expected_cancellations = {key for key in index.get("cancellationDays", {}).get(day, ())
+                              if in_scope(key[0], kind)}
+    cancellation = {"planned": len(expected_cancellations), "seen": 0, "equal": 0,
+                    "differentNonzero": 0, "explicitZero": 0, "unavailable": 0,
+                    "notLocated": None}
+    out["targetedCancellations"] = cancellation
     groups = defaultdict(list)
     companion_groups = defaultdict(list)
     missing_documents = set()
@@ -498,6 +513,9 @@ def inspect_impacts(archive, member, parents, kind, index, targets=None):
         out["status"] = "partial_invalid_rows"
         return out
     out["pairs"] = len(groups)
+    # Ausencia nesta particao, nunca inexistencia do cancelamento.
+    if cols["rpCancelledCents"] is not None:
+        cancellation["notLocated"] = len(expected_cancellations - groups.keys())
     possible_companions = []
     for key, values in groups.items():
         known = key in index["pairs"]
@@ -530,6 +548,14 @@ def inspect_impacts(archive, member, parents, kind, index, targets=None):
             if total is not None and old is not None and old[field] is not None:
                 counts["compared"] += 1
                 counts["equal" if old[field] == total else "different"] += 1
+        if key in expected_cancellations:
+            cancellation["seen"] += 1
+            fresh = observed_fields["rpCancelledCents"]
+            old_cancelled = old["rpCancelledCents"] if old else None
+            category = ("unavailable" if fresh is None or old_cancelled is None else
+                        "equal" if fresh == old_cancelled else
+                        "explicitZero" if fresh == 0 else "differentNonzero")
+            cancellation[category] += 1
         # Só ampliar a descoberta para pagamentos RP positivos com quatro
         # campos pertinentes presentes, UG/NE integrais e espécie suportada.
         # Um par armazenado porém não elegível não é um par ausente.
@@ -601,7 +627,13 @@ def inspect_rap_archive(stream, day, index, targets=None):
         out = {"parentStatus": statuses}
         out[HISTORY] = inspect_history(archive, members[HISTORY], parents["Empenho"], index, day, targets) if HISTORY in members else {"status": "missing_member"}
         for suffix, kind in IMPACTS.items():
-            out[suffix] = inspect_impacts(archive, members[suffix], parents, kind, index, targets) if suffix in members else {"status": "missing_member"}
+            if suffix in members:
+                out[suffix] = inspect_impacts(archive, members[suffix], parents, kind, index, targets, day)
+            else:
+                planned = sum(in_scope(key[0], kind) for key in index.get("cancellationDays", {}).get(day, ()))
+                out[suffix] = {"status": "missing_member", "targetedCancellations": {
+                    "planned": planned, "seen": 0, "equal": 0, "differentNonzero": 0,
+                    "explicitZero": 0, "unavailable": 0, "notLocated": None}}
         return out
 
 
@@ -652,11 +684,14 @@ def main():
     raw_window = os.environ.get("GITHUB_RUN_NUMBER", "0")
     window = int(raw_window) if raw_window.isdecimal() and len(raw_window) <= 12 else 0
     days = choose_dates(index, os.environ.get("CGU_RAP_ARCHIVE_DATE") or None, window,
-                        os.environ.get("CGU_RAP_FOCUS_DATE") or None)
+                        os.environ.get("CGU_RAP_FOCUS_DATE") or None,
+                        prioritize_cancellations=os.environ.get("CGU_RAP_PRIORITIZE_CANCELLATIONS") == "true")
     print("Plano CSV RAP (somente contagens): " + json.dumps({
         "window": window, "datesWithKnownInscriptionTargets": len(index["historyTargets"]),
         "datesWith2025Targets": len(index["origin2025Targets"]),
         "datesWithPendingImpacts": len(index["pendingImpactDays"]),
+        "datesWithCancellationTargets": len(index["cancellationDays"]),
+        "cancellationPairsOnSelectedDates": sum(len(index["cancellationDays"].get(day, ())) for day in days),
         "archives": len(days), "dates": days,
         "checkedItems": len(index["histories"]),
         "interannualPairs": len(index["pairs"]),
