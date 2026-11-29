@@ -113,3 +113,44 @@ test('execucao gera contagens e checkpoints sem persistir documentos nem ampliar
  assert.ok(!JSON.stringify(result).includes(id(1)));
  assert.ok(!JSON.stringify(state).includes(id(1)));
 });
+
+
+test('sondagem automatica diaria devolve chamadas a fila normal e permite operacao manual',async()=>{
+ const m=month([doc(1),doc(2),doc(3),doc(4)],Object.fromEntries([1,2,3,4].map(n=>[id(n),[item()]])));
+ const state={},plan=planDivergenceProbes([m],{now,today});
+ const call=async (budget,value)=>{await budget.beforeRequest();budget.observe(200);return value};
+ const args={token:'SECRET',limits:{requests:120,durationMs:480000},state,now,today,cadence:'daily',
+  requestDetail:(id,{budget})=>call(budget,detail(id)),
+  requestItems:(id,{budget})=>call(budget,{ok:true,items:[{seq:1,cents:200}]}),
+  requestHistory:(id,seq,{budget})=>call(budget,{ok:true,movements:[original,reinforcement]})};
+ const parent=localBudget();
+ const first=await runDivergenceProbes(plan,{...args,parent});
+ assert.equal(first.cadenceStatus,'attempted');assert.equal(first.requests,6);
+ const next=planDivergenceProbes([m],{now,today,state});
+ assert.equal(next.selected.length,2);
+ const other=localBudget();
+ const deferred=await runDivergenceProbes(next,{...args,parent:other});
+ assert.equal(deferred.cadenceStatus,'daily_deferred');assert.equal(deferred.requests,0);
+ assert.equal(deferred.planned,2);assert.equal(other.snapshot().requests,0);
+ const later=new Date('2026-11-28T17:00:00Z');
+ const rollover=await runDivergenceProbes(next,{...args,parent:localBudget(),now:later,today:'2026-11-28'});
+ assert.equal(rollover.requests,6);
+ const manual=await runDivergenceProbes(next,{...args,parent:localBudget(),cadence:'always'});
+ assert.equal(manual.requests,6);
+ assert.ok(Object.keys(state).every(k=>/^[a-f0-9]{64}$/.test(k)));
+});
+test('janela diaria nao e consumida por ausencia de candidatos ou restricao da fonte',async()=>{
+ const state={},m=fixture(),plan=planDivergenceProbes([m],{now,today});
+ const base={token:'SECRET',limits:{requests:120,durationMs:480000},state,now,today,cadence:'daily'};
+ const empty=await runDivergenceProbes({selected:[]},{...base,parent:localBudget()});
+ assert.equal(empty.cadenceStatus,'no_candidates');assert.deepEqual(state,{});
+ const restricted=await runDivergenceProbes(plan,{...base,parent:localBudget(),requestDetail:async(id,{budget})=>{
+  await budget.beforeRequest();budget.observe(429);throw Error('restricted');
+ }});
+ assert.equal(restricted.parentStopped,'http_429');assert.deepEqual(state,{});
+ const available=await runDivergenceProbes(plan,{...base,parent:localBudget(),requestDetail:async(id,{budget})=>{
+  await budget.beforeRequest();budget.observe(200);return detail(id);
+ },requestItems:async()=>({ok:false})});
+ assert.equal(available.cadenceStatus,'attempted');assert.equal(available.requests,1);
+ assert.equal((await runDivergenceProbes(plan,{...base,parent:localBudget()})).cadenceStatus,'daily_deferred');
+});

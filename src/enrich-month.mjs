@@ -503,7 +503,10 @@ async function main(){
   if(!token)throw Error('CGU_API_KEY não disponível');
   const limits=collectionLimits({intensive:process.env.ENRICH_INTENSIVE==='true',backlog:tasks.length,threshold:50});
   const budget=createCguBudget(limits);
-  const probeReport=await runDivergenceProbes(probePlan,{token,parent:budget,limits,state:historyState,now,today,slot});
+  // Em automacao com cache, sondagem diagnostica no maximo uma janela por dia.
+  // A recuperacao canonica usa as vagas liberadas; operacao manual segue integral.
+  const probeCadence=statePath&&process.env.ENRICH_DIVERGENCE_CADENCE==='daily'?'daily':'always';
+  const probeReport=await runDivergenceProbes(probePlan,{token,parent:budget,limits,state:historyState,now,today,slot,cadence:probeCadence});
   console.log('Sondagem CGU de divergencias (somente contagens): '+JSON.stringify(probeReport));
   let successes=0,errors=0,links=0,items=0,attempted=0,completedReviews=0,followupsPromoted=0;
   const failures=[],phaseResults={},catalogRecovery={attempted:0,recovered:0,empty:0,failed:0,paginationExtended:0,byYear:{}};

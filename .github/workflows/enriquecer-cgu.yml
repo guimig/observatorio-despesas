@@ -118,6 +118,7 @@ jobs:
           ENRICH_PAYMENTS: ${{ inputs.payments || '50' }}
           ENRICH_ITEMS: ${{ inputs.items || '20' }}
           ENRICH_HISTORY_ITEMS: ${{ (github.event_name != 'workflow_dispatch' || inputs.intensive) && '30' || '10' }}
+          ENRICH_DIVERGENCE_CADENCE: ${{ github.event_name == 'workflow_dispatch' && 'always' || 'daily' }}
           CGU_HISTORY_STATE_PATH: ${{ runner.temp }}/observatorio-history-state.json
         run: |
           set -o pipefail

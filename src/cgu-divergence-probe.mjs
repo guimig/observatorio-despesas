@@ -10,6 +10,7 @@ import {stateKey,validDay} from './operational-state.mjs';
 import {reconstructValueMeasures,classifyValueMeaning,readFreshListingValue,classifySourceAgreement} from './cgu-value-semantics.mjs';
 
 const DAY=86400000,MAX_NOTES=2,MAX_ITEMS=8;
+const DAILY_PROBE_KEY=stateKey(['cgu-divergence-probe-daily-v1']);
 const increment=(map,key)=>{map[key]=(map[key]||0)+1};
 const reference=record=>[ {date:record.owners[0].doc.date,cents:record.owners[0].doc.cents},
  ...record.observations ].sort((a,b)=>a.date.localeCompare(b.date)).at(-1);
@@ -183,16 +184,21 @@ export async function inspectDivergentRecord(record,{token,budget,now=new Date()
  return result;
 }
 /** Executado antes do enriquecimento regular, limitado a 10% das requisicoes
- * e 15% do tempo (no maximo 24 requisicoes / 90s), sem nova agenda. */
+ * e 15% do tempo (no maximo 24 requisicoes / 90s), sem nova agenda.
+ * Cadencia diaria opcional evita disputar a mesma cota em todas as rodadas.
+ * O marcador e descartavel, sem IDs; manual e modo local conservam o anterior. */
 export async function runDivergenceProbes(plan,{token,parent,limits,state={},now=new Date(),
- today=now.toISOString().slice(0,10),slot=0,requestDetail,requestItems,requestHistory,requestDay,clock}={}){
+ today=now.toISOString().slice(0,10),slot=0,requestDetail,requestItems,requestHistory,requestDay,clock,cadence='always'}={}){
+ if(!['daily','always'].includes(cadence))throw Error('Cadencia de sondagem invalida');
+ const day=now.toISOString().slice(0,10);
  const report={planned:plan.selected.length,attempted:0,fullyQueried:0,items:0,historiesChecked:0,
   historiesSampled:0,detail:{},detailDate:{},detailRelation:{},catalog:{},history:{},timeline:{},pattern:{},byYear:{},
   semanticStatus:{},storedMeaning:{},detailMeaning:{},listingMeaning:{},listingStatus:{},sourceAgreement:{}};
- if(!plan.selected.length)return {...report,requests:0,elapsedMs:0,stopReason:null,parentStopped:null};
+ const empty=(cadenceStatus)=>({...report,cadence,cadenceStatus,requests:0,elapsedMs:0,stopReason:null,parentStopped:null});
+ if(!plan.selected.length)return empty('no_candidates');
+ if(cadence==='daily'&&state[DAILY_PROBE_KEY]===day)return empty('daily_deferred');
  const budget=createDivergenceProbeBudget(parent,{requests:Math.min(24,Math.max(1,Math.floor(limits.requests*.1))),
   durationMs:Math.min(90000,Math.max(1,Math.floor(limits.durationMs*.15))),clock});
- const day=now.toISOString().slice(0,10);
  for(const row of plan.selected){
   if(budget.stopped())break;
   const before=budget.snapshot().requests;
@@ -209,5 +215,10 @@ export async function runDivergenceProbes(plan,{token,parent,limits,state={},now
    if(result.fullyQueried)state[divergenceProbeKey(row.record,'complete')]=day;
   }
  }
- return {...report,...budget.snapshot(),parentStopped:parent.stopped()};
+ const snapshot=budget.snapshot(),parentStopped=parent.stopped();
+ // Não considerar rodada sem chamada ou impedimento da fonte como janela cumprida.
+ if(cadence==='daily'&&snapshot.requests>0&&
+    !['http_401','http_403','http_429','source_unstable'].includes(parentStopped))
+  state[DAILY_PROBE_KEY]=day;
+ return {...report,cadence,cadenceStatus:snapshot.requests?'attempted':'not_attempted',...snapshot,parentStopped};
 }

@@ -769,3 +769,30 @@ saldo. Contagens por item, não por evento ou NE. A fila final
 considera promoções de catálogo. Nenhum ID, valor, evento ou
 registro adicional persistido, nenhuma requisição ou cota nova.
 Dois testes de regressão. Reversão por revert.
+
+
+## Redirecionamento da capacidade API para recuperação canônica — 29/11/2026
+
+PR #220 integrada e publicada (727 JS, 22 Python). Na execução
+46296779116, 240 HTTP 200, 108 tarefas tentadas, 107 concluídas,
+uma consulta de pagamento indisponível; componentes interanuais
+completos 274 -> 296 de 631 pares, passivo 353 -> 335; consultas
+complementares 6863 -> 6804. Vinte catálogos e 28 históricos novos.
+Ainda nenhuma inscrição qualificada de origem 2025. A primeira
+execução com telemetria específica (46298061036) estava em andamento
+na revisão, portanto não se atribui resultado à reserva sem log final.
+
+As últimas rodadas regulares esgotaram o orçamento de 240 HTTP;
+a sondagem efêmera de divergências disputa até 24 chamadas com
+a recuperação canônica. Em vez de elevar cotas, limitar a sondagem
+automática com cache a uma janela tentada por dia UTC. Preservar
+a sondagem manual (cadência anterior, inclusive cooldown de cada NE),
+o diagnóstico agregado do acervo, o suborçamento original, a
+cadência das chamadas e todas as proteções de persistência.
+Dia marcado apenas quando houve chamada sem bloqueio geral da
+fonte; ausência de alvos não consome a janela. Marcador hash no
+cache operacional existente, descartável; perda de cache pode
+repetir a janela, mas nunca ampliar o teto global. As chamadas não
+consumidas permanecem disponíveis à fila normal, sem garantia de
+quantidade exata de tarefas concluídas. Dois testes de regressão.
+Sem novo cron ou base de dados. Reversão por revert ou política always.
