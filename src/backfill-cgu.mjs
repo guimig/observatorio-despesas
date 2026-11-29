@@ -65,6 +65,9 @@ async function main() {
   console.log('Modo de recuperação: '+(prioritize?'NEs referenciadas sem documento':'cobertura recente')+'. Anos pendentes: '+priorityYears.join(', '));
   console.log('Plano histórico: ' + (adaptive?'adaptativo, '+adaptivePlan.eligibleMonths+' competencias elegiveis':month) + '; ' + days.length +
     ' dia(s) elegível(is) para o lote.');
+  if(adaptive)console.log('Retomada de dias com duas fases completas (somente contagens): '+JSON.stringify({
+    eligibleMonths:adaptivePlan.nearCompleteEligibleMonths,reservedAdditional:adaptivePlan.nearCompleteReserved
+  }));
   console.log('Limites do lote histórico: '+JSON.stringify(limits));
   if (process.argv.includes('--dry-run')) {
     console.log('Simulação: nenhuma consulta e nenhum arquivo gravado.');

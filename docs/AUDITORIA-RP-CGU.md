@@ -883,3 +883,35 @@ A simulação sem credencial também constrói o índice efêmero da
 trajetória para exercitar essa priorização com o acervo real,
 sem simular o cache operacional da produção. Dois testes, nenhum
 cron, cota, base ou regra financeira nova. Reversão por revert.
+
+
+## Retomada de dias históricos quase completos — 29/11/2026
+
+Execução [46306105400](https://github.com/guimig/observatorio-despesas/actions/runs/46306105400):
+120/121 tarefas concluídas, 240 HTTP 200, uma consulta de
+liquidação indisponível. Passivo 6600 -> 6522, catálogos 230 -> 210
+(72 ainda ausentes em 2025), pares interanuais completos 351 -> 364
+de 647. Dois catálogos RAP 2025 selecionados, todos os 20 catálogos
+do lote recuperados. Quatro históricos RAP prioritários de 2025
+concluídos, sem inscrição qualificada; uma primeira observação em
+item de 2024. A publicação 46306691410 confirmou 26 arquivos.
+
+O último backfill observado, 46271676063, consumiu 360 HTTP 200,
+com 18 dias tentados de 63 planejados, 15 completos e três
+parciais. O planejamento reservava apenas uma retomada de dia
+parcial antes da fila geral, apesar de lacunas em vários meses.
+A cobertura diária das três fases continua impedindo a revisão
+integral das trajetórias RAP; isso não equivale a saldo contábil.
+
+Aprimoramento: após prioridades já existentes (mês corrente,
+retomada original, abertura de competências e datas dirigidas),
+reservar até três datas adicionais com duas fases completas e
+sem valores inválidos nessas fases, uma por competência distinta
+entre as retomadas. Uma vaga adicional por doze vagas de dias,
+limitada a três; lotes pequenos preservam comportamento.
+Rodízio mensal e de datas mantido, sem repetir dias ou excluir
+lacunas da fila geral. Uma fase pendente é pista, não garantia
+de menor custo HTTP. Contar competências elegíveis e vagas
+adicionais no log. Sem novo cron, aumento de orçamento de
+360 HTTP, redução de espaçamento, mudança de regra de valores
+ou base persistente. Dois testes de regressão; reversão por revert.

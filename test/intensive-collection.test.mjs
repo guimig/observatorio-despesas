@@ -50,3 +50,59 @@ test('resultados PNCP aceitam sessenta consultas sem duplicar item',()=>{
  assert.equal(plan.length,60);assert.equal(new Set(plan.map(i=>i.number)).size,60);
  assert.throws(()=>planItemResults([{pncpId,items}],{limit:61,slot:0}));
 });
+
+
+test('backfill intensivo reserva tres retomadas adicionais de dias com duas fases completas',async()=>{
+ const now=new Date('2026-07-10T12:00:00Z'),months=new Map();
+ const cov=(date,phase,complete=true,invalid=0)=>({date,phase,complete,invalid,count:invalid});
+ for(let n=1;n<=5;n++){
+  const month='2026-'+String(n).padStart(2,'0');
+  months.set(month,{month,coverage:[
+   ...[1,2,3].map(p=>cov(month+'-01',p)),
+   cov(month+'-02',1),cov(month+'-02',3),
+   cov(month+'-03',1)
+  ]});
+ }
+ const args={now,earliestMonth:'2026-01',slot:0,loadExisting:async m=>months.get(m)||null,
+  priorityDates:['2026-05-05'],prioritizeCurrent:true};
+ const p=await planAdaptiveBackfill({...args,maxDays:63});
+ assert.equal(p.nearCompleteEligibleMonths,5);
+ assert.equal(p.nearCompleteReserved,3);
+ assert.equal(p.tasks.length,63);
+ assert.equal(new Set(p.tasks.map(t=>t.date)).size,63);
+ assert.deepEqual(p.tasks.slice(0,3).map(t=>t.month),['2026-07','2026-07','2026-07']);
+ assert.ok(p.tasks.slice(0,7).some(t=>t.month==='2026-06'));
+ assert.ok(p.tasks.slice(0,7).some(t=>t.date==='05/05/2026'));
+ const early=p.tasks.slice(0,10).filter(t=>t.date.startsWith('02/')&&Number(t.month.slice(5))<=5);
+ assert.equal(new Set(early.map(t=>t.month)).size,4);
+ assert.ok(!p.tasks.some(t=>t.date.startsWith('01/')&&Number(t.month.slice(5))<=5));
+ assert.ok(p.tasks.every(t=>t.date!=='10/07/2026'));
+ const rotated=await planAdaptiveBackfill({...args,slot:2,maxDays:63});
+ assert.equal(rotated.nearCompleteReserved,3);
+ assert.notDeepEqual(rotated.tasks.slice(3,10),p.tasks.slice(3,10));
+});
+
+test('retomada adicional respeita lote pequeno e nao trata fase invalida como completa',async()=>{
+ const now=new Date('2026-04-05T12:00:00Z');
+ const cov=(date,phase,complete=true,invalid=0)=>({date,phase,complete,invalid,count:invalid});
+ const months=new Map(['2026-01','2026-02','2026-03'].map(month=>[month,{month,coverage:[
+  cov(month+'-01',1),cov(month+'-01',2,true,1),cov(month+'-01',3,false),
+  cov(month+'-02',1),cov(month+'-02',2),cov(month+'-02',3)
+ ]}]));
+ const args={now,earliestMonth:'2026-01',slot:0,loadExisting:async m=>months.get(m)||null};
+ const p=await planAdaptiveBackfill({...args,maxDays:63});
+ assert.equal(p.nearCompleteEligibleMonths,0);assert.equal(p.nearCompleteReserved,0);
+ assert.ok(p.tasks.some(t=>t.date==='01/01/2026'));
+ assert.ok(!p.tasks.some(t=>t.date==='02/01/2026'));
+ months.get('2026-02').coverage[1].invalid=0;
+ months.get('2026-02').coverage[1].count=0;
+ months.get('2026-03').coverage[1].invalid=0;
+ months.get('2026-03').coverage[1].count=0;
+ const small=await planAdaptiveBackfill({...args,maxDays:3});
+ assert.equal(small.nearCompleteEligibleMonths,2);assert.equal(small.nearCompleteReserved,0);
+ assert.equal(small.tasks.length,3);
+ assert.equal(new Set(small.tasks.map(t=>t.date)).size,3);
+ const regular=await planAdaptiveBackfill({...args,maxDays:21});
+ assert.equal(regular.nearCompleteReserved,1);
+ assert.equal(regular.tasks.length,21);
+});
