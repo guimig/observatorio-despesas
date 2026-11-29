@@ -68,8 +68,10 @@ test('backfill intensivo reserva tres retomadas adicionais de dias com duas fase
  const p=await planAdaptiveBackfill({...args,maxDays:63});
  assert.equal(p.nearCompleteEligibleMonths,5);
  assert.equal(p.nearCompleteReserved,3);
- assert.equal(p.tasks.length,63);
- assert.equal(new Set(p.tasks.map(t=>t.date)).size,63);
+ // Sete competências, amostra de sete dias por competência; 63 é teto,
+ // não obrigação de preencher o lote. As reservas já estão nessa amostra.
+ assert.equal(p.tasks.length,49);
+ assert.equal(new Set(p.tasks.map(t=>t.date)).size,p.tasks.length);
  assert.deepEqual(p.tasks.slice(0,3).map(t=>t.month),['2026-07','2026-07','2026-07']);
  assert.ok(p.tasks.slice(0,7).some(t=>t.month==='2026-06'));
  assert.ok(p.tasks.slice(0,7).some(t=>t.date==='05/05/2026'));
