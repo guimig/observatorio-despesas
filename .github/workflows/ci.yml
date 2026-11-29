@@ -33,6 +33,12 @@ jobs:
         run: npm run build:site
       - name: Validar planejamento de coleta historica
         run: npm run backfill:plan
+      - name: Validar planejamento historico adaptativo intensivo sem API
+        env:
+          BACKFILL_ADAPTIVE: 'true'
+          BACKFILL_INTENSIVE: 'true'
+          BACKFILL_PRIORITY_REFERENCES: 'true'
+        run: npm run backfill:plan
       - name: Validar planejamento de conciliacao e enriquecimento
         env:
           ENRICH_LIQUIDATIONS: '40'
@@ -43,4 +49,6 @@ jobs:
       - name: Resumir cobertura documental sem dados sensiveis
         env:
           GITHUB_SHA: ${{ github.sha }}
-        run: node src/diagnose-coverage.mjs --audit-md >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -o pipefail
+          node src/diagnose-coverage.mjs --audit-md | tee -a "$GITHUB_STEP_SUMMARY"
