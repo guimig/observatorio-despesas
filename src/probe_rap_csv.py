@@ -692,6 +692,27 @@ def inspect_rap_archive(stream, day, index, targets=None):
         return out
 
 
+def discovery_targets(targets, index):
+    """Separar descoberta de lacunas da revisao rotineira de campos conhecidos.
+    Manter o documento inteiro quando existe par ausente ou divergencia
+    explicita; nao transformar campo ausente em divergencia.
+    """
+    stored = index["storedPairs"]
+    pairs = index["pairs"]
+    selected = set()
+    for row in targets["impacts"]:
+        key = (row["id"], row["ne"])
+        old = pairs.get(key)
+        if key not in stored or (old is not None and any(
+                v is not None and old.get(k) is not None and old[k] != v
+                for k, v in row["components"].items())):
+            selected.add(row["id"])
+    # Historicos qualificados permanecem como pistas, inclusive para
+    # catalogos conhecidos. O CSV identifica a inscricao especifica.
+    return {"histories": targets["histories"],
+            "impacts": [row for row in targets["impacts"] if row["id"] in selected]}
+
+
 def bounded_targets(targets, index=None, window=0, expand_existing_payments=False, focus_days=(),
                     expand_histories=False):
     # Uma identidade por amostra, nunca fundir snapshots divergentes.
@@ -815,9 +836,13 @@ def main():
             targets = {"histories": [], "impacts": []}
             break
     if target_file:
+        discovery_only = (os.environ.get("CGU_RAP_DISCOVERY_FIRST") == "true"
+                          and not os.environ.get("CGU_RAP_ARCHIVE_DATE")
+                          and not os.environ.get("CGU_RAP_FOCUS_DATE"))
+        eligible = discovery_targets(targets, index) if discovery_only else targets
         expanded = os.environ.get("CGU_RAP_EXPAND_EXISTING_PAYMENTS") == "true"
         expand_histories = os.environ.get("CGU_RAP_EXPAND_HISTORIES") == "true"
-        plan = bounded_targets(targets, index, window, expand_existing_payments=expanded,
+        plan = bounded_targets(eligible, index, window, expand_existing_payments=expanded,
                                focus_days=set(days) & set(index["cancellationDays"]),
                                expand_histories=expand_histories)
         # Workflow usa diretório temporário exclusivo, sem upload de artefatos.
@@ -829,6 +854,8 @@ def main():
             "expandedHistories": expand_histories and len(plan["histories"]) > NORMAL_HISTORY_ITEMS,
             "impactDocuments": len({r["id"] for r in plan["impacts"]}),
             "impactPairs": len(plan["impacts"]),
+            "discoveryFirst": discovery_only,
+            "knownImpactRowsDeferredToApi": len(targets["impacts"]) - len(eligible["impacts"]),
             "expandedExistingPayments": expanded,
             "candidateMissingPairs": len({(r["id"], r["ne"]) for r in targets["impacts"]
                                           if (r["id"], r["ne"]) not in index["storedPairs"]}),

@@ -389,3 +389,45 @@ class RapCsvTests(unittest.TestCase):
         selected = bounded_targets({"histories": rows, "impacts": []}, idx, expand_histories=True)
         self.assertEqual(len(selected["histories"]), 4)
         self.assertEqual({h["id"] for h in selected["histories"][:2]}, set(ids[:2]))
+
+
+    def test_discovery_first_defers_only_known_component_gaps(self):
+        from src.probe_rap_csv import discovery_targets, bounded_targets
+        idx = self.fixture()
+        incomplete = "158459264222025NS000010"
+        partial = "158459264222025NS000011"
+        divergent = "158459264222025NS000012"
+        new = "158459264222025OB000010"
+        new_ne = "158459264222024NE000010"
+        companion = "158459264222025NE000020"
+        c = {"paidCents": 0, "liquidatedCents": 0, "rpInscribedCents": 0,
+             "rpCancelledCents": 0, "rpPaidCents": 100}
+        idx["storedPairs"].update((id, self.ne) for id in (incomplete, partial, divergent))
+        idx["pairs"][(incomplete, self.ne)] = None
+        idx["pairs"][(partial, self.ne)] = {**c, "rpPaidCents": None}
+        idx["pairs"][(divergent, self.ne)] = {**c, "rpCancelledCents": 200}
+        rows = [{"id": id, "ne": self.ne, "phase": 2, "components": c}
+                for id in (incomplete, partial, divergent)]
+        rows.extend([{"id": new, "ne": ne, "phase": 3, "components": c}
+                     for ne in (new_ne, companion)])
+        histories = [{"id": self.ne, "seq": 2, "events": []}]
+        targets = {"histories": histories, "impacts": rows}
+        result = discovery_targets(targets, idx)
+        self.assertEqual(result["histories"], histories)
+        self.assertEqual({r["id"] for r in result["impacts"]}, {new, divergent})
+        self.assertEqual(sum(r["id"] == new for r in result["impacts"]), 2)
+        self.assertEqual(len(targets["impacts"]), 5)
+        self.assertEqual(len(bounded_targets(targets, idx)["impacts"]), 5)
+        self.assertEqual(len(bounded_targets(result, idx)["impacts"]), 3)
+
+    def test_discovery_first_keeps_known_rows_of_document_with_new_pair(self):
+        from src.probe_rap_csv import discovery_targets
+        idx = self.fixture()
+        c = {"paidCents": 0, "liquidatedCents": 0, "rpInscribedCents": 0,
+             "rpCancelledCents": 0, "rpPaidCents": 100}
+        idx["pairs"][(self.ob, self.ne)] = None
+        rows = [{"id": self.ob, "ne": self.ne, "phase": 3, "components": c},
+                {"id": self.ob, "ne": "158459264222024NE000002",
+                 "phase": 3, "components": c}]
+        self.assertEqual(discovery_targets({"histories": [], "impacts": rows}, idx)["impacts"], rows)
+        self.assertEqual(discovery_targets({"histories": [], "impacts": rows[:1]}, idx)["impacts"], [])
