@@ -689,3 +689,30 @@ entre chamadas, máximo quatro páginas por consulta; dois ZIPs
 efêmeros, nenhuma agenda nova ou resposta bruta armazenada.
 Quatro testes adicionados; recuperação depende de novo run.
 Reversão: revert da PR.
+
+
+## API principal e CSV como descoberta — 29/11/2026
+
+Run [46295360655](https://github.com/guimig/observatorio-despesas/actions/runs/46295360655):
+arquivos de 27/11/2025 e 14/03/2025; seis NEs-alvo de 2025
+sem inscricao qualificada na particao consultada. Nove pares de
+liquidacao conhecidos, seis consultados e componentes recuperados,
+12 HTTP 200. Nenhum par novo. Commit 8f555d6 e publicacao confirmada.
+A recuperacao anterior de 18/03/2025 demonstrou a utilidade do CSV
+para localizar pares ausentes, nao uma obrigatoriedade de dupla consulta.
+
+A rotina regular enriquecer-cgu.yml ja roda seis vezes por dia, com
+reserva para componentes RAP em prioritizeRapComponentRecovery,
+consulta integral de impactos pela API e consistentRapRecovery para
+preservar identidades, valores e componentes previamente conhecidos.
+Assim, o confronto automatico CSV/API passa a encaminhar documentos
+com pares ausentes ou divergencia de campos anteriormente preenchidos.
+Componentes apenas ausentes/parciais de pares ja conhecidos ficam
+na fila normal da API. Se houver par novo ou divergencia, o grupo
+inteiro de alvos do documento permanece elegivel. Historicos de
+inscricao qualificados continuam pistas de descoberta. A inspecao
+CSV e as contagens de auditoria permanecem; datas explicitamente
+solicitadas preservam o modo de confronto anterior. Novo contador
+mede linhas de impacto reservadas a API direta. Sem nova agenda,
+aumento de cotas ou relaxamento de validadores. Dois testes adicionais.
+Reversao: revert da PR ou desativar CGU_RAP_DISCOVERY_FIRST.
