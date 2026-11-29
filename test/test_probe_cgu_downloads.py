@@ -315,3 +315,42 @@ class RapCsvTests(unittest.TestCase):
         from collections import Counter
         counts = Counter(r["id"] for r in expanded["impacts"])
         self.assertTrue(counts and all(n == 7 for n in counts.values()))
+
+
+    def test_impact_date_rotation_balances_discovery_and_cancellation_controls(self):
+        idx = self.fixture()
+        idx["historyTargets"] = {"2024-12-04": {(self.ne, 1)}}
+        idx["origin2025Targets"] = {"2025-12-18": {"158459264222025NE000010"}}
+        idx["pendingImpactDays"] = {"2026-01-10": {1, 2}, "2026-02-10": {3},
+                                    "2026-03-10": {4}, "2026-04-10": {5}}
+        idx["cancellationDays"] = {"2025-03-18": {(self.ns, self.ne)},
+                                   "2025-04-18": {(self.ns, self.ne)}}
+        idx["paymentGapDays"] = {"2025-05-10": {self.ob}, "2025-06-10": {self.ob}}
+        kwargs = {"prioritize_cancellations": True, "rotate_impact_dates": True}
+        actual = [choose_dates(idx, window=n, **kwargs) for n in range(8)]
+        self.assertEqual([days[1] for days in actual],
+                         ["2025-03-18", "2026-01-10", "2025-05-10", "2026-02-10",
+                          "2025-04-18", "2026-03-10", "2025-06-10", "2026-04-10"])
+        self.assertEqual([days[0] for days in actual],
+                         ["2024-12-04", "2025-12-18"] * 4)
+        self.assertEqual(choose_dates(idx, window=1, focus="2025-07-10", **kwargs),
+                         ["2025-12-18", "2025-07-10"])
+        self.assertEqual(choose_dates(idx, explicit="2025-08-10", **kwargs),
+                         ["2025-08-10"])
+
+    def test_payment_gap_date_index_excludes_ambiguous_or_checked_linked_documents(self):
+        ids = ["158459264222025OB" + str(i).zfill(6) for i in range(1, 6)]
+        docs = [{"id": id, "phase": 3, "date": self.day,
+                 "paymentLinksChecked": i != 1} for i, id in enumerate(ids)]
+        docs.append(dict(docs[4]))
+        docs[3]["phase"] = 2
+        m = {"unit": "158459", "month": "2025-01", "documents": docs,
+             "relations": [{"from": ids[0], "to": self.ne}, {"from": ids[1], "to": self.ne}]}
+        idx = canonical_index([m])
+        self.assertEqual(idx["paymentGapDays"][self.day], {ids[1], ids[2]})
+        kwargs = {"prioritize_cancellations": True, "rotate_impact_dates": True}
+        self.assertEqual(choose_dates(idx, window=0, **kwargs), [self.day])
+        self.assertEqual(choose_dates(idx, window=2, **kwargs), [self.day])
+        idx["historyTargets"][self.day].add((self.ne, 1))
+        idx["paymentGapDays"]["2025-01-12"].add(ids[2])
+        self.assertEqual(choose_dates(idx, window=2, **kwargs), [self.day, "2025-01-12"])

@@ -221,11 +221,24 @@ def canonical_index(months):
         if key[1][11:15] == "2025" and key[0][11:15] > "2025":
             for note_day in note_dates[key[1]]:
                 origin2025_targets[note_day].add(key[1])
+    # Datas de pagamentos sem vinculos ou checkpoint, apenas pistas de
+    # descoberta. Nenhuma classificacao RAP pelo ano ou por ausencia.
+    payment_gap_days = defaultdict(set)
+    linked_sources = {src for src, _ in stored_pairs}
+    for src, records in owners.items():
+        if len(records) != 1 or src[15:17] not in ("OB", "DF") or src[11:15] < "2025":
+            continue
+        doc, _ = records[0]
+        day = day_value(doc.get("date"))
+        if doc.get("phase") == 3 and day and (
+                src not in linked_sources or doc.get("paymentLinksChecked") is not True):
+            payment_gap_days[day].add(src)
     return {"histories": histories, "pairs": pairs,
             "eventDays": event_days, "paymentDays": payment_days,
             "historyTargets": history_targets, "origin2025Targets": origin2025_targets,
             "pendingImpactDays": pending_impact_days,
             "cancellationDays": cancellation_days,
+            "paymentGapDays": payment_gap_days,
             "storedPairs": stored_pairs,
             "sourceOwners": {key: len(rows) for key, rows in owners.items()},
             "sourceDates": {key: day_value(rows[0][0].get("date"))
@@ -242,7 +255,8 @@ def load_canonical(root="."):
     return canonical_index(months)
 
 
-def choose_dates(index, explicit=None, window=0, focus=None, prioritize_cancellations=False):
+def choose_dates(index, explicit=None, window=0, focus=None, prioritize_cancellations=False,
+                 rotate_impact_dates=False):
     if explicit:
         archive_url(explicit)
         return [explicit]
@@ -280,6 +294,39 @@ def choose_dates(index, explicit=None, window=0, focus=None, prioritize_cancella
     if impacts:
         rotated = impacts[(window // 2) % len(impacts):] + impacts[:(window // 2) % len(impacts)]
         dates.append(next((d for d in rotated if d not in dates), rotated[0]))
+    if rotate_impact_dates and not focus:
+        # Preservar a primeira vaga de historicos. A segunda alterna
+        # controles de cancelamento, componentes pendentes e descoberta
+        # em documentos sem vinculos/checkpoint, com fallback sem repetir ZIP.
+        cycle, slot = divmod(window, 4)
+        cancellations = ranked(index.get("cancellationDays", {})) if prioritize_cancellations else []
+        pending = ranked(missing)
+        gaps = sorted(index.get("paymentGapDays", {}),
+                      key=lambda day: (day not in index["paymentDays"],
+                                       -len(index["paymentGapDays"][day]), day))
+        pools = {"cancellation": cancellations, "pending": pending, "gap": gaps,
+                 "payment": sorted(index["paymentDays"], reverse=True)}
+        cohorts = ("cancellation", "pending", "gap", "pending")
+        primary = cohorts[slot]
+        order = [primary] + [k for k in ("pending", "gap", "payment", "cancellation") if k != primary]
+        # Deslocamentos independentes: duas vagas de pendentes por ciclo;
+        # as demais uma por ciclo, inclusive multiplas datas de cancelamento.
+        offsets = {"pending": cycle * 2 + int(slot == 3), "gap": cycle,
+                   "payment": cycle, "cancellation": cycle}
+        # Reconstituir a primeira vaga, inclusive se nao houver historico.
+        history = dates[:1] if any(groups) or index["eventDays"] else []
+        result = list(history)
+        for cohort in order:
+            pool = pools[cohort]
+            if not pool:
+                continue
+            offset = offsets[cohort] % len(pool)
+            rotated = pool[offset:] + pool[:offset]
+            candidate = next((day for day in rotated if day not in result), None)
+            if candidate:
+                result.append(candidate)
+                break
+        return list(dict.fromkeys(result))[:2]
     if prioritize_cancellations and not focus:
         cancellations = ranked(index.get("cancellationDays", {}))
         if cancellations:
@@ -709,12 +756,16 @@ def main():
     window = int(raw_window) if raw_window.isdecimal() and len(raw_window) <= 12 else 0
     days = choose_dates(index, os.environ.get("CGU_RAP_ARCHIVE_DATE") or None, window,
                         os.environ.get("CGU_RAP_FOCUS_DATE") or None,
-                        prioritize_cancellations=os.environ.get("CGU_RAP_PRIORITIZE_CANCELLATIONS") == "true")
+                        prioritize_cancellations=os.environ.get("CGU_RAP_PRIORITIZE_CANCELLATIONS") == "true",
+                        rotate_impact_dates=os.environ.get("CGU_RAP_ROTATE_IMPACT_DATES") == "true")
     print("Plano CSV RAP (somente contagens): " + json.dumps({
         "window": window, "datesWithKnownInscriptionTargets": len(index["historyTargets"]),
         "datesWith2025Targets": len(index["origin2025Targets"]),
         "datesWithPendingImpacts": len(index["pendingImpactDays"]),
         "datesWithCancellationTargets": len(index["cancellationDays"]),
+        "datesWithPaymentGapCandidates": len(index["paymentGapDays"]),
+        "paymentGapCandidatesOnSelectedDates": sum(len(index["paymentGapDays"].get(day, ())) for day in days),
+        "rotatingImpactDates": os.environ.get("CGU_RAP_ROTATE_IMPACT_DATES") == "true",
         "cancellationPairsOnSelectedDates": sum(len(index["cancellationDays"].get(day, ())) for day in days),
         "archives": len(days), "dates": days,
         "checkedItems": len(index["histories"]),
