@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {planEnrichmentAcrossMonths,planDetailRechecks,detailKey} from '../src/enrich-month.mjs';
+import {planEnrichmentAcrossMonths,planDetailRechecks,detailKey,historyExecutionEvidence,summarizeHistoryExecution} from '../src/enrich-month.mjs';
 import {mergeMonth,emptyMonth,applyDocumentEnrichment} from '../src/store.mjs';
 import {planAdaptiveBackfill} from '../src/backfill-adaptive.mjs';
 import {resolvePaymentLinks} from '../src/enrich-cgu.mjs';
@@ -45,4 +45,40 @@ test('backfill prioriza lacunas da issue, ignora dia completo e nao duplica tare
  assert.deepEqual(plan.tasks.slice(0,3).map(t=>t.date),['01/01/2024','15/10/2026','16/10/2026']);
  assert.equal(new Set(plan.tasks.map(t=>t.date)).size,plan.tasks.length);
  assert.ok(!plan.tasks.some(t=>t.date==='14/10/2026'||t.date==='31/12/2023'));
+});
+
+
+test('execucao de historicos RAP distingue reserva, origem e resultados sem identificadores',()=>{
+ const h=(n,year=2025,priority='rap_history')=>({kind:'itemHistory',id:'15845926422'+year+'NE'+String(n).padStart(6,'0'),seq:1,chronologyPriority:priority});
+ const tasks=[h(1),h(2),h(3),h(4,2024),h(5,2025,'finish_group'),h(6,2024,'catalog_followup'),
+  {kind:'payment',id:ob}];
+ const event={operation:'INSCRIÇÃO EM RP',date:'2026-01-10',quantity:'1',unitPrice:'100',cents:10000};
+ const checked={historyChecked:true,movements:[event]};
+ const outcomes=new Map([[tasks[0],historyExecutionEvidence({},checked)],
+  [tasks[1],{status:'failed'}],[tasks[2],{status:'skipped'}],
+  [tasks[4],historyExecutionEvidence(checked,checked)],
+  [tasks[5],historyExecutionEvidence({}, {historyChecked:true,movements:[]})]]);
+ const r=summarizeHistoryExecution(tasks,outcomes);
+ assert.equal(r.priority.planned,4);assert.equal(r.priority.attempted,2);
+ assert.equal(r.priority.completed,1);assert.equal(r.priority.failed,1);
+ assert.equal(r.priority.skipped,1);assert.equal(r.priority.notAttempted,1);
+ assert.equal(r.priority.newlyChecked,1);assert.equal(r.priority.withInscription,1);
+ assert.equal(r.priority.firstItemInscription,1);
+ assert.equal(r.priority.byYear['2025'].planned,3);
+ assert.equal(r.priority.byYear['2024'].notAttempted,1);
+ assert.equal(r.other.completed,2);assert.equal(r.other.withInscription,1);
+ assert.equal(r.other.firstItemInscription,0);assert.equal(r.other.newlyChecked,1);
+ assert.ok(!JSON.stringify(r).includes(tasks[0].id));
+ assert.ok(!JSON.stringify(r).includes(event.operation));
+ assert.ok(!JSON.stringify(r).includes('10000'));
+});
+test('primeira observacao qualificada no item exige checkpoint e nao conta repeticoes como inscricoes novas',()=>{
+ const event={operation:'INSCRIÇÃO EM RP',date:'2026-01-10',quantity:'1',unitPrice:'100',cents:10000};
+ const checked={historyChecked:true,movements:[event,event]};
+ assert.deepEqual(historyExecutionEvidence({},checked),{status:'completed',newlyChecked:true,withInscription:true,firstItemInscription:true});
+ assert.equal(historyExecutionEvidence(checked,checked).firstItemInscription,false);
+ assert.equal(historyExecutionEvidence({}, {historyChecked:false,movements:[event]}).withInscription,false);
+ assert.equal(historyExecutionEvidence({}, {historyChecked:true,movements:[{operation:'INSCRIÇÃO'}]}).withInscription,false);
+ const empty=summarizeHistoryExecution([],new Map());
+ assert.equal(empty.priority.planned,0);assert.deepEqual(empty.other.byYear,{});
 });
