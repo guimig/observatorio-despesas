@@ -552,3 +552,32 @@ dados versionados, indicadores monetários ou classificação contábil.
 Resultado real pendente de novo run; testes de regressão e revert
 da PR como reversão. O workflow também passa a ser acionado por mudanças
 diretas no módulo de sondagem.
+
+
+## Componentes de cancelamento observados — 29/11/2026
+
+Run [46266068991](https://github.com/guimig/observatorio-despesas/actions/runs/46266068991):
+38 HTTP 200; 10 históricos, seis impactos, seis detalhes verificados,
+incluindo duas NS. Nenhum campo estrutural candidato nos 33 registros
+de histórico, seis linhas de impacto e seis detalhes; sem truncamentos.
+A fotografia canônica passou a 106 NEs com inscrição, 149 observações,
+41 repetições, 566 pares interanuais, 222 completos e 344 pendentes.
+Nos 595 pares com componentes (incluindo mesmo exercício), dois
+valores positivos de valorRestoCancelado, e um par interanual com
+esse componente positivo na reconsulta de fase 2. Coincidência
+anterior de valor legado não prova coincidência do cancelamento.
+
+Incremento: até duas vagas de impacto por fase para documentos com
+campo de cancelamento não nulo e não zero sem linhas repetidas;
+até duas histórias das NEs correspondentes (catálogo v2 ou histórico
+previamente consultado), preferindo notas distintas e rótulos de
+ajuste, mantendo a busca 2025 e controles no limite existente.
+Inclui pares do mesmo exercício explicitamente sinalizados, sem
+contabilizá-los como interanuais. Compara valorRestoCancelado antigo
+e novo somente após paginação completa: confirmação exata, novo
+valor não zero divergente, zero explícito, indisponibilidade,
+par ausente, surgimento a partir de zero ou campo desconhecido.
+Falha da fonte não se torna zero; nenhuma soma, documento, ID,
+valor ou texto livre é registrado. Sem modificar dados canônicos,
+cron ou orçamento 48 HTTP/4 min. Não comprova baixa, modalidade,
+sinal jurídico ou saldo. Reversão por revert.
