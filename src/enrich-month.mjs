@@ -255,9 +255,9 @@ export function prioritizeRelatedImpacts(base,months,{slot=0,state={},now=new Da
 /** Reserva global para recuperar componentes de RAP, sem ampliar filas ou
  * substituir vínculos documentais explicitamente priorizados. Primeiro os
  * pares legados sem qualquer componente; os parciais seguem revisão normal. */
-export function prioritizeRapComponentRecovery(base,months,{state={},now=new Date(),slot=0,protectedIds=[],totalMonths=months.length}={}){
+export function prioritizeRapComponentRecovery(base,months,{state={},now=new Date(),slot=0,protectedIds=[],totalMonths=months.length,rapTrajectories=null}={}){
  const owners=new Map(),candidates=[],pendingByDoc=new Map();
- const trajectories=buildRapTrajectories(months,{today:currentDateInBrazil(now),totalMonths});
+ const trajectories=rapTrajectories??buildRapTrajectories(months,{today:currentDateInBrazil(now),totalMonths});
  const readiness=summarizeRapReadiness(trajectories);
  // A cobertura de listagem é global; uma consulta de impacto não a resolve.
  // Identificar apenas o potencial de sanar a última lacuna financeira conhecida.
@@ -436,15 +436,16 @@ async function main(){
   console.log('Divergencias de catalogo antes da rodada (somente contagens): '+JSON.stringify(beforeDivergences));
   console.log('Cobertura contratual antes da rodada: '+JSON.stringify(beforeContracts));
   const impactPlan=prioritizeRelatedImpacts(planEnrichmentAcrossMonths(months,args,{review:Boolean(statePath)}),months,{slot,state:historyState,now,cguContracts});
+  const rapTrajectories=statePath?buildRapTrajectories(months,{today,totalMonths:manifest.months.length}):new Map();
   const rapPlan=statePath?prioritizeRapComponentRecovery(impactPlan.tasks,months,{
-    state:historyState,now,slot,protectedIds:impactPlan.protectedIds,totalMonths:manifest.months.length
+    state:historyState,now,slot,protectedIds:impactPlan.protectedIds,totalMonths:manifest.months.length,rapTrajectories
   }):{tasks:impactPlan.tasks,summary:null};
   const base=rapPlan.tasks;
   console.log('Plano de recuperação de componentes RAP (somente contagens): '+JSON.stringify(rapPlan.summary));
   console.log('Impactos priorizados por relação CGU: '+JSON.stringify({selected:impactPlan.selected,contractPriority:impactPlan.contractPriority,paymentPriority:impactPlan.paymentPriority,contractPendingDocuments:impactPlan.contractPendingDocuments,contractPendingPaymentPairs:impactPlan.contractPendingPaymentPairs}));
   const {tasks,summary:chronologyPlan}=planChronologyEnrichment(base,months,{
     slot,state:historyState,now,review:Boolean(statePath),maxItems:args.maxItems,
-    maxItemHistories:args.maxItemHistories,maxHistoryRechecks:args.maxHistoryRechecks,cguContracts
+    maxItemHistories:args.maxItemHistories,maxHistoryRechecks:args.maxHistoryRechecks,cguContracts,rapTrajectories
   });
   console.log('Plano de conciliacao NE (somente contagens): '+JSON.stringify({
     identities:beforeChronology.identities,beforeCutoffIdentities:beforeChronology.beforeCutoffIdentities,reconciled:beforeChronology.reconciled,

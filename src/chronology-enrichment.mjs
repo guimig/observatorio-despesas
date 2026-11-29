@@ -5,7 +5,7 @@ import {indexCommitmentChronology,commitmentChronologyEvidence,reconcileSiafiIte
 import {stateKey,validDay} from './operational-state.mjs';
 
 const DAY=86400000;
-const MAX_GROUP=6,MAX_FOLLOWUP=4,MAX_REPAIRS=2;
+const MAX_GROUP=6,MAX_FOLLOWUP=4,MAX_REPAIRS=2,MAX_RAP_HISTORY_RESERVE=4;
 const isNeTask=t=>t.kind==='items'||t.kind==='itemHistory';
 const key=t=>[t.kind,t.id,t.seq||0].join('/');
 const rotate=(rows,slot)=>rows.length?rows.slice(slot%rows.length).concat(rows.slice(0,slot%rows.length)):[];
@@ -229,7 +229,7 @@ const priorityTask=(t,tag)=>({...t,chronologyPriority:tag});
  * Reconsultas de casos sem conciliacao ficam limitadas a duas por tipo.
  * Os tetos de tarefas e o orcamento HTTP existente continuam soberanos. */
 export function planChronologyEnrichment(base,months,{
- slot=0,state={},now=new Date(),maxItems=7,maxItemHistories=10,maxHistoryRechecks=2,review=false,cguContracts=[]
+ slot=0,state={},now=new Date(),maxItems=7,maxItemHistories=10,maxHistoryRechecks=2,review=false,cguContracts=[],rapTrajectories=new Map()
 }={}){
  maxItems=Number(maxItems);maxItemHistories=Number(maxItemHistories);maxHistoryRechecks=Number(maxHistoryRechecks);
  if(!Number.isSafeInteger(slot)||slot<0||
@@ -296,6 +296,33 @@ export function planChronologyEnrichment(base,months,{
  const repairLimit=Math.min(MAX_REPAIRS,maxHistoryRechecks,maxItemHistories-groupTasks);
  const repairTasks=orderGroups(repairs,slot).filter(g=>!catalogIds.has(g.id)).flatMap(g=>g.tasks.slice(0,1)).slice(0,repairLimit);
  priorityHistory.push(...repairTasks.map(t=>priorityTask(t,'history_review')));
+ // Pistas da trajetoria orientam consultas API, nao classificam RAP.
+ // Reservar no maximo quatro vagas gerais, sem retirar grupos fechados,
+ // contratos, reparos ou tarefas das outras fases. Uma vaga por NE.
+ const historyKeys=new Set(priorityHistory.map(key));
+ const rapCandidates=[...groups,...largeGroups].flatMap(g=>{
+  const e=rapTrajectories.get(g.id);
+  if(e?.originStatus!=='collected'||catalogIds.has(g.id))return [];
+  const missingInscription=e.history.observations===0;
+  const search2025=missingInscription&&e.originYear===2025&&e.counts.interannual>0;
+  if(!e.explicitRapEvidence&&!search2025)return [];
+  const available=g.tasks.filter(t=>!historyKeys.has(key(t))&&eligible(t));
+  if(!available.length)return [];
+  const rank=search2025?(e.explicitRapEvidence?0:1):missingInscription?2:3;
+  return [{id:g.id,year:g.year,rank,explicit:e.explicitRapEvidence,tasks:available}];
+ });
+ const rapQuota=Math.min(MAX_RAP_HISTORY_RESERVE,Math.floor(maxItemHistories/6),
+  Math.max(0,maxItemHistories-priorityHistory.length));
+ const rapSelected=[];
+ for(const rank of [0,1,2,3]){
+  const candidates=rotate(rapCandidates.filter(g=>g.rank===rank).sort((a,b)=>a.id.localeCompare(b.id)),slot);
+  for(const group of candidates){
+   if(rapSelected.length>=rapQuota)break;
+   const task=rotate(group.tasks,slot)[0];
+   rapSelected.push({task:priorityTask(task,'rap_history'),year:group.year,explicit:group.explicit});
+  }
+ }
+ priorityHistory.push(...rapSelected.map(r=>r.task));
  // As demais fases conservam suas vagas e os grupos de historico.
  const itemIds=new Set(items.map(t=>t.id));
  const availableHistories=ordered.concat(orderGroups(largeGroups,slot)).filter(g=>!itemIds.has(g.id)).flatMap(g=>g.tasks);
@@ -313,6 +340,9 @@ export function planChronologyEnrichment(base,months,{
    other.filter(t=>!['liquidation','payment'].includes(t.kind)),reviews]);
  return {tasks,summary:{groupsSelected,groupTasks,catalogTasks:priorityItems.length,repairTasks:repairTasks.length,
    eligibleSmallGroups:groups.length,eligibleCatalogs:catalogs.length,eligibleHistoryReviews:repairs.length,
+   rapHistoryEligibleNotes:rapCandidates.length,rapHistoryReserved:rapSelected.length,
+   rapHistoryOrigin2025:rapSelected.filter(r=>r.year==='2025').length,
+   rapHistoryWithExplicitEvidence:rapSelected.filter(r=>r.explicit).length,
    independentHistoryNotes:[...groups,...largeGroups].filter(g=>g.independent).length,
    independentHistoryTasks:histories.filter(t=>needsIndependentHistory(byId.get(t.id))).length,
    historyTasksByYear:Object.fromEntries([...new Set(histories.map(t=>t.id.slice(11,15)))].map(y=>[y,histories.filter(t=>t.id.slice(11,15)===y).length])),
