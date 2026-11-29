@@ -75,8 +75,13 @@ test('backfill intensivo reserva tres retomadas adicionais de dias com duas fase
  assert.deepEqual(p.tasks.slice(0,3).map(t=>t.month),['2026-07','2026-07','2026-07']);
  assert.ok(p.tasks.slice(0,7).some(t=>t.month==='2026-06'));
  assert.ok(p.tasks.slice(0,7).some(t=>t.date==='05/05/2026'));
- const early=p.tasks.slice(0,10).filter(t=>t.date.startsWith('02/')&&Number(t.month.slice(5))<=5);
- assert.equal(new Set(early.map(t=>t.month)).size,4);
+ // As seis prioridades anteriores sao seguidas pelas tres retomadas extras.
+ // A decima data pertence a fila geral e pode tambem ser uma retomada.
+ assert.deepEqual(p.tasks.slice(0,9).map(t=>t.date),[
+  '01/07/2026','02/07/2026','03/07/2026','02/01/2026','01/06/2026','05/05/2026',
+  '02/02/2026','02/03/2026','02/04/2026'
+ ]);
+ assert.equal(p.tasks[9].date,'02/05/2026');
  assert.ok(!p.tasks.some(t=>t.date.startsWith('01/')&&Number(t.month.slice(5))<=5));
  assert.ok(p.tasks.every(t=>t.date!=='10/07/2026'));
  const rotated=await planAdaptiveBackfill({...args,slot:2,maxDays:63});
