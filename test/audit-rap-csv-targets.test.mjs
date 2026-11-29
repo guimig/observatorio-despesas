@@ -260,3 +260,26 @@ test('não cria catálogo quando sequencial confirmado já está presente no cat
  const r=await fetchMissingHistoryCatalogs(months,confirmed,{itemResolver:async()=>{throw Error('não consultar');}});
  assert.equal(r.report.attempted,0);
 });
+
+
+test('lote ampliado é opt-in, limitado a 18 documentos e 48 pares, exige semente RAP nas vagas adicionais',()=>{
+ const rows=Array.from({length:18},(_,i)=>({id:'158459264222026OB'+String(i+1).padStart(6,'0'),
+  ne,phase:3,components:{...components,rpCancelledCents:0}}));
+ const plan={version:1,histories:[],impacts:rows};
+ assert.throws(()=>validateCsvPlan(plan),/Limite de documentos/);
+ assert.doesNotThrow(()=>validateCsvPlan(plan,{expandExistingPayments:true}));
+ assert.throws(()=>validateCsvPlan({...plan,impacts:[...rows,{...rows[0],id:'158459264222026OB000019'}]},{expandExistingPayments:true}),/Limite de documentos/);
+ const altered=structuredClone(plan);altered.impacts[6].components.rpPaidCents=0;
+ assert.throws(()=>validateCsvPlan(altered,{expandExistingPayments:true}),/Lote ampliado/);
+ const oversized={version:1,histories:[],impacts:Array.from({length:49},(_,i)=>({...rows[0],ne:'158459264222025NE'+String(i+1).padStart(6,'0')}))};
+ assert.throws(()=>validateCsvPlan(oversized,{expandExistingPayments:true}),/Plano CSV inválido/);
+});
+test('lote ampliado mantém orçamento compartilhado e não consulta documentos após interrupção',async()=>{
+ const plan={version:1,histories:[],impacts:Array.from({length:18},(_,i)=>({
+  id:'158459264222026OB'+String(i+1).padStart(6,'0'),ne,phase:3,components:{...components,rpCancelledCents:0}}))};
+ let calls=0;
+ const r=await auditCsvTargets(plan,{expandExistingPayments:true,budget:{stopped:()=>calls>=7},
+  paymentResolver:async()=>{calls++;return {ok:false}}});
+ assert.equal(calls,7);assert.equal(r.impacts.plannedDocuments,18);
+ assert.equal(r.impacts.attemptedDocuments,7);assert.equal(r.impacts.completedDocuments,0);
+});

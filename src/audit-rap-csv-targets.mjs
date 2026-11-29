@@ -17,6 +17,8 @@ const SOURCE=/^158459\d{5}20\d{2}(NS|OB|DF)\d{6}$/;
 const year=id=>Number(id.slice(11,15));
 const valid=(id,re)=>typeof id==='string'&&re.test(id)&&year(id)>=2024;
 const keys=Object.keys(IMPACT_FIELDS);
+const NORMAL_IMPACT_DOCS=6,NORMAL_IMPACT_PAIRS=16;
+const EXPANDED_IMPACT_DOCS=18,EXPANDED_IMPACT_PAIRS=48;
 const exact=(o,fields)=>o&&typeof o==='object'&&!Array.isArray(o)&&
  Object.keys(o).length===fields.length&&fields.every(k=>Object.hasOwn(o,k));
 const iso=s=>typeof s==='string'&&/^20\d{2}-\d{2}-\d{2}$/.test(s)&&
@@ -29,9 +31,9 @@ const decimal=s=>{
 };
 const label=s=>typeof s==='string'?s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim():null;
 const signature=e=>JSON.stringify([e.date,label(e.operation),decimal(e.quantity),decimal(e.unitPrice),e.cents]);
-export function validateCsvPlan(plan){
+export function validateCsvPlan(plan,{expandExistingPayments=false}={}){
  if(!exact(plan,['version','histories','impacts'])||plan.version!==1||
-   !Array.isArray(plan.histories)||plan.histories.length>4||!Array.isArray(plan.impacts)||plan.impacts.length>16)
+   !Array.isArray(plan.histories)||plan.histories.length>4||!Array.isArray(plan.impacts)||plan.impacts.length>(expandExistingPayments?EXPANDED_IMPACT_PAIRS:NORMAL_IMPACT_PAIRS))
   throw Error('Plano CSV inválido');
  const hist=new Set(),pairs=new Set(),docs=new Set();
  for(const h of plan.histories){
@@ -55,7 +57,18 @@ export function validateCsvPlan(plan){
     keys.every(k=>row.components[k]===null)||pairs.has(row.id+'/'+row.ne))throw Error('Impacto CSV inválido');
   pairs.add(row.id+'/'+row.ne);docs.add(row.id);
  }
- if(docs.size>6)throw Error('Limite de documentos CSV');
+ if(docs.size>(expandExistingPayments?EXPANDED_IMPACT_DOCS:NORMAL_IMPACT_DOCS))throw Error('Limite de documentos CSV');
+ if(expandExistingPayments){
+  // As vagas alem do lote normal exigem pagamento interanual positivo.
+  const grouped=[...docs].map(id=>plan.impacts.filter(r=>r.id===id));
+  let pairs=0;
+  for(let i=0;i<grouped.length;i++){
+   const rows=grouped[i];pairs+=rows.length;
+   if((i>=NORMAL_IMPACT_DOCS||pairs>NORMAL_IMPACT_PAIRS)&&
+      !rows.some(r=>r.phase===3&&year(r.id)>year(r.ne)&&r.components.rpPaidCents>0))
+    throw Error('Lote ampliado exige pagamento RAP positivo');
+  }
+ }
  for(const r of plan.impacts)if(year(r.id)===year(r.ne)&&
    !plan.impacts.some(x=>x.id===r.id&&x.phase===3&&year(x.id)>year(x.ne)&&x.components.rpPaidCents>0))
   throw Error('Complemento sem alvo RAP interanual');
@@ -64,8 +77,8 @@ export function validateCsvPlan(plan){
 const emptyFields=()=>Object.fromEntries(keys.map(k=>[k,{equal:0,different:0,unavailable:0}]));
 const count=(map,k,n)=>map.set(k,(map.get(k)||0)+n);
 export async function auditCsvTargets(plan,{token,budget,historyResolver=resolveItemMovements,
- paymentResolver=resolvePaymentLinks,liquidationResolver=resolveLiquidationLinks,confirmed=null}={}){
- validateCsvPlan(plan);
+ paymentResolver=resolvePaymentLinks,liquidationResolver=resolveLiquidationLinks,confirmed=null,expandExistingPayments=false}={}){
+ validateCsvPlan(plan,{expandExistingPayments});
  const out={history:{planned:plan.histories.length,attempted:0,completed:0,unavailable:0,sameMultiset:0,
   differentMultiplicity:0,differentContent:0,csvOnlyOccurrences:0,apiOnlyOccurrences:0,
   origin2025Confirmed:0},impacts:{plannedPairs:plan.impacts.length,plannedDocuments:0,attemptedDocuments:0,
@@ -377,14 +390,15 @@ async function recoverConfirmed(root,confirmed,{token,budget}={}){
 async function main(){
  const path=process.env.CGU_RAP_TARGETS_PATH;
  if(!path||(await stat(path)).size>256*1024)throw Error('Plano efêmero ausente ou excedido');
- const plan=validateCsvPlan(JSON.parse(await readFile(path,'utf8')));
+ const expandExistingPayments=process.env.CGU_RAP_EXPAND_EXISTING_PAYMENTS==='true';
+ const plan=validateCsvPlan(JSON.parse(await readFile(path,'utf8')),{expandExistingPayments});
  if(!plan.histories.length&&!plan.impacts.length){console.log('Sem novos alvos CSV elegíveis para API.');return;}
  const token=process.env.CGU_API_KEY;
  if(!token)throw Error('CGU_API_KEY ausente');
  const budget=createCguBudget({requests:48,durationMs:4*60*1000,spacingMs:1500});
  const apply=process.argv.includes('--apply-confirmed');
  const confirmed=apply?{histories:[],impacts:[]}:null;
- const report=await auditCsvTargets(plan,{token,budget,confirmed});
+ const report=await auditCsvTargets(plan,{token,budget,confirmed,expandExistingPayments});
  console.log('Confronto autenticado dirigido por CSV (somente contagens): '+JSON.stringify(report));
  console.log('Orçamento HTTP CSV/API: '+JSON.stringify(budget.snapshot()));
  if(!report.history.completed&&!report.impacts.completedDocuments)throw Error('Nenhuma consulta concluída');

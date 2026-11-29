@@ -271,3 +271,47 @@ class RapCsvTests(unittest.TestCase):
             + f"{self.ob};{self.ne};1,00\n" * 2}), self.day, idx)["Pagamento_EmpenhosImpactados"]
         self.assertEqual(ambiguous["targetedCancellations"]["unavailable"], 1)
         self.assertEqual(ambiguous["targetedCancellations"]["equal"], 0)
+
+
+    def test_expanded_existing_payment_targets_prioritize_focus_and_preserve_groups(self):
+        from src.probe_rap_csv import bounded_targets
+        idx = self.fixture()
+        ids = ["158459264222025OB" + str(i).zfill(6) for i in range(20, 42)]
+        focus = "2025-03-18"
+        idx["sourceOwners"].update({id: 1 for id in ids[:20]})
+        idx["sourceDates"].update({id: focus if id in ids[2:20] else self.day for id in ids})
+        c = {"paidCents": 0, "liquidatedCents": None, "rpInscribedCents": 0,
+             "rpCancelledCents": 0, "rpPaidCents": 100}
+        rows = [{"id": id, "ne": self.ne, "phase": 3, "components": c} for id in ids]
+        rows.append({"id": ids[2], "ne": "158459264222025NE000010", "phase": 3,
+                     "components": {**c, "rpPaidCents": 0, "paidCents": 50}})
+        targets = {"histories": [], "impacts": rows}
+        normal = bounded_targets(targets, idx)
+        expanded = bounded_targets(targets, idx, expand_existing_payments=True, focus_days={focus})
+        self.assertEqual(len({r["id"] for r in normal["impacts"]}), 6)
+        self.assertEqual({r["id"] for r in expanded["impacts"]}, set(ids[2:20]))
+        self.assertEqual(len(expanded["impacts"]), 19)
+        self.assertEqual(sum(r["id"] == ids[2] for r in expanded["impacts"]), 2)
+        self.assertNotIn(ids[20], {r["id"] for r in expanded["impacts"]})
+
+    def test_expanded_batch_never_adds_ordinary_or_ambiguous_sources_beyond_limit(self):
+        from src.probe_rap_csv import bounded_targets
+        idx = self.fixture()
+        c = {"paidCents": 0, "liquidatedCents": None, "rpInscribedCents": 0,
+             "rpCancelledCents": 0, "rpPaidCents": 100}
+        ids = ["158459264222025OB" + str(i).zfill(6) for i in range(50, 60)]
+        idx["sourceOwners"].update({id: 2 for id in ids})
+        targets = {"histories": [], "impacts": [
+            {"id": id, "ne": self.ne, "phase": 3, "components": c} for id in ids]}
+        expanded = bounded_targets(targets, idx, expand_existing_payments=True)
+        self.assertEqual(len(expanded["impacts"]), 6)
+        idx["sourceOwners"].update({id: 1 for id in ids})
+        for id in ids:
+            for n in range(2, 8):
+                targets["impacts"].append({"id": id, "ne": "158459264222024NE" + str(n).zfill(6),
+                                           "phase": 3, "components": c})
+        expanded = bounded_targets(targets, idx, expand_existing_payments=True)
+        self.assertLessEqual(len(expanded["impacts"]), 48)
+        from collections import Counter
+        counts = Counter(r["id"] for r in expanded["impacts"])
+        self.assertTrue(counts and all(n == 7 for n in counts.values()))

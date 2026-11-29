@@ -43,6 +43,8 @@ jobs:
           CGU_RAP_ARCHIVE_DATE: ${{ inputs.day || '' }}
           # Priorizar uma data de cancelamento observado; manter duas vagas ZIP.
           CGU_RAP_PRIORITIZE_CANCELLATIONS: 'true'
+          # Usar capacidade ociosa do mesmo orcamento HTTP para lacunas de pagamentos existentes.
+          CGU_RAP_EXPAND_EXISTING_PAYMENTS: 'true'
           CGU_API_KEY: ${{ secrets.CGU_API_KEY }}
         run: |
           set -euo pipefail
