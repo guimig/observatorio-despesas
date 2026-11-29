@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {emptyMonth,mergeMonth,applyDocumentEnrichment,validateMonth} from '../src/store.mjs';
-import {collectDayPhase} from '../src/cgu.mjs';
+import {collectDayPhase,resolveLiquidation} from '../src/cgu.mjs';
 import {collectHistoricalDate,phasesMissingOnDate,safeFailureCategory} from '../src/historical-collector.mjs';
 import {recoverLiquidationValues,canResumeLiquidations} from '../src/recover-liquidation-values.mjs';
 const date='2026-10-16',br='16/10/2026',now=new Date('2026-11-24T21:00:00Z');
@@ -43,4 +43,66 @@ test('limite operacional nao e falha de fonte; fases nao iniciadas ficam pendent
  },persist:async()=>{throw Error('nao gravar')}});
  assert.equal(calls,1);assert.equal(r.failed,0);assert.equal(r.deferred,2);assert.equal(r.fullyComplete,false);
  assert.equal(safeFailureCategory({code:'CGU_BUDGET_STOP'}),'budget_deferred');
+});
+
+
+test('retomada guarda componentes RAP da mesma consulta sem chamadas adicionais',async()=>{
+ const prior='158459264222025NE000001',saved=[];
+ let requests=0;
+ const row={codigoEmpenho:prior,subitem:'01',valorLiquidado:'10,00',
+  valorPago:'0,00',valorRestoInscrito:'0,00',valorRestoCancelado:'2,00',valorRestoPago:'0,00',
+  textoPrivado:'NAO PERSISTIR'};
+ const a=await recoverLiquidationValues(m(),date,{limit:1,now,
+  resolve:(id,options)=>resolveLiquidation(id,{...options,request:async(_id,page)=>{
+   requests++;return page===1?[row]:[];
+  }}),persist:async(id,result)=>saved.push(result)});
+ assert.equal(requests,2);
+ assert.equal(a.summary.recovered,1);
+ assert.equal(a.summary.componentPairs,1);
+ assert.equal(a.summary.completeInterannualPairs,1);
+ assert.equal(a.data.documents[0].cents,1000);
+ assert.equal(a.data.relations[0].cents,1000);
+ assert.deepEqual(a.data.relations[0].impactComponents,{rowCount:1,repeatedRows:0,
+  liquidatedCents:1000,paidCents:0,rpInscribedCents:0,rpCancelledCents:200,rpPaidCents:0});
+ assert.deepEqual(saved[0].links,a.data.relations);
+ assert.doesNotThrow(()=>validateMonth(a.data));
+ assert.ok(!JSON.stringify(a.data).includes('NAO PERSISTIR'));
+ const legacy=await resolveLiquidation(ns,{request:async(_id,page)=>page===1?[row]:[]});
+ assert.deepEqual(legacy.links,[{from:ns,to:prior,cents:1000}]);
+});
+
+test('componentes ausentes ou repetidos nao viram zero e pagina incompleta nao recupera valores',async()=>{
+ const prior='158459264222025NE000001';
+ const row={empenho:prior,subitem:'01',valorLiquidado:'1,00',valorPago:'0,00'};
+ const run=rows=>recoverLiquidationValues(m(),date,{limit:1,now,
+  resolve:(id,options)=>resolveLiquidation(id,{...options,request:async(_id,page)=>page===1?rows:[]})});
+ const partial=await run([row]);
+ assert.equal(partial.summary.recovered,1);
+ assert.equal(partial.summary.completeInterannualPairs,0);
+ assert.equal(partial.data.relations[0].impactComponents.rpCancelledCents,null);
+ const repeated=await run([row,row]);
+ assert.equal(repeated.summary.recovered,1);
+ assert.equal(repeated.data.relations[0].cents,200);
+ assert.equal(repeated.data.relations[0].impactComponents.repeatedRows,1);
+ assert.equal(repeated.data.relations[0].impactComponents.liquidatedCents,null);
+ const truncated=await recoverLiquidationValues(m(),date,{limit:1,now,
+  resolve:(id,options)=>resolveLiquidation(id,{...options,maxPages:1,request:async()=>[row]})});
+ assert.equal(truncated.summary.recovered,0);
+ assert.equal(truncated.data.coverage[0].invalid,2);
+ assert.equal(truncated.summary.componentPairs,0);
+});
+
+test('retomada nao sobrescreve componentes de impacto previamente conhecidos',async()=>{
+ const prior='158459264222025NE000001';
+ const first=applyDocumentEnrichment(m(),ns,{kind:'liquidation',links:[{from:ns,to:prior,cents:100,
+  impactComponents:{rowCount:1,repeatedRows:0,liquidatedCents:100,paidCents:0,
+   rpInscribedCents:0,rpCancelledCents:200,rpPaidCents:0}}]},now).data;
+ const row={empenho:prior,valorLiquidado:'1,00',valorPago:'0,00',valorRestoInscrito:'0,00',
+  valorRestoCancelado:'3,00',valorRestoPago:'0,00'};
+ const a=await recoverLiquidationValues(first,date,{limit:1,slot:0,now,
+  resolve:(id,options)=>resolveLiquidation(id,{...options,request:async(_id,page)=>page===1?[row]:[]}),
+  persist:async()=>assert.fail('nao sobrescrever evidencias')});
+ assert.equal(a.summary.recovered,0);
+ assert.equal(a.summary.unresolved,1);
+ assert.deepEqual(a.data,first);
 });
