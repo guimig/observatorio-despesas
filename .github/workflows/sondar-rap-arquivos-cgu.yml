@@ -46,6 +46,8 @@ jobs:
           CGU_RAP_ROTATE_IMPACT_DATES: 'true'
           # Usar capacidade ociosa do mesmo orcamento HTTP para lacunas de pagamentos existentes.
           CGU_RAP_EXPAND_EXISTING_PAYMENTS: 'true'
+          # Somente lotes sem impactos podem ampliar historicos e catalogos.
+          CGU_RAP_EXPAND_HISTORIES: 'true'
           CGU_API_KEY: ${{ secrets.CGU_API_KEY }}
         run: |
           set -euo pipefail

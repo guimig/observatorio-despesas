@@ -19,6 +19,8 @@ const valid=(id,re)=>typeof id==='string'&&re.test(id)&&year(id)>=2024;
 const keys=Object.keys(IMPACT_FIELDS);
 const NORMAL_IMPACT_DOCS=6,NORMAL_IMPACT_PAIRS=16;
 const EXPANDED_IMPACT_DOCS=18,EXPANDED_IMPACT_PAIRS=48;
+const NORMAL_HISTORY_ITEMS=4,EXPANDED_HISTORY_ITEMS=12;
+const NORMAL_CATALOGS=4,EXPANDED_CATALOGS=8;
 const exact=(o,fields)=>o&&typeof o==='object'&&!Array.isArray(o)&&
  Object.keys(o).length===fields.length&&fields.every(k=>Object.hasOwn(o,k));
 const iso=s=>typeof s==='string'&&/^20\d{2}-\d{2}-\d{2}$/.test(s)&&
@@ -31,9 +33,11 @@ const decimal=s=>{
 };
 const label=s=>typeof s==='string'?s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim():null;
 const signature=e=>JSON.stringify([e.date,label(e.operation),decimal(e.quantity),decimal(e.unitPrice),e.cents]);
-export function validateCsvPlan(plan,{expandExistingPayments=false}={}){
+export function validateCsvPlan(plan,{expandExistingPayments=false,expandHistories=false}={}){
+ const historyLimit=expandHistories&&Array.isArray(plan?.impacts)&&!plan.impacts.length?
+  EXPANDED_HISTORY_ITEMS:NORMAL_HISTORY_ITEMS;
  if(!exact(plan,['version','histories','impacts'])||plan.version!==1||
-   !Array.isArray(plan.histories)||plan.histories.length>4||!Array.isArray(plan.impacts)||plan.impacts.length>(expandExistingPayments?EXPANDED_IMPACT_PAIRS:NORMAL_IMPACT_PAIRS))
+   !Array.isArray(plan.histories)||plan.histories.length>historyLimit||!Array.isArray(plan.impacts)||plan.impacts.length>(expandExistingPayments?EXPANDED_IMPACT_PAIRS:NORMAL_IMPACT_PAIRS))
   throw Error('Plano CSV inválido');
  const hist=new Set(),pairs=new Set(),docs=new Set();
  for(const h of plan.histories){
@@ -77,8 +81,8 @@ export function validateCsvPlan(plan,{expandExistingPayments=false}={}){
 const emptyFields=()=>Object.fromEntries(keys.map(k=>[k,{equal:0,different:0,unavailable:0}]));
 const count=(map,k,n)=>map.set(k,(map.get(k)||0)+n);
 export async function auditCsvTargets(plan,{token,budget,historyResolver=resolveItemMovements,
- paymentResolver=resolvePaymentLinks,liquidationResolver=resolveLiquidationLinks,confirmed=null,expandExistingPayments=false}={}){
- validateCsvPlan(plan,{expandExistingPayments});
+ paymentResolver=resolvePaymentLinks,liquidationResolver=resolveLiquidationLinks,confirmed=null,expandExistingPayments=false,expandHistories=false}={}){
+ validateCsvPlan(plan,{expandExistingPayments,expandHistories});
  const out={history:{planned:plan.histories.length,attempted:0,completed:0,unavailable:0,sameMultiset:0,
   differentMultiplicity:0,differentContent:0,csvOnlyOccurrences:0,apiOnlyOccurrences:0,
   origin2025Confirmed:0},impacts:{plannedPairs:plan.impacts.length,plannedDocuments:0,attemptedDocuments:0,
@@ -198,7 +202,8 @@ export async function fetchMissingPaymentDetails(months,confirmed,{token,budget,
 /** Uma consulta completa de catálogo por NE já coletada, apenas quando
  * existe histórico qualificado confrontado e falta catálogo v2/sequencial.
  * Limites compartilham o orçamento dos impactos; nenhum identificador em logs. */
-export async function fetchMissingHistoryCatalogs(months,confirmed,{token,budget,itemResolver=resolveItems}={}){
+export async function fetchMissingHistoryCatalogs(months,confirmed,{token,budget,itemResolver=resolveItems,expandHistories=false}={}){
+ const catalogLimit=expandHistories&&!confirmed.impacts?.length?EXPANDED_CATALOGS:NORMAL_CATALOGS;
  const owners=new Map(),groups=new Map(),catalogs=new Map();
  const report={eligible:0,attempted:0,verified:0,unavailable:0,missingSequence:0,
   originMissing:0,originAmbiguous:0};
@@ -219,7 +224,7 @@ export async function fetchMissingHistoryCatalogs(months,confirmed,{token,budget
   const missing=hs.some(h=>doc.itemsDetailVersion!==2||!items.some(i=>i.seq===h.seq));
   if(!missing||hs.every(h=>items.some(i=>i.seq===h.seq&&i.historyChecked===true)))continue;
   report.eligible++;
-  if(report.attempted>=4||budget?.stopped())continue;
+  if(report.attempted>=catalogLimit||budget?.stopped())continue;
   report.attempted++;
   try{
    const result=await itemResolver(id,{token,budget,limit:4});
@@ -365,13 +370,13 @@ export function planConfirmedCsvRecovery(months,confirmed,now=new Date(),details
  summary.monthsChanged=changed.size;
  return {tasks,summary};
 }
-async function recoverConfirmed(root,confirmed,{token,budget}={}){
+async function recoverConfirmed(root,confirmed,{token,budget,expandHistories=false}={}){
  const manifest=validateManifest(JSON.parse(await readFile(join(root,'data/manifest.json'),'utf8')));
  const months=[];
  for(const month of manifest.months.filter(m=>m>='2024-01'))
   months.push(validateMonth(JSON.parse(await readFile(join(root,'data/months',month+'.json'),'utf8'))));
  const now=new Date(),{details,report}=await fetchMissingPaymentDetails(months,confirmed,{token,budget,now});
- const {catalogs,report:catalogReport}=await fetchMissingHistoryCatalogs(months,confirmed,{token,budget});
+ const {catalogs,report:catalogReport}=await fetchMissingHistoryCatalogs(months,confirmed,{token,budget,expandHistories});
  const stop=budget?.snapshot().stopReason;
  if(stop&&stop!=='request_budget'&&stop!=='time_budget')
   return {persisted:0,stopped:true,detailReport:report,catalogReport};
@@ -391,14 +396,15 @@ async function main(){
  const path=process.env.CGU_RAP_TARGETS_PATH;
  if(!path||(await stat(path)).size>256*1024)throw Error('Plano efêmero ausente ou excedido');
  const expandExistingPayments=process.env.CGU_RAP_EXPAND_EXISTING_PAYMENTS==='true';
- const plan=validateCsvPlan(JSON.parse(await readFile(path,'utf8')),{expandExistingPayments});
+ const expandHistories=process.env.CGU_RAP_EXPAND_HISTORIES==='true';
+ const plan=validateCsvPlan(JSON.parse(await readFile(path,'utf8')),{expandExistingPayments,expandHistories});
  if(!plan.histories.length&&!plan.impacts.length){console.log('Sem novos alvos CSV elegíveis para API.');return;}
  const token=process.env.CGU_API_KEY;
  if(!token)throw Error('CGU_API_KEY ausente');
  const budget=createCguBudget({requests:48,durationMs:4*60*1000,spacingMs:1500});
  const apply=process.argv.includes('--apply-confirmed');
  const confirmed=apply?{histories:[],impacts:[]}:null;
- const report=await auditCsvTargets(plan,{token,budget,confirmed,expandExistingPayments});
+ const report=await auditCsvTargets(plan,{token,budget,confirmed,expandExistingPayments,expandHistories});
  console.log('Confronto autenticado dirigido por CSV (somente contagens): '+JSON.stringify(report));
  console.log('Orçamento HTTP CSV/API: '+JSON.stringify(budget.snapshot()));
  if(!report.history.completed&&!report.impacts.completedDocuments)throw Error('Nenhuma consulta concluída');
@@ -408,7 +414,7 @@ async function main(){
   if(stop&&stop!=='request_budget'&&stop!=='time_budget'){
    console.log('Recuperação CSV/API interrompida por restrição ou instabilidade; nenhum dado gravado.');
   }else console.log('Recuperação CSV/API canônica (somente contagens): '+
-   JSON.stringify(await recoverConfirmed(process.cwd(),confirmed,{token,budget})));
+   JSON.stringify(await recoverConfirmed(process.cwd(),confirmed,{token,budget,expandHistories:expandHistories&&!plan.impacts.length})));
   console.log('Orçamento HTTP final CSV/API (inclui detalhe e catálogo): '+JSON.stringify(budget.snapshot()));
  }
 }
