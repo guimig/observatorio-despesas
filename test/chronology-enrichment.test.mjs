@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {buildRapTrajectories} from '../assets/rap-trajectory.js';
 import {buildCommitmentChronology,indexCommitmentChronology,summarizeCommitmentValues} from '../assets/siafi-movement-reconciliation.js';
-import {classifyChronologyWork,planChronologyEnrichment,chronologyAttemptKey,requiresCanonicalHistoryCheckpoint,promoteCatalogHistories,summarizeCatalogDivergences,summarizeCatalogBacklog,needsInitialCatalog,orderMissingCatalogs,catalogPaginationKey,catalogPageLimit,summarizeHistoryBacklog,historyPaginationKey,historyPageLimit} from '../src/chronology-enrichment.mjs';
+import {classifyChronologyWork,planChronologyEnrichment,chronologyAttemptKey,requiresCanonicalHistoryCheckpoint,promoteCatalogHistories,summarizeCatalogDivergences,summarizeCatalogBacklog,needsInitialCatalog,orderMissingCatalogs,catalogPaginationKey,catalogPageLimit,summarizeHistoryBacklog,historyPaginationKey,historyPageLimit,compatibleCatalogReviewKey,rememberStableCatalogReview} from '../src/chronology-enrichment.mjs';
 const now=new Date('2026-11-27T17:00:00Z'),today='2026-11-27';
 const id=(n,year=2026)=>'15845900001'+year+'NE'+String(n).padStart(6,'0');
 const doc=(n,extra={})=>({id:id(n),date:'2026-11-10',phase:1,cents:100,itemsDetailVersion:2,...extra});
@@ -312,4 +312,45 @@ test('reserva RAP respeita cooldown, identidade, catalogo invalido e lote pequen
  assert.equal(small.summary.rapHistoryReserved,0);
  const normal=planChronologyEnrichment([],[a,duplicate],{now,maxItemHistories:12});
  assert.equal(normal.summary.rapHistoryReserved,0);
+});
+
+
+test('catalogo divergente compativel com valor inicial e reconsultado sem mudanca espera 30 dias',()=>{
+ const item={...checked(1,150),movements:[{type:'original',date:'2026-11-10',cents:100},
+  {type:'reinforcement',date:'2026-11-15',cents:50}]};
+ const a=month([{doc:doc(1),items:[item]}]);
+ const r=indexCommitmentChronology([a]).entries[0],state={};
+ assert.ok(/^[a-f0-9]{64}$/.test(compatibleCatalogReviewKey(r,now)));
+ assert.equal(classifyChronologyWork(r,{now,state}).kind,'catalog');
+ assert.equal(rememberStableCatalogReview(r,structuredClone(r),state,now),true);
+ const later=new Date('2026-12-05T17:00:00Z');
+ assert.deepEqual(classifyChronologyWork(r,{now:later,state}),{kind:'cooldown',reason:'compatible_catalog_reviewed'});
+ const p=planChronologyEnrichment([{kind:'items',month:'2026-11',id:id(1),recheck:true}],[a],{now:later,state,review:true});
+ assert.equal(p.summary.compatibleCatalogReviewsDeferred,1);
+ assert.equal(p.tasks.length,0);
+ assert.equal(classifyChronologyWork(r,{now:new Date('2026-12-27T17:00:00Z'),state}).kind,'catalog');
+ assert.equal(buildCommitmentChronology([a],{today}).pendingReasons.catalog_amount_mismatch,1);
+ assert.ok(!JSON.stringify(state).includes(id(1)));
+});
+test('nova evidencia, divergencia sem medida compativel ou historico incompleto nao ganham prazo estendido',()=>{
+ const item={...checked(1,150),movements:[{type:'original',date:'2026-11-10',cents:100},
+  {type:'reinforcement',date:'2026-11-15',cents:50}]};
+ const r=record([{doc:doc(1),items:[item]}]),state={};
+ const changed=record([{doc:doc(1),items:[{...item,cents:160,movements:[item.movements[0],{...item.movements[1],cents:60}]}]}]);
+ assert.equal(rememberStableCatalogReview(r,changed,state,now),false);
+ assert.deepEqual(state,{});
+ assert.equal(rememberStableCatalogReview(r,r,state,now),true);
+ assert.equal(classifyChronologyWork(changed,{now,state}).kind,'catalog');
+ const unexplained=record([{doc:doc(1,{cents:120}),items:[item]}]);
+ assert.equal(compatibleCatalogReviewKey(unexplained,now),null);
+ const work=classifyChronologyWork(unexplained,{now});
+ assert.equal(work.kind,'catalog');
+ state[chronologyAttemptKey(unexplained,work.task)]=today;
+ assert.equal(classifyChronologyWork(unexplained,{state,now:new Date('2026-12-04T17:00:00Z')}).kind,'catalog');
+ const partial=record([{doc:doc(1),items:[{...item,historyChecked:false}]}]);
+ assert.equal(compatibleCatalogReviewKey(partial,now),null);
+ assert.equal(classifyChronologyWork(partial,{now,state}).kind,'history');
+ const observed=record([{doc:doc(1),items:[item]}],[{id:id(1),ownerDate:'2026-11-10',date:'2026-11-27',cents:100}]);
+ assert.equal(compatibleCatalogReviewKey(observed,now),null);
+ assert.equal(classifyChronologyWork(observed,{now,state}).kind,'history');
 });

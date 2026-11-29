@@ -823,3 +823,34 @@ do Pages, sem chamadas novas à CGU, sem novo cron e sem ocupar a
 fila da coleta durante o deploy. Fallback periódico e manual
 preservados. Teste de configuração adiciona proteção contra
 duplicação manual. Reversão: revert da PR.
+
+
+## Revisão de divergências com medidas alternativas compatíveis — 29/11/2026
+
+PR #222 publicada com 730 testes JS e 22 Python. Antes da rodada
+46298493306, 112 catálogos divergiam do valor documental; 50
+permitiam reconstrução interna, 38 coincidiam exclusivamente com
+a medida inicial e 12 não coincidiam com nenhuma medida examinada.
+Outros 62 não eram comparáveis (28 parciais, 34 sem reconstrução
+conciliada). Na sondagem autenticada, dois casos de 2025/2026
+confirmaram valor de listagem e detalhe igual ao inicial, catálogo
+distinto porém internamente reconstruído. Após recuperação de novos
+catálogos, total de divergências passou a 121. Isto é evidência
+de medidas diferentes, não autorização para substituir valores.
+
+A revisão regular do catálogo permanece de sete dias quando
+inexplicado ou sem evidência estável. Apenas após reconsulta API
+bem-sucedida, persistida e relida sem mudança na evidência, com
+identidade única, histórico integral, reconstrução interna válida,
+atualidade e valor documental coincidente com medida alternativa
+(inicial, líquido do exercício ou antes de cancelamentos),
+registrar marcador hash no cache existente por 30 dias, seguindo
+o intervalo da revisão regular de detalhes. Nova observação,
+valor, movimento, checkpoint ou catálogo invalida o marcador.
+Ausência de cache, divergência sem hipótese, tentativa falha ou
+histórico incompleto não recebe o prazo estendido. A fila base
+também respeita o cooldown. Continuam a sinalização de divergência,
+a recuperação de históricos, as sondagens e a revisão periódica;
+nenhum valor, total ou regra contábil alterado. Contagens de
+revisões postergadas e confirmadas sem mudança; dois testes
+adicionais. Sem cota, agenda ou base nova. Reversão por revert.
