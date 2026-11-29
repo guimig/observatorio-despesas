@@ -46,7 +46,15 @@ export function planTargetedRap(months,{historyLimit=10,impactLimit=6,window=0,d
   if(!owners.has(d.id))owners.set(d.id,[]);
   owners.get(d.id).push({doc:d,month:m});
  }
- const histories=[],search2025=[],adjustments=[],knownNotes=new Set(),duplicateNotes=new Set();
+ const histories=[],search2025=[],adjustments=[],cancellationHistories=[],knownNotes=new Set(),duplicateNotes=new Set();
+ // Campo financeiro explícito, sem deduzir evento por ano ou sinal isolado.
+ const cancellationPairs=months.flatMap(m=>(m.relations||[]).filter(l=>
+  scope(l.to)&&DOC.test(l.from)&&year(l.from)>=year(l.to)&&
+  owners.get(l.from)?.length===1&&owners.get(l.from)[0].month===m&&
+  owners.get(l.from)[0].doc.phase===(l.from.slice(15,17)==='NS'?2:3)&&
+  Number.isSafeInteger(l.impactComponents?.rpCancelledCents)&&
+  l.impactComponents.rpCancelledCents!==0&&l.impactComponents.repeatedRows===0));
+ const cancelledNotes=new Set(cancellationPairs.map(l=>l.to));
  const links2025=months.flatMap(m=>(m.relations||[]).filter(l=>scope(l.to)&&year(l.to)===2025&&year(l.from)>2025));
  const linked2025=new Set(links2025.map(l=>l.to));
  const paid2025=new Set(links2025.filter(l=>Number.isSafeInteger(l.impactComponents?.rpPaidCents)&&l.impactComponents.rpPaidCents>0&&l.impactComponents.repeatedRows===0).map(l=>l.to));
@@ -58,6 +66,12 @@ export function planTargetedRap(months,{historyLimit=10,impactLimit=6,window=0,d
   for(const item of items){
    if(!Number.isSafeInteger(item.seq)||item.seq<1||item.seq>100000)continue;
    const checked=item.historyChecked===true&&Array.isArray(item.movements);
+   if(discovery&&cancelledNotes.has(id)&&(checked||entries[0].doc.itemsDetailVersion===2)){
+    const stored=checked?item.movements:[];
+    cancellationHistories.push({id,seq:item.seq,stored,storedChecked:checked,
+     cohort:'cancellation_component',rank:stored.some(e=>['qualified_cancellation','qualified_reversal'].includes(rapOperationEvidence(e.operation)))?0:
+      stored.some(e=>adjustmentLabels.has(rapOperationEvidence(e.operation)))?1:checked?3:2});
+   }
    if(!checked){
     if(discovery&&year(id)===2025&&linked2025.has(id)&&entries[0].doc.itemsDetailVersion===2)
      search2025.push({id,seq:item.seq,stored:[],storedChecked:false,cohort:'search_2025_unchecked',
@@ -90,10 +104,27 @@ export function planTargetedRap(months,{historyLimit=10,impactLimit=6,window=0,d
  };
  // Uma pequena reserva de busca de inscrições ainda não identificadas em
  // NEs de 2025; preferir vínculos explícitos com execução de 2026.
- const searchQuota=discovery?Math.min(historyLimit>=4?Math.max(1,Math.floor(historyLimit*.6)):1,search2025.length):
+ // No máximo duas histórias de NEs com componente de cancelamento observado.
+ // Reservar vagas dentro do limite existente, sem abandonar busca 2025/controle.
+ const cancellationChosen=[];
+ if(discovery&&historyLimit>=4){
+  const ranked=[0,1,2,3].flatMap(rank=>{
+   const pool=cancellationHistories.filter(x=>x.rank===rank).sort((a,b)=>a.id.localeCompare(b.id)||a.seq-b.seq);
+   const offset=pool.length?window%pool.length:0;return pool.slice(offset).concat(pool.slice(0,offset));
+  });
+  const picked=new Set();
+  for(const x of ranked){if(cancellationChosen.length>=2)break;if(picked.has(x.id))continue;
+   const {rank,...candidate}=x;cancellationChosen.push(candidate);picked.add(x.id);}
+  for(const x of ranked){if(cancellationChosen.length>=2)break;
+   if(cancellationChosen.some(y=>x.id===y.id&&x.seq===y.seq))continue;
+   const {rank,...candidate}=x;cancellationChosen.push(candidate);}
+ }
+ const cancellationKeys=new Set(cancellationChosen.map(x=>x.id+'/'+x.seq));
+ const searchQuota=discovery?Math.min(Math.max(0,historyLimit-cancellationChosen.length-(historyLimit>1&&controls.length?1:0)),
+  historyLimit>=4?Math.max(1,Math.floor(historyLimit*.6)-cancellationChosen.length):1,search2025.length):
   historyLimit>=4?Math.min(2,search2025.length):0;
  const controlQuota=controls.length&&historyLimit>1?1:0;
- const search=search2025.sort((a,b)=>Number(b.linked)-Number(a.linked)||a.id.localeCompare(b.id)||a.seq-b.seq);
+ const search=search2025.filter(x=>!cancellationKeys.has(x.id+'/'+x.seq)).sort((a,b)=>Number(b.linked)-Number(a.linked)||a.id.localeCompare(b.id)||a.seq-b.seq);
  const linkedSearch=search.filter(x=>x.linked),otherSearch=search.filter(x=>!x.linked);
  let searchChosen;
  if(discovery){
@@ -120,7 +151,7 @@ export function planTargetedRap(months,{historyLimit=10,impactLimit=6,window=0,d
  searchChosen=searchChosen.map(({linked,paid,...x})=>x);
  const chosen=[];
  if(discovery){
-  chosen.push(...searchChosen);
+  chosen.push(...cancellationChosen,...searchChosen);
   const used=new Set(chosen.map(x=>x.id+'/'+x.seq));
   const eligible=adjustments.filter(x=>!used.has(x.id+'/'+x.seq));
   const ranked=[...rotate(eligible.filter(x=>x.rank===0),1),...rotate(eligible.filter(x=>x.rank===1),1)];
@@ -147,18 +178,19 @@ export function planTargetedRap(months,{historyLimit=10,impactLimit=6,window=0,d
   const {doc,month}=entries[0];
   if(![2,3].includes(doc.phase)||Number(id.slice(11,15))<2024||
      (id.slice(15,17)==='NS'?2:3)!==doc.phase)continue;
-  const links=(month.relations||[]).filter(l=>l.from===id&&scope(l.to)&&year(l.to)<year(id));
+  const links=(month.relations||[]).filter(l=>l.from===id&&scope(l.to)&&(year(l.to)<year(id)||
+   discovery&&year(l.to)===year(id)&&cancellationPairs.some(p=>p.from===id&&p.to===l.to)));
   if(!links.length)continue;
   const rank=links.some(l=>duplicateNotes.has(l.to))?0:links.some(l=>knownNotes.has(l.to))?1:2;
   candidates.push({id,phase:doc.phase,links,rank,
    origin2025:links.some(l=>year(l.to)===2025),
-   cancellationHint:links.some(l=>Number.isSafeInteger(l.impactComponents?.rpCancelledCents)&&l.impactComponents.rpCancelledCents!==0),
+   cancellationHint:links.some(l=>Number.isSafeInteger(l.impactComponents?.rpCancelledCents)&&l.impactComponents.rpCancelledCents!==0&&l.impactComponents.repeatedRows===0),
    cohort:rank===0?'linked_duplicate':rank===1?'linked_inscription':'other_interannual'});
  }
  candidates.sort((a,b)=>a.rank-b.rank||b.id.slice(11,15).localeCompare(a.id.slice(11,15))||a.id.localeCompare(b.id));
  const groups=discovery?[2,3].map(phase=>{
   const pool=candidates.filter(x=>x.phase===phase);
-  const ordered=[...rotate(pool.filter(x=>x.cancellationHint),1),...rotate(pool.filter(x=>x.origin2025),1),
+  const ordered=[...rotate(pool.filter(x=>x.cancellationHint),Math.min(2,Math.ceil(impactLimit/2))),...rotate(pool.filter(x=>x.origin2025),1),
    ...rotate(pool.filter(x=>x.origin2025),Math.ceil(impactLimit/2)),...rotate(pool,Math.ceil(impactLimit/2)),...pool];
   return [...new Map(ordered.map(x=>[x.id,x])).values()];
  }):[2,3].map(phase=>[0,1,2].flatMap(rank=>{
@@ -174,6 +206,8 @@ export function planTargetedRap(months,{historyLimit=10,impactLimit=6,window=0,d
   selectedSearch2025Notes:new Set(searchChosen.map(x=>x.id)).size,
   adjustmentCandidates:adjustments.length,selectedAdjustmentHistories:chosen.filter(x=>x.cohort==='adjustment_hint').length,
   selectedOrigin2025ImpactDocuments:impacts.filter(x=>x.origin2025).length,
+  cancellationComponentPairs:cancellationPairs.length,cancellationComponentNotes:cancelledNotes.size,
+  cancellationComponentHistoryCandidates:cancellationHistories.length,selectedCancellationComponentHistories:cancellationChosen.length,
   selectedCancellationHintImpactDocuments:impacts.filter(x=>x.cancellationHint).length,
   selectedHistories:chosen.length,selectedDuplicateHistories:chosen.filter(x=>x.cohort==='duplicate').length,
   candidateImpactDocuments:candidates.length,selectedImpactDocuments:impacts.length}};
@@ -222,6 +256,24 @@ export async function auditTargetHistory(sample,{token,budget,request=getCguArra
   identityFields:identityFields(raw)};
 }
 const emptyFieldCounts=()=>Object.fromEntries(moneyKeys.map(k=>[k,{positive:0,zero:0,negative:0,unavailable:0}]));
+const emptyCancellationComparison=()=>({storedNonzero:0,confirmed:0,differentNonzero:0,
+ nowZero:0,nowUnavailable:0,missingPair:0,newNonzeroFromZero:0,newNonzeroFromUnavailable:0});
+const cancellationValue=link=>link?.impactComponents?.repeatedRows===0&&
+ Number.isSafeInteger(link.impactComponents.rpCancelledCents)?link.impactComponents.rpCancelledCents:null;
+function compareCancellation(old,fresh,counts){
+ const before=cancellationValue(old),after=cancellationValue(fresh);
+ if(before!==null&&before!==0){
+  counts.storedNonzero++;
+  if(!fresh)counts.missingPair++;
+  else if(after===null)counts.nowUnavailable++;
+  else if(after===before)counts.confirmed++;
+  else if(after===0)counts.nowZero++;
+  else counts.differentNonzero++;
+ }else if(after!==null&&after!==0)counts[before===0?'newNonzeroFromZero':'newNonzeroFromUnavailable']++;
+}
+function mergeCancellation(into,from){
+ for(const k of Object.keys(into))into[k]+=from?.[k]||0;
+}
 export async function auditTargetImpact(sample,{token,budget,request}={}){
  const fn=sample.phase===2?resolveLiquidationLinks:resolvePaymentLinks;
  const source=request||(sample.phase===2?requestLiquidationPage:requestPaymentPage),raw=[];
@@ -230,11 +282,14 @@ export async function auditTargetImpact(sample,{token,budget,request}={}){
  }});
  if(!outcome.ok)return {cohort:sample.cohort,phase:sample.phase,status:'unavailable',reason:safeReason(outcome.reason)};
  const expected=new Map(sample.links.map(l=>[l.to,l]));
- const fields=emptyFieldCounts();
+ const fields=emptyFieldCounts(),cancellations=emptyCancellationComparison(),freshByNe=new Map();
  let matched=0,legacyMatches=0,legacyDifferences=0,repeated=0,additionalPriorPairs=0;
  for(const link of outcome.links){
-  if(!scope(link.to)||year(link.to)>=year(sample.id))continue;
+  if(!scope(link.to)||year(link.to)>year(sample.id))continue;
   const old=expected.get(link.to);
+  if(year(link.to)===year(sample.id)&&!old)continue;
+  freshByNe.set(link.to,link);
+  if(year(link.to)===year(sample.id))continue;
   if(!old){additionalPriorPairs++;continue;}
   matched++;
   if(old.cents===link.cents)legacyMatches++;else legacyDifferences++;
@@ -245,9 +300,10 @@ export async function auditTargetImpact(sample,{token,budget,request}={}){
    fields[k][!Number.isSafeInteger(n)?'unavailable':n>0?'positive':n<0?'negative':'zero']++;
   }
  }
+ for(const [id,old] of expected)compareCancellation(old,freshByNe.get(id),cancellations);
  return {cohort:sample.cohort,phase:sample.phase,status:outcome.links.length?'complete':'empty',
-  expectedPriorPairs:expected.size,matchedPriorPairs:matched,missingPriorPairs:expected.size-matched,
-  additionalPriorPairs,legacyMatches,legacyDifferences,repeatedPairs:repeated,fields,schemaEvidence:summarizeRapSchema(raw)};
+  expectedPriorPairs:[...expected.keys()].filter(id=>year(id)<year(sample.id)).length,matchedPriorPairs:matched,missingPriorPairs:[...expected.keys()].filter(id=>year(id)<year(sample.id)).length-matched,
+  additionalPriorPairs,legacyMatches,legacyDifferences,repeatedPairs:repeated,fields,cancellations,schemaEvidence:summarizeRapSchema(raw)};
 }
 export function summarizeTargetAudits(histories,impacts){
  const out={histories:{attempted:histories.length,completed:0,unavailable:0,empty:0,
@@ -255,7 +311,7 @@ export function summarizeTargetAudits(histories,impacts){
   rawIdenticalGroups:0,rawDifferentGroups:0,extraIdentityFieldGroups:0,missingStoredSignatures:0,
   additionalSignatures:0,byCohort:{},reasons:{}},impacts:{attempted:impacts.length,
   completed:0,unavailable:0,empty:0,matchedPriorPairs:0,missingPriorPairs:0,additionalPriorPairs:0,
-  legacyMatches:0,legacyDifferences:0,repeatedPairs:0,fields:emptyFieldCounts(),byPhase:{},reasons:{}}};
+  legacyMatches:0,legacyDifferences:0,repeatedPairs:0,fields:emptyFieldCounts(),cancellations:emptyCancellationComparison(),byPhase:{},reasons:{}}};
  for(const r of histories){
   const h=out.histories,c=h.byCohort[r.cohort]||={attempted:0,completed:0,unavailable:0,empty:0,
    repeatedInscriptionObservations:0,inscriptionObservations:0,operationEvidence:emptyRapOperationEvidence()};
@@ -270,10 +326,11 @@ export function summarizeTargetAudits(histories,impacts){
   c.inscriptionObservations+=r.freshInscription.observations;
  }
  for(const r of impacts){
-  const h=out.impacts,p=h.byPhase[r.phase]||={attempted:0,completed:0,unavailable:0,empty:0,fields:emptyFieldCounts()};
+  const h=out.impacts,p=h.byPhase[r.phase]||={attempted:0,completed:0,unavailable:0,empty:0,fields:emptyFieldCounts(),cancellations:emptyCancellationComparison()};
   p.attempted++;
   if(r.status==='unavailable'){h.unavailable++;p.unavailable++;h.reasons[r.reason]=(h.reasons[r.reason]||0)+1;continue;}
   h.completed++;p.completed++;if(r.status==='empty'){h.empty++;p.empty++;}
+  mergeCancellation(h.cancellations,r.cancellations);mergeCancellation(p.cancellations,r.cancellations);
   for(const k of ['matchedPriorPairs','missingPriorPairs','additionalPriorPairs','legacyMatches','legacyDifferences','repeatedPairs'])h[k]+=r[k];
   for(const k of moneyKeys)for(const cat of Object.keys(h.fields[k])){
    h.fields[k][cat]+=r.fields[k][cat];p.fields[k][cat]+=r.fields[k][cat];

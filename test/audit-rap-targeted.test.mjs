@@ -199,3 +199,47 @@ test('detalhes incluem até duas NS interanuais corroboradas e verificam fase',a
  assert.equal(mismatch.unavailable,1);assert.equal(mismatch.byKind.liquidation.rows,0);
  await assert.rejects(()=>auditRapDetailSchema([{id:b,kind:'liquidation',originYear:2025}]),/Amostra inválida/);
 });
+
+
+test('cancelamento explícito prioriza duas consultas e históricos de NEs distintas sem aumentar limites',()=>{
+ const ne3='158459264222025NE000003',ns2='158459264222025NS000002',ns3='158459264222025NS000003';
+ const c={rpCancelledCents:10,repeatedRows:0};
+ const m={documents:[{id:ne,phase:1,itemsDetailVersion:2},{id:ne2,phase:1,itemsDetailVersion:2},
+  {id:ne3,phase:1,itemsDetailVersion:2},{id:ns,phase:2},{id:ns2,phase:2},{id:ns3,phase:2},{id:ob,phase:3}],
+  itemsByDocument:{[ne]:[{seq:1,historyChecked:true,movements:[event]},{seq:2}],
+   [ne2]:[{seq:1}],[ne3]:[{seq:1}]},
+  relations:[{from:ns,to:ne,cents:0,impactComponents:c},{from:ns2,to:ne2,cents:0,impactComponents:c},
+   {from:ns3,to:ne3,cents:0,impactComponents:{...c,repeatedRows:1}},{from:ob,to:ne,cents:100}]};
+ const p=planTargetedRap([m],{discovery:true});
+ assert.equal(p.counts.cancellationComponentPairs,2);
+ assert.equal(p.counts.selectedCancellationComponentHistories,2);
+ assert.equal(p.counts.selectedCancellationHintImpactDocuments,2);
+ assert.equal(new Set(p.histories.filter(x=>x.cohort==='cancellation_component').map(x=>x.id)).size,2);
+ assert.ok(p.histories.length<=10&&p.impacts.length<=6);
+ assert.equal(new Set(p.histories.map(x=>x.id+'/'+x.seq)).size,p.histories.length);
+ assert.equal(planTargetedRap([m,m],{discovery:true}).counts.cancellationComponentPairs,0);
+});
+test('comparação distingue cancelamento confirmado, alteração, zero, ausência e par removido',async()=>{
+ const ids=Array.from({length:7},(_,i)=>'158459264222024NE'+String(10+i).padStart(6,'0'));
+ const links=ids.map((to,i)=>({to,cents:0,impactComponents:i===6?undefined:{rpCancelledCents:i===5?0:100,repeatedRows:0}}));
+ const values=['1,00','-2,00','0,00',undefined,'missing','3,00','4,00'];
+ const rows=ids.flatMap((empenho,i)=>values[i]==='missing'?[]:[{empenho,valorLiquidado:'0,00',valorRestoCancelado:values[i]}]);
+ const r=await auditTargetImpact({id:ns,phase:2,cohort:'other_interannual',links},{token:'fake',request:async(_,p)=>p===1?rows:[]});
+ assert.equal(r.legacyMatches,6);
+ assert.deepEqual(r.cancellations,{storedNonzero:5,confirmed:1,differentNonzero:1,nowZero:1,nowUnavailable:1,missingPair:1,newNonzeroFromZero:1,newNonzeroFromUnavailable:1});
+ const a=summarizeTargetAudits([], [r]);
+ assert.deepEqual(a.impacts.cancellations,r.cancellations);assert.deepEqual(a.impacts.byPhase[2].cancellations,r.cancellations);
+ assert.ok(!JSON.stringify(a).includes(ids[0]));
+ const failed=await auditTargetImpact({id:ns,phase:2,cohort:'other_interannual',links},{request:async()=>rows});
+ assert.equal(failed.status,'unavailable');assert.equal(failed.cancellations,undefined);
+});
+test('cancelamento no mesmo exercício é investigado sem inflar contagens interanuais',async()=>{
+ const own='158459264222025NE000022',c={rpCancelledCents:100,repeatedRows:0};
+ const m={documents:[{id:own,phase:1,itemsDetailVersion:2},{id:ns,phase:2}],
+  itemsByDocument:{[own]:[{seq:1}]},relations:[{from:ns,to:own,cents:0,impactComponents:c}]};
+ const p=planTargetedRap([m],{discovery:true});
+ assert.equal(p.counts.cancellationComponentPairs,1);assert.equal(p.impacts.length,1);
+ const r=await auditTargetImpact(p.impacts[0],{request:async(_,page)=>page===1?[{empenho:own,valorLiquidado:'0,00',valorRestoCancelado:'1,00'}]:[]});
+ assert.equal(r.cancellations.confirmed,1);assert.equal(r.expectedPriorPairs,0);assert.equal(r.matchedPriorPairs,0);
+ assert.equal(r.fields.rpCancelledCents.positive,0);
+});
