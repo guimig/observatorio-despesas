@@ -1,10 +1,11 @@
 /** Planejamento de consultas CGU por NE, sem flexibilizar a conciliacao.
  * Usa somente o acervo validado e o cache operacional descartavel.
  * Nenhum ID ou retorno bruto aparece na telemetria. */
-import {indexCommitmentChronology,commitmentChronologyEvidence,reconcileSiafiItem} from '../assets/siafi-movement-reconciliation.js';
+import {indexCommitmentChronology,commitmentChronologyEvidence,reconcileSiafiItem,commitmentValueEvidence} from '../assets/siafi-movement-reconciliation.js';
 import {stateKey,validDay} from './operational-state.mjs';
+import {currentDateInBrazil} from './backfill.mjs';
 
-const DAY=86400000;
+const DAY=86400000,STABLE_CATALOG_REVIEW_DAYS=30;
 const MAX_GROUP=6,MAX_FOLLOWUP=4,MAX_REPAIRS=2,MAX_RAP_HISTORY_RESERVE=4;
 const isNeTask=t=>t.kind==='items'||t.kind==='itemHistory';
 const key=t=>[t.kind,t.id,t.seq||0].join('/');
@@ -162,6 +163,33 @@ export function requiresCanonicalHistoryCheckpoint(record,item){
  const reference=latestReference(record.owners[0].doc,record.observations);
  return !validDay(item.historyCheckedAt)||item.historyCheckedAt<reference.date;
 }
+/** Coincidencia aritmetica com medida alternativa, nao uma explicacao
+ * contabil homologada. Somente identidade unica e historicos completos,
+ * validos, atuais e internamente conciliados. */
+export function compatibleCatalogReviewKey(record,now=new Date()){
+ if(!record||record.owners?.length!==1)return null;
+ const {doc,items}=record.owners[0],observations=record.observations||[];
+ const value=commitmentValueEvidence(doc,items,observations,{today:currentDateInBrazil(now)});
+ if(value.chronologyReason!=='catalog_amount_mismatch'||
+    value.itemsStatus!=='internally_reconciled'||value.comparison!=='different'||
+    !['initial','issue_year_net','net_before_cancellations'].some(k=>value.meaning.split('+').includes(k)))
+  return null;
+ return stateKey(['cgu-compatible-catalog-review-v1',doc.id,doc.date,doc.cents,
+  value.referenceDate,value.referenceCents,observations,
+  items.map(i=>[i.seq,i.cents,i.historyChecked,i.historyCheckedAt||null,i.movements])]);
+}
+/** Marcar somente reconsulta de catalogo bem-sucedida e persistida cuja
+ * evidencia permaneceu identica. Falha ou evidencia nova nao ganha prazo. */
+export function rememberStableCatalogReview(before,after,state,now=new Date()){
+ const key=compatibleCatalogReviewKey(before,now);
+ if(!key||key!==compatibleCatalogReviewKey(after,now))return false;
+ state[key]=todayOf(now);return true;
+}
+function recentCompatibleCatalogReview(record,state,now){
+ const key=compatibleCatalogReviewKey(record,now),stamp=key&&state[key];
+ return validDay(stamp)&&stamp<=todayOf(now)&&
+  Date.parse(todayOf(now))-Date.parse(stamp)<STABLE_CATALOG_REVIEW_DAYS*DAY;
+}
 /** A recuperacao de historicos pode avancar mesmo sem valor documental
  * comparavel. Somente catalogo valido e identidade unica; nunca altera
  * commitmentChronologyEvidence nem confirma conciliacao documental. */
@@ -173,6 +201,8 @@ export function classifyChronologyWork(record,{state={},now=new Date()}={}){
  const missingCatalog=needsInitialCatalog(record);
  const catalogWork=()=>{
   const task=currentTask('items',record),days=missingCatalog?1:7;
+  if(!missingCatalog&&recentCompatibleCatalogReview(record,state,now))
+   return {kind:'cooldown',reason:'compatible_catalog_reviewed'};
   if(recentlyAttempted(record,task,state,now,days))return {kind:'cooldown'};
   return {kind:'catalog',task,observed:observations.length>0,recheck:task.recheck,missingCatalog,lastAttempt:state[chronologyAttemptKey(record,task)]||''};
  };
@@ -340,6 +370,7 @@ export function planChronologyEnrichment(base,months,{
    other.filter(t=>!['liquidation','payment'].includes(t.kind)),reviews]);
  return {tasks,summary:{groupsSelected,groupTasks,catalogTasks:priorityItems.length,repairTasks:repairTasks.length,
    eligibleSmallGroups:groups.length,eligibleCatalogs:catalogs.length,eligibleHistoryReviews:repairs.length,
+   compatibleCatalogReviewsDeferred:[...workById.values()].filter(w=>w.reason==='compatible_catalog_reviewed').length,
    rapHistoryEligibleNotes:rapCandidates.length,rapHistoryReserved:rapSelected.length,
    rapHistoryOrigin2025:rapSelected.filter(r=>r.year==='2025').length,
    rapHistoryWithExplicitEvidence:rapSelected.filter(r=>r.explicit).length,

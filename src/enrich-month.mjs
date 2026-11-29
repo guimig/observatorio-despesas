@@ -18,7 +18,7 @@ import {buildCommitmentChronology,indexCommitmentChronology,summarizeCommitmentV
 import {currentDateInBrazil} from './backfill.mjs';
 import {summarizeStoredValueMeanings} from './cgu-value-semantics.mjs';
 import {planDivergenceProbes,runDivergenceProbes} from './cgu-divergence-probe.mjs';
-import {planChronologyEnrichment,chronologyAttemptKey,requiresCanonicalHistoryCheckpoint,promoteCatalogHistories,summarizeCatalogDivergences,summarizeCatalogBacklog,needsInitialCatalog,catalogPaginationKey,catalogPageLimit,summarizeHistoryBacklog,historyPaginationKey,historyPageLimit} from './chronology-enrichment.mjs';
+import {planChronologyEnrichment,chronologyAttemptKey,requiresCanonicalHistoryCheckpoint,promoteCatalogHistories,summarizeCatalogDivergences,summarizeCatalogBacklog,needsInitialCatalog,catalogPaginationKey,catalogPageLimit,summarizeHistoryBacklog,historyPaginationKey,historyPageLimit,rememberStableCatalogReview} from './chronology-enrichment.mjs';
 
 function bounded(value,fallback,max){
   const n=Number(value||fallback);
@@ -512,6 +512,7 @@ async function main(){
   const failures=[],phaseResults={},catalogRecovery={attempted:0,recovered:0,empty:0,failed:0,paginationExtended:0,byYear:{}};
   const historyRecovery={attempted:0,completed:0,newlyChecked:0,empty:0,failed:0,paginationExtended:0,byYear:{}};
   const historyExecution=new Map();
+  let stableCatalogReviews=0;
   for(let taskIndex=0;taskIndex<tasks.length;taskIndex++){
     const task=tasks[taskIndex];
     if(budget.stopped())break;
@@ -578,6 +579,8 @@ async function main(){
       if(currentRecord?.owners.length===1){
         const nextRecord={...currentRecord,owners:[{doc:updated,month,items:after.itemsByDocument?.[id]}]};
         records.set(id,nextRecord);
+        if(statePath&&kind==='items'&&recheck&&rememberStableCatalogReview(currentRecord,nextRecord,historyState,new Date()))
+          stableCatalogReviews++;
         if(attemptKey){
           const nextKey=chronologyAttemptKey(nextRecord,task);
           if(nextKey)historyState[nextKey]=new Date().toISOString().slice(0,10);
@@ -623,6 +626,7 @@ async function main(){
   const afterCatalogs=summarizeCatalogBacklog(comparedMonths);
   console.log('Evidencia RAP depois da rodada (somente contagens): '+JSON.stringify(summarizeRapEvidence(comparedMonths)));
   console.log('Execucao de historicos RAP por prioridade e origem (somente contagens): '+JSON.stringify(summarizeHistoryExecution(tasks,historyExecution)));
+  console.log('Revisao de catalogos com medida alternativa compativel (somente contagens): '+JSON.stringify({deferred:chronologyPlan.compatibleCatalogReviewsDeferred,verifiedUnchanged:stableCatalogReviews}));
   const afterHistories=summarizeHistoryBacklog(comparedMonths),afterValues=summarizeCommitmentValues(comparedMonths,{today});
   console.log('Resultado da recuperacao de historicos de itens (somente contagens): '+JSON.stringify({before:beforeHistories,after:afterHistories,reconstruction:{before:beforeValues.internal,after:afterValues.internal,documentDifferentBefore:beforeValues.documentDifferent,documentDifferentAfter:afterValues.documentDifferent},...historyRecovery}));
   console.log('Resultado da recuperacao de catalogos NE (somente contagens): '+JSON.stringify({before:beforeCatalogs,after:afterCatalogs,deltaMissing:afterCatalogs.missing-beforeCatalogs.missing,...catalogRecovery}));
