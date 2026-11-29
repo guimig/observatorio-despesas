@@ -266,7 +266,14 @@ test('lote ampliado é opt-in, limitado a 18 documentos e 48 pares, exige sement
  const rows=Array.from({length:18},(_,i)=>({id:'158459264222026OB'+String(i+1).padStart(6,'0'),
   ne,phase:3,components:{...components,rpCancelledCents:0}}));
  const plan={version:1,histories:[],impacts:rows};
- assert.throws(()=>validateCsvPlan(plan),/Limite de documentos/);
+ // 18 pares excedem primeiro o teto de 16 do modo normal.
+ assert.throws(()=>validateCsvPlan(plan),/Plano CSV inválido/);
+ // Exercitar isoladamente o teto de documentos, sem exceder os pares.
+ assert.throws(()=>validateCsvPlan({...plan,impacts:rows.slice(0,7)}),/Limite de documentos/);
+ assert.doesNotThrow(()=>validateCsvPlan({...plan,impacts:rows.slice(0,6)}));
+ const normalPairs=Array.from({length:17},(_,i)=>({...rows[0],ne:'158459264222025NE'+String(i+1).padStart(6,'0')}));
+ assert.throws(()=>validateCsvPlan({...plan,impacts:normalPairs}),/Plano CSV inválido/);
+ assert.doesNotThrow(()=>validateCsvPlan({...plan,impacts:normalPairs.slice(0,16)}));
  assert.doesNotThrow(()=>validateCsvPlan(plan,{expandExistingPayments:true}));
  assert.throws(()=>validateCsvPlan({...plan,impacts:[...rows,{...rows[0],id:'158459264222026OB000019'}]},{expandExistingPayments:true}),/Limite de documentos/);
  const altered=structuredClone(plan);altered.impacts[6].components.rpPaidCents=0;
