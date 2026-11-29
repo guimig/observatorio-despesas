@@ -854,3 +854,32 @@ a recuperação de históricos, as sondagens e a revisão periódica;
 nenhum valor, total ou regra contábil alterado. Contagens de
 revisões postergadas e confirmadas sem mudança; dois testes
 adicionais. Sem cota, agenda ou base nova. Reversão por revert.
+
+
+## Catálogos de origem 2025 e efetividade da recuperação API — 29/11/2026
+
+Execução [46299955431](https://github.com/guimig/observatorio-despesas/actions/runs/46299955431)
+confirmou a janela diária da PR #221: sondagem dispensada, 240 HTTP
+200 dedicados à fila canônica, 120/120 tarefas concluídas (20
+catálogos, 30 históricos, 35 liquidações, 35 pagamentos). Passivo
+6678 -> 6600, catálogos ausentes 250 -> 230 (79 de origem 2025),
+pares interanuais completos 338 -> 351 de 642. Quatro históricos
+prioritários de 2025 concluídos sem inscrição observada; três
+primeiras observações em itens de 2024. A PR #223 não registrou
+revisões compatíveis confirmadas nem postergadas nessa rodada.
+Commit 80567ce; a publicação automática 46300570961 confirmou
+26 arquivos do build, com 6600 pendências, em uma tentativa.
+
+Próximo incremento: até duas vagas de catálogo (uma por seis vagas
+existentes), após a reserva contratual, para NEs únicas de 2025
+ainda sem catálogo válido e sem inscrição observada, com evidência
+RAP explícita na trajetória canônica. Preservar a representação
+mínima dos exercícios ativos quando a cota comportar, rodízio,
+cooldown e as demais fases. Referências interanuais isoladas não
+ganham a reserva. A seleção de catálogo não presume existência de
+inscrição nem permite classificar RPP/RPNP. Contar elegíveis e
+selecionados, inclusive os que entrariam pela fila normal.
+A simulação sem credencial também constrói o índice efêmero da
+trajetória para exercitar essa priorização com o acervo real,
+sem simular o cache operacional da produção. Dois testes, nenhum
+cron, cota, base ou regra financeira nova. Reversão por revert.

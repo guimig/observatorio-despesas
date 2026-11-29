@@ -354,3 +354,56 @@ test('nova evidencia, divergencia sem medida compativel ou historico incompleto 
  assert.equal(compatibleCatalogReviewKey(observed,now),null);
  assert.equal(classifyChronologyWork(observed,{now,state}).kind,'history');
 });
+
+
+test('catalogos RAP de 2025 recebem reserva pequena sem retirar contrato ou cobertura anual',()=>{
+ const rows=[...Array.from({length:16},(_,i)=>({id:id(i+1,2024),year:'2024',lastAttempt:''})),
+  ...Array.from({length:16},(_,i)=>({id:id(i+1,2025),year:'2025',lastAttempt:''})),
+  ...Array.from({length:4},(_,i)=>({id:id(i+1,2026),year:'2026',lastAttempt:''}))];
+ const targets=new Set([id(15,2025),id(16,2025)]);
+ const contractual=code=>code===id(4,2026),rapPriority=code=>targets.has(code);
+ const normal=orderMissingCatalogs(rows,{limit:12,slot:0,contractual});
+ assert.ok(!normal.some(x=>targets.has(x.id)));
+ const chosen=orderMissingCatalogs(rows,{limit:12,slot:0,contractual,rapPriority});
+ assert.equal(chosen.length,12);
+ assert.equal(chosen.filter(x=>targets.has(x.id)).length,2);
+ assert.ok(chosen.some(x=>contractual(x.id)));
+ assert.equal(new Set(chosen.map(x=>x.year)).size,3);
+ assert.equal(new Set(chosen.map(x=>x.id)).size,12);
+ const small=orderMissingCatalogs(rows,{limit:3,slot:0,rapPriority});
+ assert.equal(new Set(small.map(x=>x.year)).size,3);
+ assert.ok(!small.some(x=>targets.has(x.id)));
+ const one=orderMissingCatalogs(rows,{limit:6,slot:1,rapPriority});
+ assert.equal(one.filter(x=>targets.has(x.id)).length,1);
+ assert.equal(new Set(one.map(x=>x.year)).size,3);
+});
+
+test('reserva de catalogo RAP usa evidencias reais e exclui cooldown, origem duplicada e referencia simples',()=>{
+ const absent=(n,y)=>({doc:doc(n,{id:id(n,y),date:y+'-11-10',itemsDetailVersion:undefined})});
+ const targets=[31,32,33,34,35];
+ const a={...month([...Array.from({length:12},(_,i)=>absent(i+1,2024)),
+  ...Array.from({length:12},(_,i)=>absent(i+1,2025)),
+  ...Array.from({length:4},(_,i)=>absent(i+1,2026)),
+  ...targets.map(n=>absent(n,2025))]),unit:'158459',relations:[]};
+ for(const n of targets){
+  const source='158459000012026OB'+String(n).padStart(6,'0');
+  a.documents.push({id:source,phase:3,date:'2026-11-10',cents:100,paymentLinksChecked:true});
+  a.relations.push({from:source,to:id(n,2025),cents:100,...(n===35?{}:{impactComponents:{
+   rowCount:1,repeatedRows:0,liquidatedCents:0,paidCents:0,rpInscribedCents:0,rpCancelledCents:0,rpPaidCents:100}})});
+ }
+ const duplicate={...month([absent(34,2025)]),month:'2025-11',unit:'158459',relations:[]};
+ const records=indexCommitmentChronology([a,duplicate]).entries;
+ const cooled=records.find(r=>r.id===id(33,2025)),work=classifyChronologyWork(cooled,{now});
+ const state={[chronologyAttemptKey(cooled,work.task)]:today};
+ const rapTrajectories=buildRapTrajectories([a,duplicate],{today});
+ const base=[{kind:'liquidation',id:'ns'},{kind:'payment',id:'ob'}];
+ const p=planChronologyEnrichment(base,[a,duplicate],{now,state,maxItems:12,rapTrajectories});
+ assert.equal(p.summary.rapCatalogEligible2025,2);
+ assert.equal(p.summary.rapCatalogSelected2025,2);
+ assert.equal(p.tasks.filter(t=>t.kind==='items').length,12);
+ assert.ok([31,32].every(n=>p.tasks.some(t=>t.kind==='items'&&t.id===id(n,2025))));
+ assert.ok(!p.tasks.some(t=>[33,34].some(n=>t.id===id(n,2025))));
+ assert.ok(base.every(t=>p.tasks.includes(t)));
+ assert.equal(new Set(p.tasks.filter(t=>t.kind==='items').map(t=>t.id.slice(11,15))).size,3);
+ assert.ok(!JSON.stringify(p.summary).includes(id(31,2025)));
+});
