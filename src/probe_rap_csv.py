@@ -24,6 +24,8 @@ from src.probe_cgu_downloads import (
 
 LIMIT = 50000
 SAFE_CENTS = 9007199254740991
+NORMAL_IMPACT_DOCS, NORMAL_IMPACT_PAIRS = 6, 16
+EXPANDED_IMPACT_DOCS, EXPANDED_IMPACT_PAIRS = 18, 48
 HISTORY = "ItemEmpenhoHistorico"
 IMPACTS = {"Liquidacao_EmpenhosImpactados": "Liquidacao",
            "Pagamento_EmpenhosImpactados": "Pagamento"}
@@ -225,7 +227,9 @@ def canonical_index(months):
             "pendingImpactDays": pending_impact_days,
             "cancellationDays": cancellation_days,
             "storedPairs": stored_pairs,
-            "sourceOwners": {key: len(rows) for key, rows in owners.items()}}
+            "sourceOwners": {key: len(rows) for key, rows in owners.items()},
+            "sourceDates": {key: day_value(rows[0][0].get("date"))
+                            for key, rows in owners.items() if len(rows) == 1}}
 
 
 def load_canonical(root="."):
@@ -637,7 +641,7 @@ def inspect_rap_archive(stream, day, index, targets=None):
         return out
 
 
-def bounded_targets(targets, index=None, window=0):
+def bounded_targets(targets, index=None, window=0, expand_existing_payments=False, focus_days=()):
     # Uma identidade por amostra, nunca fundir snapshots divergentes.
     def unique(rows, key):
         by_key, conflicts = {}, set()
@@ -665,12 +669,32 @@ def bounded_targets(targets, index=None, window=0):
         offset = window % len(missing)
         missing = missing[offset:] + missing[:offset]
     order = missing + [key for key in groups if key not in missing]
+    extra = set()
+    if expand_existing_payments and index is not None:
+        owners = index.get("sourceOwners", {})
+        dates = index.get("sourceDates", {})
+        extra = {key for key in missing if owners.get(key) == 1 and
+                 all(r["phase"] == 3 for r in groups[key]) and
+                 any((r["id"], r["ne"]) not in stored and
+                     r["id"][11:15] > r["ne"][11:15] and
+                     (r["components"]["rpPaidCents"] or 0) > 0
+                     for r in groups[key])}
+        # Concentrar a capacidade extra nas lacunas da data dirigida.
+        # Ordenacao estavel preserva o rodizio dentro de cada coorte.
+        order.sort(key=lambda key: (key not in extra,
+                                   key in extra and dates.get(key) not in focus_days))
+    max_docs = EXPANDED_IMPACT_DOCS if extra else NORMAL_IMPACT_DOCS
+    max_pairs = EXPANDED_IMPACT_PAIRS if extra else NORMAL_IMPACT_PAIRS
     selected, documents = [], 0
     for key in order:
         rows = groups[key]
-        if documents >= 6:
+        if documents >= max_docs:
             break
-        if len(selected) + len(rows) > 16:
+        if key not in extra and documents >= NORMAL_IMPACT_DOCS:
+            continue
+        # O teto ampliado de pares tambem fica reservado a pagamentos existentes.
+        pair_limit = max_pairs if key in extra else NORMAL_IMPACT_PAIRS
+        if len(selected) + len(rows) > pair_limit:
             continue
         documents += 1
         selected.extend(rows)
@@ -717,7 +741,9 @@ def main():
             targets = {"histories": [], "impacts": []}
             break
     if target_file:
-        plan = bounded_targets(targets, index, window)
+        expanded = os.environ.get("CGU_RAP_EXPAND_EXISTING_PAYMENTS") == "true"
+        plan = bounded_targets(targets, index, window, expand_existing_payments=expanded,
+                               focus_days=set(days) & set(index["cancellationDays"]))
         # Workflow usa diretório temporário exclusivo, sem upload de artefatos.
         with open(target_file, "x", encoding="utf-8") as stream:
             json.dump(plan, stream, ensure_ascii=True)
@@ -725,6 +751,9 @@ def main():
             "histories": len(plan["histories"]),
             "impactDocuments": len({r["id"] for r in plan["impacts"]}),
             "impactPairs": len(plan["impacts"]),
+            "expandedExistingPayments": expanded,
+            "candidateMissingPairs": len({(r["id"], r["ne"]) for r in targets["impacts"]
+                                          if (r["id"], r["ne"]) not in index["storedPairs"]}),
             "missingPairs": sum((r["id"], r["ne"]) not in index["storedPairs"]
                                 for r in plan["impacts"])}))
 

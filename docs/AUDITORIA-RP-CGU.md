@@ -606,3 +606,34 @@ esquema insuficiente ou linha inválida não permite concluir ausência;
 nem partição válida prova ausência contábil. As regras de recuperação
 CSV/API já existentes não mudam. Nenhum ID, valor ou resposta bruta
 é registrado. Dois testes adicionais; reversão por revert.
+
+
+## Recuperação ampliada de lacunas em pagamentos existentes — 29/11/2026
+
+Run [46278379310](https://github.com/guimig/observatorio-despesas/actions/runs/46278379310):
+ZIP de 18/03/2025 corroborou os dois cancelamentos e os quatro
+componentes pertinentes de três pares de fase 2, sem divergência.
+Identificou 24 pares de pagamento RAP positivos ausentes em documentos
+já cadastrados; seis pares selecionados foram integralmente confrontados
+e recuperados, reduzindo o passivo imediato a 18 pares observados ainda
+não tratados nessa rodada. Doze HTTP 200, sem atingir teto de 48;
+nenhum documento novo necessário. ZIP de 04/12/2024: 11 itens e 17
+ocorrências de inscrição coincidentes, inclusive seis repetições.
+A fonte CSV/API é a mesma CGU, não conciliação contábil independente.
+
+Aproveitar a capacidade ociosa da janela existente: modo opt-in para
+até 18 documentos/48 pares, mantendo até quatro históricos, priorizando
+pagamentos com RP pago positivo interanual ausente em documentos
+já localizados de forma única. Preferir a data documental dirigida
+pelos cancelamentos e manter rodízio dentro da coorte. As demais vagas
+permanecem limitadas ao lote normal de seis documentos/16 pares;
+não dividir conjunto de pares de documento nem ampliar recuperação
+de documentos ausentes. Validador JS exige semente positiva nas vagas
+adicionais e rejeita tamanho excessivo. API continua com 48 requisições
+em quatro minutos, 1,5 s de espaçamento, quatro páginas por documento,
+dois ZIPs temporários, sem cron novo ou valores importados do CSV.
+A confirmação por API e preservação integral do conjunto legado continuam
+obrigatórias; orçamento esgotado, discrepância ou resposta parcial
+não autoriza completar artificialmente. Quatro testes adicionais.
+Reversão: revert da PR. Recuperação efetiva dos 18 pares depende de
+novo run e confirmação individual, não é garantida pelo tamanho do lote.
