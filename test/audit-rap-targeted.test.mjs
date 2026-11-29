@@ -104,3 +104,47 @@ test('sondagem distingue rótulos de cancelamento, anulação e estorno sem pres
  assert.equal(summary.histories.byCohort.search_2025_unchecked.operationEvidence.qualified_reversal.years.following,1);
  assert.ok(!JSON.stringify(summary).includes(ne));
 });
+
+
+test('sondagem estrutural separa campo ausente, nulo, rótulo e conflito sem guardar valores',async()=>{
+ const {summarizeRapSchema,emptyRapSchemaEvidence,mergeRapSchemaEvidence}=await import('../src/rap-schema-discovery.mjs');
+ const report=summarizeRapSchema([{tipoRP:'RPP',codigoEvento:'123456',contaContabil:null,anoInscricao:2025},
+  {modalidadeRP:'RPNP',empenho:{tipoRP:'RPP'}},
+  {processado:true,descricao:'RPP CPF 123.456.789-00',valorRestoPago:'17,02',campoRestosAPagar:'PRIVATE'},
+  {tipoRP:'99',idMovimentacao:'secret'}]);
+ assert.equal(report.rows,4);assert.equal(report.fields.modality.present,3);
+ assert.equal(report.modalityLabels.processed,1);assert.equal(report.modalityLabels.conflicting,1);
+ assert.equal(report.modalityLabels.unrecognized,1);
+ assert.equal(report.fields.account.present,1);assert.equal(report.fields.account.populated,0);
+ assert.equal(report.fields.processedFlag.populated,1);assert.equal(report.otherRapNamedFields,1);
+ assert.equal(report.fields.inscriptionYear.populated,1);
+ assert.deepEqual(mergeRapSchemaEvidence(emptyRapSchemaEvidence(),report),report);
+ for(const text of ['123456','123.456.789-00','17,02','PRIVATE','secret','campoRestosAPagar'])assert.ok(!JSON.stringify(report).includes(text));
+});
+test('sondagem de detalhes usa somente pagamentos explícitos, pares únicos e recorte temporal',async()=>{
+ const {planRapDetailSamples,auditRapDetailSchema}=await import('../src/rap-schema-discovery.mjs');
+ const ne25='158459264222025NE000010',ob26='158459264222026OB000010';
+ const m={documents:[{id:ne,phase:1},{id:ne25,phase:1},{id:ob,phase:3},{id:ob26,phase:3}],
+  relations:[{from:ob,to:ne,impactComponents:{rpPaidCents:100,repeatedRows:0}},
+   {from:ob26,to:ne25,impactComponents:{rpPaidCents:100,repeatedRows:0}}]};
+ const plan=planRapDetailSamples([m]);
+ assert.equal(plan.length,4);assert.deepEqual([...new Set(plan.map(x=>x.originYear))],[2024,2025]);
+ assert.equal(planRapDetailSamples([m,m]).length,0);
+ const r=await auditRapDetailSchema(plan,{fetchDetail:async()=>({documento:'outro',tipoRP:'RPP'})});
+ assert.equal(r.attempted,4);assert.equal(r.verified,0);assert.equal(r.unavailable,4);
+ assert.equal(r.byKind.commitment.rows,0);
+ assert.ok(!JSON.stringify(r).includes(ne));
+ const stopped=await auditRapDetailSchema(plan,{budget:{stopped:()=>true},fetchDetail:async()=>{throw Error('não consultar');}});
+ assert.equal(stopped.attempted,0);
+});
+test('histórico e impactos completos informam estrutura; resposta falha não informa campos',async()=>{
+ const h=await auditTargetHistory(sample,{token:'fake',request:async u=>
+  new URL(u).searchParams.get('pagina')==='1'?[{...raw,tipoRP:'RPP'}]:[]});
+ assert.equal(h.schemaEvidence.modalityLabels.processed,1);
+ const i=await auditTargetImpact({id:ob,phase:3,cohort:'linked_duplicate',links:[{to:ne,cents:10000}]},
+  {token:'fake',request:async(_,p)=>p===1?[{empenho:ne,valorPago:'0,00',valorRestoPago:'100,00',tipoRP:'RPNP'}]:[]});
+ assert.equal(i.schemaEvidence.modalityLabels.nonprocessed,1);
+ const fail=await auditTargetImpact({id:ob,phase:3,cohort:'linked_duplicate',links:[]},
+  {token:'fake',request:async()=>{throw Error('falha');}});
+ assert.equal(fail.schemaEvidence,undefined);
+});
