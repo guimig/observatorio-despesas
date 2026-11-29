@@ -522,3 +522,33 @@ não exclui existência em outras fontes ou endpoints. Nunca logs de
 nomes arbitrários, valores, documentos, descrições ou respostas brutas.
 Somente leitura, sem alteração de saldos, cron ou base. Testes de
 regressão e verificação por run após merge; reversão por revert.
+
+
+## Ampliação da sondagem estrutural — 29/11/2026
+
+Run [46221817725](https://github.com/guimig/observatorio-despesas/actions/runs/46221817725):
+36 HTTP 200, 10 históricos, seis documentos de impacto, quatro
+detalhes verificados. Nas 30 linhas de histórico, três de liquidação,
+três de pagamento e quatro detalhes, não apareceram os campos
+candidatos examinados. Seis históricos de origem 2025 sem inscrição
+identificada; um rótulo de cancelamento genérico no mesmo exercício;
+três impactos RP pago positivos. Fotografia: 102 NEs com inscrição
+observada, 104 itens, 143 ocorrências, 39 repetições; 536 pares
+interanuais, 194 com componentes completos e 342 pendentes.
+Não extrapolar a amostra nem interpretar ausência como zero.
+ 
+Próximo incremento: examinar objetos e listas aninhados até seis níveis
+e 2.048 entradas por resposta/linha, com contagem explícita de truncamentos,
+sem imprimir nomes, caminhos, textos ou valores arbitrários. Campos
+genéricos de modalidade só no contexto explicitamente denominado RAP;
+rótulos estruturados apenas em atributos descritivos conhecidos, sem
+interpretar códigos ou flags. Evidências conflitantes continuam separadas.
+Amostra adicional de até duas NS interanuais com identidade única,
+relação conhecida não repetida e NE corroborada por RP pago positivo
+em outro vínculo, preferindo NEs já selecionadas e exercícios distintos.
+Nenhuma aresta NS-OB é criada. Aumenta o teto de detalhes de quatro para
+seis dentro do mesmo orçamento de 48 HTTP/4 min, sem novos cron,
+dados versionados, indicadores monetários ou classificação contábil.
+Resultado real pendente de novo run; testes de regressão e revert
+da PR como reversão. O workflow também passa a ser acionado por mudanças
+diretas no módulo de sondagem.

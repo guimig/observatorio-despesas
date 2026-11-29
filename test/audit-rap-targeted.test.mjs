@@ -148,3 +148,54 @@ test('histórico e impactos completos informam estrutura; resposta falha não in
   {token:'fake',request:async()=>{throw Error('falha');}});
  assert.equal(fail.schemaEvidence,undefined);
 });
+
+
+test('sondagem alcança estruturas aninhadas e rótulos estruturados sem expor conteúdo',async()=>{
+ const {summarizeRapSchema,emptyRapSchemaEvidence,mergeRapSchemaEvidence}=await import('../src/rap-schema-discovery.mjs');
+ const r=summarizeRapSchema([
+  {dados:{restosAPagar:{modalidade:{codigo:'007',descricao:'RPNP a liquidar'},anoInscricao:2025,contaContabil:'privada'}}},
+  {detalhes:[{eventoContabil:{codigo:'0123'}},{tipoRP:'RPP'},{tipoRP:'RPNP'}]},
+  {outra:{situacao:'RPP',descricao:'CPF privado'}},
+  {empenho:{tipoRP:null}},
+  {d1:{d2:{d3:{d4:{d5:{d6:{d7:{tipoRP:'RPP'}}}}}}}}
+ ]);
+ assert.equal(r.rows,5);
+ assert.equal(r.fields.modality.present,3);
+ assert.equal(r.fields.modality.populated,2);
+ assert.equal(r.fields.account.populated,1);
+ assert.equal(r.fields.event.populated,1);
+ assert.equal(r.modalityLabels.nonprocessedToLiquidate,1);
+ assert.equal(r.modalityLabels.conflicting,1);
+ assert.equal(r.nestedCandidateRows,2);
+ assert.equal(r.truncatedRows,1);
+ assert.deepEqual(mergeRapSchemaEvidence(emptyRapSchemaEvidence(),r),r);
+ for(const v of ['007','0123','privada','CPF privado','d7'])assert.ok(!JSON.stringify(r).includes(v));
+});
+test('sondagem informa teto de entradas em vez de presumir ausência',async()=>{
+ const {summarizeRapSchema}=await import('../src/rap-schema-discovery.mjs');
+ const fields=Object.fromEntries(Array.from({length:2100},(_,i)=>['campo'+i,'private']));
+ const r=summarizeRapSchema([fields]);
+ assert.equal(r.truncatedRows,1);
+ assert.equal(r.fields.modality.present,0);
+ assert.ok(!JSON.stringify(r).includes('private'));
+});
+test('detalhes incluem até duas NS interanuais corroboradas e verificam fase',async()=>{
+ const {planRapDetailSamples,auditRapDetailSchema}=await import('../src/rap-schema-discovery.mjs');
+ const a='158459264222025NE000010',b='158459264222026OB000010',
+  n='158459264222026NS000010',other='158459264222026NS000011';
+ const m={documents:[{id:a,phase:1},{id:b,phase:3},{id:n,phase:2},{id:other,phase:2},{id:ne,phase:1}],
+  relations:[{from:b,to:a,impactComponents:{rpPaidCents:100,repeatedRows:0}},
+   {from:n,to:a,impactComponents:{liquidatedCents:100,repeatedRows:0}},
+   {from:other,to:ne,impactComponents:{liquidatedCents:100,repeatedRows:0}}]};
+ const plan=planRapDetailSamples([m]);
+ assert.deepEqual(plan.filter(x=>x.kind==='liquidation'),[{id:n,kind:'liquidation',originYear:2025}]);
+ const samples=plan.filter(x=>x.kind==='liquidation');
+ const raw={documento:n,codigoUg:'158459',data:'2026-11-20',fase:'Liquidacao',valor:'123,45',
+  detalhes:{tipoRP:{descricao:'RPP'}}};
+ const r=await auditRapDetailSchema(samples,{now:new Date('2026-11-23T19:00:00Z'),fetchDetail:async()=>raw});
+ assert.equal(r.verified,1);assert.equal(r.byKind.liquidation.modalityLabels.processed,1);
+ assert.equal(r.byOrigin[2025].liquidation.rows,1);
+ const mismatch=await auditRapDetailSchema(samples,{now:new Date('2026-11-23T19:00:00Z'),fetchDetail:async()=>({...raw,fase:'Pagamento'})});
+ assert.equal(mismatch.unavailable,1);assert.equal(mismatch.byKind.liquidation.rows,0);
+ await assert.rejects(()=>auditRapDetailSchema([{id:b,kind:'liquidation',originYear:2025}]),/Amostra inválida/);
+});

@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/diagnosticar-duplicidades-rap.yml'
       - 'src/audit-rap-targeted.mjs'
+      - 'src/rap-schema-discovery.mjs'
 permissions:
   contents: read
 concurrency:
@@ -26,6 +27,7 @@ jobs:
       - name: Validar código e acervo
         run: |
           node --check src/audit-rap-targeted.mjs
+          node --check src/rap-schema-discovery.mjs
           node --test test/audit-rap-targeted.test.mjs
           npm run check:data
       - name: Sondagem autenticada efêmera
