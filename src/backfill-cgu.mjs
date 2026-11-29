@@ -66,7 +66,8 @@ async function main() {
   console.log('Plano histórico: ' + (adaptive?'adaptativo, '+adaptivePlan.eligibleMonths+' competencias elegiveis':month) + '; ' + days.length +
     ' dia(s) elegível(is) para o lote.');
   if(adaptive)console.log('Retomada de dias com duas fases completas (somente contagens): '+JSON.stringify({
-    eligibleMonths:adaptivePlan.nearCompleteEligibleMonths,reservedAdditional:adaptivePlan.nearCompleteReserved
+    eligibleMonths:adaptivePlan.nearCompleteEligibleMonths,reservedAdditional:adaptivePlan.nearCompleteReserved,
+    valueReadyMonths:adaptivePlan.nearCompleteValueEligibleMonths,valueReadyReserved:adaptivePlan.nearCompleteValueReserved
   }));
   console.log('Limites do lote histórico: '+JSON.stringify(limits));
   if (process.argv.includes('--dry-run')) {

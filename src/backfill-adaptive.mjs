@@ -2,6 +2,7 @@
 import {scopeMonths,assertScopeMonth,FIRST_MONTH} from './collection-scope.mjs';
 import {planHistoricalDays,currentDateInBrazil} from './backfill.mjs';
 import {BACKFILL_LIMITS,HISTORICAL_INTENSIVE_LIMITS} from './cgu-budget.mjs';
+import {canResumeLiquidations,MAX_VALUES_PER_DATE} from './recover-liquidation-values.mjs';
 
 const MAX_EXTRA_PARTIAL_DAYS=3;
 const brazilianDate=date=>`${date.slice(8,10)}/${date.slice(5,7)}/${date.slice(0,4)}`;
@@ -14,7 +15,7 @@ export async function planAdaptiveBackfill({now=new Date(),earliestMonth=FIRST_M
   throw Error('Plano adaptativo invalido');
  const months=scopeMonths(now).filter(m=>m>=earliestMonth);
  const offset=slot%Math.max(1,months.length),ordered=months.slice(offset).concat(months.slice(0,offset));
- const candidates=[],targeted=[],partialDays=[],nearCompleteDays=[],missingMonths=[];
+ const candidates=[],targeted=[],partialDays=[],nearCompleteDays=[],valueReadyDays=[],missingMonths=[];
  const today=currentDateInBrazil(now);
  for(const date of [...new Set(priorityDates)]){
   const month=date.slice(0,7),day=Number(date.slice(8,10));
@@ -44,6 +45,14 @@ export async function planAdaptiveBackfill({now=new Date(),earliestMonth=FIRST_M
   // Uma data por competencia, rotacionada entre os candidatos.
   const nearComplete=[...statuses].filter(([,complete])=>complete===2).map(([date])=>date).sort();
   if(nearComplete.length)nearCompleteDays.push({month,date:brazilianDate(nearComplete[slot%nearComplete.length])});
+  // Somente listagem completa e passivo monetario integralmente conhecido.
+  // O teto de valores por data nao garante custo HTTP nem sucesso.
+  for(const date of nearComplete){
+   const c=existing.coverage.find(x=>x.date===date&&x.phase===2);
+   if(!c||!Number.isSafeInteger(c.invalid)||c.invalid<1||c.invalid>MAX_VALUES_PER_DATE||
+      !canResumeLiquidations(existing,date))continue;
+   valueReadyDays.push({month,date:brazilianDate(date),missingValues:c.invalid});
+  }
  }
  // Primeira volta distribui dias por competencias; a segunda e seguintes
  // reaproveitam capacidade. Reserva metade para origens referenciadas, se houver.
@@ -73,16 +82,29 @@ export async function planAdaptiveBackfill({now=new Date(),earliestMonth=FIRST_M
  // lote com retomadas nem retirar a abertura de meses e o rodizio geral.
  const extraLimit=Math.min(MAX_EXTRA_PARTIAL_DAYS,Math.floor(maxDays/12));
  const extraMonths=new Set(tasks.filter(t=>partialDays.some(p=>p.date===t.date)).map(t=>t.month));
- let nearCompleteReserved=0;
+ let nearCompleteReserved=0,nearCompleteValueReserved=0;
+ const available=task=>!seen.has(task.date)&&!extraMonths.has(task.month);
+ const reserve=task=>{
+  tasks.push({month:task.month,date:task.date});
+  seen.add(task.date);extraMonths.add(task.month);nearCompleteReserved++;
+ };
+ // Apenas uma das vagas extras favorece o menor passivo conhecido.
+ // Empates preservam a ordem mensal rotacionada; outras vagas e a fila
+ // geral continuam recuperando dias caros ou de custo ainda desconhecido.
+ if(extraLimit>0&&tasks.length<maxDays){
+  const quick=valueReadyDays.sort((a,b)=>a.missingValues-b.missingValues).find(available);
+  if(quick){reserve(quick);nearCompleteValueReserved=1;}
+ }
  for(const task of nearCompleteDays){
   if(tasks.length>=maxDays||nearCompleteReserved>=extraLimit)break;
-  if(seen.has(task.date)||extraMonths.has(task.month))continue;
-  tasks.push(task);seen.add(task.date);extraMonths.add(task.month);nearCompleteReserved++;
+  if(!available(task))continue;
+  reserve(task);
  }
  const a=makeQueue(primary).filter(t=>!seen.has(t.date)),b=makeQueue(ordinary).filter(t=>!seen.has(t.date));
  while(tasks.length<maxDays&&(a.length||b.length)){
   const next=(tasks.length%2===0?a.shift()||b.shift():b.shift()||a.shift());
   tasks.push(next);
  }
- return {tasks,eligibleMonths:candidates.length,nearCompleteEligibleMonths:nearCompleteDays.length,nearCompleteReserved};
+ return {tasks,eligibleMonths:candidates.length,nearCompleteEligibleMonths:nearCompleteDays.length,nearCompleteReserved,
+  nearCompleteValueEligibleMonths:new Set(valueReadyDays.map(t=>t.month)).size,nearCompleteValueReserved};
 }

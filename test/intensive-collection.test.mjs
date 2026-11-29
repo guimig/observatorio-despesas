@@ -113,3 +113,55 @@ test('retomada adicional respeita lote pequeno e nao trata fase invalida como co
  assert.equal(regular.nearCompleteReserved,1);
  assert.equal(regular.tasks.length,21);
 });
+
+
+function historicalValueGap(month,invalid,{actual=invalid,complete=true}={}){
+ const date=month+'-02';
+ const phase=(date,phase,complete=true,invalid=0)=>({date,phase,complete,count:invalid,invalid});
+ return {month,coverage:[
+  ...[1,2,3].map(p=>phase(month+'-01',p)),
+  phase(date,1),phase(date,2,complete,invalid),phase(date,3)
+ ],documents:Array.from({length:actual},()=>({date,phase:2,cents:null}))};
+}
+
+test('uma das tres vagas adicionais favorece passivo de valores que cabe no teto diario',async()=>{
+ const now=new Date('2026-07-10T12:00:00Z');
+ const months=new Map([157,78,3,2,40,25].map((n,i)=>{
+  const month='2026-'+String(i+1).padStart(2,'0');return [month,historicalValueGap(month,n)];
+ }));
+ const args={now,earliestMonth:'2026-01',slot:0,loadExisting:async month=>months.get(month)||null};
+ const p=await planAdaptiveBackfill({...args,maxDays:63});
+ assert.equal(p.nearCompleteEligibleMonths,6);
+ assert.equal(p.nearCompleteValueEligibleMonths,2);
+ assert.equal(p.nearCompleteValueReserved,1);
+ assert.equal(p.nearCompleteReserved,3);
+ assert.deepEqual(p.tasks.slice(0,5).map(x=>x.date),[
+  '02/01/2026','01/07/2026','02/04/2026','02/02/2026','02/03/2026'
+ ]);
+ assert.equal(new Set(p.tasks.map(x=>x.date)).size,p.tasks.length);
+ assert.ok(p.tasks.length<=63);
+ assert.ok(p.tasks.every(x=>Object.keys(x).length===2));
+ const small=await planAdaptiveBackfill({...args,maxDays:3});
+ assert.equal(small.nearCompleteValueReserved,0);
+ assert.equal(small.nearCompleteReserved,0);
+});
+
+test('reserva de menor passivo exige listagem concluida e contagem exata e nao duplica mes',async()=>{
+ const now=new Date('2026-05-10T12:00:00Z');
+ const months=new Map([
+  ['2026-01',historicalValueGap('2026-01',24)],
+  ['2026-02',historicalValueGap('2026-02',25)],
+  ['2026-03',historicalValueGap('2026-03',2,{actual:1})],
+  ['2026-04',historicalValueGap('2026-04',1,{complete:false})]
+ ]);
+ const p=await planAdaptiveBackfill({now,earliestMonth:'2026-01',slot:0,maxDays:63,
+  loadExisting:async month=>months.get(month)||null});
+ assert.equal(p.nearCompleteEligibleMonths,4);
+ assert.equal(p.nearCompleteValueEligibleMonths,1);
+ assert.equal(p.nearCompleteValueReserved,0);
+ assert.equal(p.nearCompleteReserved,3);
+ assert.deepEqual(p.tasks.slice(0,5).map(x=>x.date),[
+  '02/01/2026','01/05/2026','02/02/2026','02/03/2026','02/04/2026'
+ ]);
+ assert.equal(new Set(p.tasks.map(x=>x.date)).size,p.tasks.length);
+});
