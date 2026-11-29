@@ -37,6 +37,7 @@ on:
       - 'src/item-movements.mjs'
       - 'src/enrich-month.mjs'
       - 'src/chronology-enrichment.mjs'
+      - 'assets/rap-trajectory.js'
       - 'src/cgu-divergence-probe.mjs'
       - 'src/cgu-value-semantics.mjs'
       - 'assets/siafi-movement-reconciliation.js'

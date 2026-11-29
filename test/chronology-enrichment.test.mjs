@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {buildRapTrajectories} from '../assets/rap-trajectory.js';
 import {buildCommitmentChronology,indexCommitmentChronology,summarizeCommitmentValues} from '../assets/siafi-movement-reconciliation.js';
 import {classifyChronologyWork,planChronologyEnrichment,chronologyAttemptKey,requiresCanonicalHistoryCheckpoint,promoteCatalogHistories,summarizeCatalogDivergences,summarizeCatalogBacklog,needsInitialCatalog,orderMissingCatalogs,catalogPaginationKey,catalogPageLimit,summarizeHistoryBacklog,historyPaginationKey,historyPageLimit} from '../src/chronology-enrichment.mjs';
 const now=new Date('2026-11-27T17:00:00Z'),today='2026-11-27';
@@ -257,4 +258,58 @@ test('limite ampliado de historico depende do sequencial e da evidencia da tenta
  assert.equal(historyPaginationKey(r,task(1,3)),null);
  const changed=record([{doc:doc(1),items:[pending(1,60),pending(2,40)]}]);
  assert.equal(historyPageLimit(changed,t,state,now),8);
+});
+
+
+test('API reserva historicos RAP em NEs de 2025 sem ampliar vagas nem retirar grupos ou fases',()=>{
+ const old=(n,y)=>({doc:{...doc(n),id:id(n,y),date:y+'-12-10',cents:700},
+  items:Array.from({length:7},(_,i)=>pending(i+1,100))});
+ const a={...month([...Array.from({length:12},(_,i)=>({doc:doc(i+1),items:[pending(1,100)]})),
+  old(40,2025),old(41,2025),old(42,2024)]),unit:'158459',relations:[]};
+ for(const [n,y,explicit] of [[40,2025,true],[41,2025,false],[42,2024,true]]){
+  const source='158459000012026OB'+String(n).padStart(6,'0');
+  a.documents.push({id:source,phase:3,date:'2026-11-10',cents:100,paymentLinksChecked:true});
+  a.relations.push({from:source,to:id(n,y),cents:100,...(explicit?{impactComponents:{
+   rowCount:1,repeatedRows:0,liquidatedCents:0,paidCents:0,rpInscribedCents:0,rpCancelledCents:0,rpPaidCents:100}}:{})});
+ }
+ const rapTrajectories=buildRapTrajectories([a],{today});
+ assert.equal(rapTrajectories.get(id(40,2025)).explicitRapEvidence,true);
+ assert.equal(rapTrajectories.get(id(41,2025)).explicitRapEvidence,false);
+ const ns={kind:'liquidation',id:'ns'},ob={kind:'payment',id:'ob'};
+ const base=[ns,ob,...Array.from({length:12},(_,i)=>task(i+1))];
+ const r=planChronologyEnrichment(base,[a],{now,maxItemHistories:12,rapTrajectories,cguContracts:[{refs:[id(1)]}]});
+ const selected=r.tasks.filter(t=>t.chronologyPriority==='rap_history');
+ assert.deepEqual(selected.map(t=>t.id),[id(40,2025),id(41,2025)]);
+ assert.equal(r.summary.rapHistoryEligibleNotes,3);
+ assert.equal(r.summary.rapHistoryReserved,2);
+ assert.equal(r.summary.rapHistoryOrigin2025,2);
+ assert.equal(r.summary.rapHistoryWithExplicitEvidence,1);
+ assert.equal(r.tasks.filter(t=>t.kind==='itemHistory').length,12);
+ assert.ok(r.tasks.includes(ns)&&r.tasks.includes(ob));
+ assert.ok(r.tasks.some(t=>t.id===id(1)&&t.chronologyPriority==='finish_group'));
+ assert.equal(new Set(r.tasks.map(t=>[t.kind,t.id,t.seq].join('/'))).size,r.tasks.length);
+ assert.ok(!JSON.stringify(r.summary).includes(id(40,2025)));
+ const next=planChronologyEnrichment(base,[a],{now,maxItemHistories:12,rapTrajectories,slot:1});
+ assert.notEqual(next.tasks.find(t=>t.chronologyPriority==='rap_history').seq,selected[0].seq);
+});
+
+test('reserva RAP respeita cooldown, identidade, catalogo invalido e lote pequeno',()=>{
+ const oldId=id(50,2025),invalidId=id(51,2025),ambiguousId=id(52,2025);
+ const a=month([{doc:{...doc(50),id:oldId,date:'2025-12-10',cents:700},
+  items:Array.from({length:7},(_,i)=>pending(i+1,100))},
+  {doc:{...doc(51),id:invalidId,date:'2025-12-10'},items:[pending(1,50),pending(1,50)]},
+  {doc:{...doc(52),id:ambiguousId,date:'2025-12-10'},items:[pending(1,100)]}]);
+ const duplicate=month([{doc:{...doc(52),id:ambiguousId,date:'2025-12-10'},items:[pending(1,100)]}]);
+ const rapTrajectories=new Map([oldId,invalidId,ambiguousId].map(id=>[id,{originStatus:'collected',originYear:2025,
+  explicitRapEvidence:true,history:{observations:0},counts:{interannual:1}}]));
+ const r=indexCommitmentChronology([a,duplicate]).entries.find(r=>r.id===oldId);
+ const work=classifyChronologyWork(r,{now});
+ const state=Object.fromEntries(work.tasks.map(t=>[chronologyAttemptKey(r,t),today]));
+ const cooled=planChronologyEnrichment([],[a,duplicate],{now,state,maxItemHistories:12,rapTrajectories});
+ assert.equal(cooled.summary.rapHistoryReserved,0);
+ assert.ok(!cooled.tasks.some(t=>t.kind==='itemHistory'&&[oldId,invalidId,ambiguousId].includes(t.id)));
+ const small=planChronologyEnrichment([],[a,duplicate],{now,maxItemHistories:5,rapTrajectories});
+ assert.equal(small.summary.rapHistoryReserved,0);
+ const normal=planChronologyEnrichment([],[a,duplicate],{now,maxItemHistories:12});
+ assert.equal(normal.summary.rapHistoryReserved,0);
 });

@@ -716,3 +716,31 @@ solicitadas preservam o modo de confronto anterior. Novo contador
 mede linhas de impacto reservadas a API direta. Sem nova agenda,
 aumento de cotas ou relaxamento de validadores. Dois testes adicionais.
 Reversao: revert da PR ou desativar CGU_RAP_DISCOVERY_FIRST.
+
+
+## Prioridade API para históricos de RAP — 29/11/2026
+
+Run [46296315238](https://github.com/guimig/observatorio-despesas/actions/runs/46296315238):
+modo descoberta ativo, dois históricos recuperados, quatro HTTP 200,
+sem novos impactos encaminhados. Acervo publicado no commit f64c6b7.
+Na fotografia anterior à rodada havia 627 pares interanuais, 274 com
+componentes armazenados (não confundir presença com completude).
+A fila normal de enriquecimento continua responsável pelos componentes
+conhecidos e pela atualização dos históricos, sem dependência de CSV.
+
+Incremento na rotina principal: reutilizar o índice derivado de
+trajetórias RAP para reservar até quatro vagas de históricos (uma
+por seis vagas regulares, limitada ao espaço disponível), depois
+dos grupos de fechamento e reparos já protegidos. Uma consulta por
+NE candidata, com rodízio dentro da prioridade e entre sequenciais.
+Primeiro origens 2025 sem inscrição observada, distinguindo evidência
+explícita de simples referência interanual; depois demais NEs com
+evidência explícita e histórico ainda incompleto. Somente origem única,
+catálogo válido e trabalho pendente elegível, respeitando cooldown.
+Não reclassifica registros, não presume inscrição ou saldo e não
+retira vagas de NS/OB, catálogos ou grupos prioritários existentes.
+Telemetria agregada das vagas, origens 2025 e evidência explícita.
+Mantém teto, frequência, cache, regras de persistência e privacidade;
+sem novo cron ou nova base. O workflow reage também a mudanças na
+trajetória usada pelo planejador. Dois testes de regressão.
+Reversão por revert; efetividade depende da próxima execução API.
