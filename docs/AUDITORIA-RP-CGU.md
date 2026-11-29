@@ -637,3 +637,30 @@ obrigatórias; orçamento esgotado, discrepância ou resposta parcial
 não autoriza completar artificialmente. Quatro testes adicionais.
 Reversão: revert da PR. Recuperação efetiva dos 18 pares depende de
 novo run e confirmação individual, não é garantida pelo tamanho do lote.
+
+
+## Rodízio de descoberta após recuperação de 18/03/2025 — 29/11/2026
+
+Run [46293922179](https://github.com/guimig/observatorio-despesas/actions/runs/46293922179):
+ZIP de 18/03/2025 exibiu os 18 pares positivos restantes e dois
+complementares. Todos os 20 foram confrontados e adicionados em
+18 documentos já existentes, 36 HTTP 200, nenhuma divergência
+ou razão de bloqueio. Os 24 pares positivos inicialmente localizados
+estão recuperados; não equivale à conciliação de toda a data.
+Dois cancelamentos novamente iguais. ZIP de 18/12/2025 localizou
+sete NEs-alvo de 2025 sem inscrição qualificada no arquivo consultado.
+Passivo de consultas complementares 6.882 -> 6.864; commit d338d7f.
+
+Próximo incremento: evitar que a única data de cancelamento conhecida
+ocupe indefinidamente uma vaga ZIP. Modo opt-in preserva a primeira
+vaga de histórico e alterna a segunda em quatro execuções:
+cancelamentos, componentes pendentes, descoberta em pagamentos
+sem vínculo/checkpoint e componentes pendentes. Rodízio independente
+dentro de cada coorte, sem duplicar a data da primeira vaga; fallback
+para outras coortes. A data manual permanece soberana.
+A descoberta usa apenas documentos OB/DF únicos de 2025 em diante,
+fase 3, data válida e ausência de vínculo no recorte ou checkpoint
+não concluído. Isso é pista de localização, não evidência de RAP.
+Sem novo cron, base persistente, download adicional, ampliação
+do orçamento HTTP ou mudança de critérios de confirmação.
+Dois testes de regressão; reversão por revert.
