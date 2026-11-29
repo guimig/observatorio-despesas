@@ -796,3 +796,30 @@ repetir a janela, mas nunca ampliar o teto global. As chamadas não
 consumidas permanecem disponíveis à fila normal, sem garantia de
 quantidade exata de tarefas concluídas. Dois testes de regressão.
 Sem novo cron ou base de dados. Reversão por revert ou política always.
+
+
+## Publicação após enriquecimento automático — 29/11/2026
+
+Execução 46298061036 concluída com 109/110 tarefas e 240 HTTP 200.
+A telemetria da PR #220 confirmou quatro históricos prioritários de
+2025 concluídos (todos novos), sem inscrição qualificada; outros 26
+históricos concluídos, três primeiras observações de inscrição de 2024.
+Pares interanuais completos 296 -> 321 de 633; pendentes 335 -> 312.
+Catálogos ausentes 290 -> 270, consultas complementares 6804 -> 6747.
+Commit 0e666f3. A publicação 46298493269 confirmou o build anterior,
+com 6804 pendências, antes do commit dos novos enriquecimentos.
+
+O enriquecimento automático gravava na main com GITHUB_TOKEN e
+dependia da próxima publicação periódica (ou outra publicação
+eventual), pois pushes do token não disparam on:push. A publicação
+manual já usa workflow_call, e o backfill automático já dispõe de
+gatilho workflow_run. Estender o mesmo gatilho de conclusão
+bem-sucedida ao enriquecimento automático (schedule/push, branch
+main, mesmo repositório). Checkout da main, validação integral,
+comparação prévia do conteúdo servido e grupo independente de
+concorrência Pages preservados. Se o conteúdo já estiver publicado,
+não gerar artefato/deploy repetido. Pode haver verificações extras
+do Pages, sem chamadas novas à CGU, sem novo cron e sem ocupar a
+fila da coleta durante o deploy. Fallback periódico e manual
+preservados. Teste de configuração adiciona proteção contra
+duplicação manual. Reversão: revert da PR.

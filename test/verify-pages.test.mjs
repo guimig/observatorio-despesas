@@ -35,3 +35,24 @@ test('workflow Pages usa artefato distinto por run/attempt em upload e deploy',a
  assert.equal(workflow.split('\n').filter(line=>line.trim()==='artifact_name: '+key).length,3);
  assert.match(workflow,/cancel-in-progress: false/);
 });
+
+
+test('Pages acompanha coletas automaticas CGU bem-sucedidas sem duplicar publicacao manual',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const pages=await readFile('.github/workflows/publicar-pages.yml','utf8');
+ const enrich=await readFile('.github/workflows/enriquecer-cgu.yml','utf8');
+ const backfill=await readFile('.github/workflows/backfill-cgu.yml','utf8');
+ const names=[backfill,enrich].map(workflow=>/^name: (.+)$/m.exec(workflow)[1]);
+ const trigger=pages.split('\n').find(line=>line.trim().startsWith('workflows:'));
+ for(const name of names)assert.ok(trigger.includes("'"+name+"'"));
+ assert.match(pages,/types: \[completed\]\s+branches: \[main\]/);
+ assert.ok(pages.includes("github.event.workflow_run.conclusion == 'success'"));
+ assert.ok(pages.includes('github.event.workflow_run.head_repository.full_name == github.repository'));
+ assert.ok(pages.includes("(github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'push')"));
+ assert.match(pages,/ref: main\s+persist-credentials: false/);
+ assert.ok(pages.includes("if: steps.current.outputs.current != 'true'"));
+ for(const workflow of [enrich,backfill]){
+  assert.ok(workflow.includes("if: github.event_name == 'workflow_dispatch' && needs.atualizar.outputs.changed == 'true'"));
+  assert.ok(workflow.includes('uses: ./.github/workflows/publicar-pages.yml'));
+ }
+});
