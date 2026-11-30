@@ -8,6 +8,7 @@ import {inScopeMonth} from './collection-scope.mjs';
 import {validateBudgetHistory} from './budget-history-store.mjs';
 import {commonReference} from '../assets/budget-history.js';
 import {createBudgetComparisonPreflight} from './budget-comparison-preflight.mjs';
+import {auditExpenseNature} from './audit-expense-nature.mjs';
 import {auditBudgetCrosswalk} from '../assets/budget-crosswalk.js';
 export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,budgetHistory={},now=new Date()}){
  const financial=diagnoseCoverage(months,{now});
@@ -40,7 +41,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
    annualYearsUnderReview:budgetHistory.annual?.years?.filter(r=>r.status==='review_zero').length||0,
    legacyMonths:budgetHistory.legacy?.months?.length||0,
    indexReference:commonReference(budgetHistory.indices?.series),accountingReconciled:false},
-  integration,budgetCrosswalk,
+  integration,budgetCrosswalk,expenseNature:auditExpenseNature({index,dictionaries,years:Object.keys(coverageByYear)}),
   caveat:'Contagens do acervo examinado; nao representam cobertura total, atribuicao de campus ou saldos homologados.'};
 }
 export async function readFourFrontsAudit(root=process.cwd(),now=new Date()){
