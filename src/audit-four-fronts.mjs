@@ -7,6 +7,7 @@ import {buildIntegratedIndex,summarizeIntegratedCoverage} from '../assets/integr
 import {inScopeMonth} from './collection-scope.mjs';
 import {validateBudgetHistory} from './budget-history-store.mjs';
 import {commonReference} from '../assets/budget-history.js';
+import {createBudgetComparisonPreflight} from './budget-comparison-preflight.mjs';
 import {auditBudgetCrosswalk} from '../assets/budget-crosswalk.js';
 export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,budgetHistory={},now=new Date()}){
  const financial=diagnoseCoverage(months,{now});
@@ -17,7 +18,8 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
   const year=m.month.slice(0,4),c=coverageByYear[year]??={closedDays:0,completeDays:0,partialDays:0,missingDays:0};
   c.closedDays+=m.expectedDays;c.completeDays+=m.fullyCoveredDays;c.partialDays+=m.partialDays;c.missingDays+=m.missingDays;
  }
- const budgetCrosswalk=auditBudgetCrosswalk({index,annual:budgetHistory.annual,details:budgetHistory.details,coverageByYear,diagnoseUnmatched:true,dictionaries});
+ const budgetCrosswalk=auditBudgetCrosswalk({index,annual:budgetHistory.annual,details:budgetHistory.details,coverageByYear,diagnoseUnmatched:true,dictionaries,
+  createObserver:crosswalk=>createBudgetComparisonPreflight({months,index,crosswalk,coverageByYear,today:financial.asOf})});
  const items=tender.procedures.flatMap(p=>p.items);
  return {schemaVersion:1,asOf:financial.asOf,
   financial:{unit:'158459',documents:financial.documents,relations:financial.relations,
