@@ -1,17 +1,23 @@
-name: Sondar catalogos oficiais de APIs - somente metadados
+name: Sondar catalogos e orcamento SIOP - quatro frentes
 on:
   workflow_dispatch:
+    inputs:
+      legacy_catalogs:
+        description: 'Incluir metadados legados Contratos.gov e STA (sem consulta de dados)'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
       - 'src/probe-official-apis.mjs'
+      - 'src/probe-siop-budget.mjs'
       - '.github/workflows/sondar-fontes-oficiais.yml'
 permissions:
   contents: read
 jobs:
   sondagem:
     runs-on: ubuntu-22.04
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,4 +30,15 @@ jobs:
           npm run check:syntax
           npm test
       - name: Consultar apenas documentacao OpenAPI publica
-        run: node src/probe-official-apis.mjs
+        env:
+          LEGACY_CATALOGS: ${{ inputs.legacy_catalogs }}
+        run: |
+          if [ "$LEGACY_CATALOGS" = "true" ]; then
+            node src/probe-official-apis.mjs
+          else
+            node src/probe-official-apis.mjs --four-fronts
+          fi
+      - name: Sondar agregados SIOP UO 26422, sem persistir
+        run: |
+          set -o pipefail
+          npm run probe:siop-budget | tee -a "$GITHUB_STEP_SUMMARY"
