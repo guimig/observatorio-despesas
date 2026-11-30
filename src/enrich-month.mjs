@@ -13,6 +13,7 @@ import { validateManifest, validateMonth, persistEnrichment,
 import { resolveLiquidationLinks, resolvePaymentLinks, resolveItems } from './enrich-cgu.mjs';
 import {resolveItemMovements} from './item-movements.mjs';
 import {summarizeRapEvidence,needsRapComponentReview,IMPACT_FIELDS,reviewRapItem} from './rap-evidence.mjs';
+import {summarizeRapInscriptionCoverage} from './rap-inscription-coverage.mjs';
 import {buildRapTrajectories,summarizeRapReadiness} from '../assets/rap-trajectory.js';
 import {buildCommitmentChronology,indexCommitmentChronology,summarizeCommitmentValues} from '../assets/siafi-movement-reconciliation.js';
 import {currentDateInBrazil} from './backfill.mjs';
@@ -473,6 +474,9 @@ async function main(){
   // sem criar cache, autenticar ou persistir dados.
   const rapTrajectories=(statePath||process.argv.includes('--dry-run'))?
     buildRapTrajectories(months,{today,totalMonths:manifest.months.length}):new Map();
+  const inscriptionEntries=statePath||process.argv.includes('--dry-run')?rapTrajectories:
+    buildRapTrajectories(months,{today,totalMonths:manifest.months.length});
+  console.log('Cobertura de inscricao RAP antes da rodada (somente contagens): '+JSON.stringify(summarizeRapInscriptionCoverage(months,{entries:inscriptionEntries})));
   const rapPlan=statePath?prioritizeRapComponentRecovery(impactPlan.tasks,months,{
     state:historyState,now,slot,protectedIds:impactPlan.protectedIds,totalMonths:manifest.months.length,rapTrajectories
   }):{tasks:impactPlan.tasks,summary:null};
@@ -628,6 +632,7 @@ async function main(){
   const afterChronology=buildCommitmentChronology(comparedMonths,{today});
   const afterCatalogs=summarizeCatalogBacklog(comparedMonths);
   console.log('Evidencia RAP depois da rodada (somente contagens): '+JSON.stringify(summarizeRapEvidence(comparedMonths)));
+  console.log('Cobertura de inscricao RAP depois da rodada (somente contagens): '+JSON.stringify(summarizeRapInscriptionCoverage(comparedMonths)));
   console.log('Execucao de historicos RAP por prioridade e origem (somente contagens): '+JSON.stringify(summarizeHistoryExecution(tasks,historyExecution)));
   console.log('Revisao de catalogos com medida alternativa compativel (somente contagens): '+JSON.stringify({deferred:chronologyPlan.compatibleCatalogReviewsDeferred,verifiedUnchanged:stableCatalogReviews}));
   const afterHistories=summarizeHistoryBacklog(comparedMonths),afterValues=summarizeCommitmentValues(comparedMonths,{today});
