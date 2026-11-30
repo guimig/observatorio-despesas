@@ -1,0 +1,90 @@
+/** ND/NDD: cobertura do acervo, somente contagens. Nenhuma atribuição ou valor publicado. */
+import {ND_COMPONENTS,documentNature,itemSubelement,candidateDetailedNature} from '../assets/expense-nature.js';
+import {observedCode} from '../assets/budget-classification.js';
+import {FIRST_YEAR,inScopeNe} from './collection-scope.mjs';
+
+const DOC=/^158459\d{5}(20\d{2})[A-Z]{2}\d{6}$/;
+const DAY=/^20\d{2}-\d{2}-\d{2}$/;
+const PHASES=[1,2,3];
+const inc=(o,k)=>{o[k]=(o[k]||0)+1;};
+const amount=n=>Number.isSafeInteger(n)&&n>=0;
+const emptyPhase=()=>({documents:0,listedYearDiffers:0,nd:{},
+ components:Object.fromEntries(ND_COMPONENTS.map(d=>[d,{}]))});
+const emptyItems=()=>({commitments:0,catalog:{},nddByCommitment:{},items:0,subelement:{},candidate:{},
+ subelementLabelPresent:0,itemValues:{},catalogValueEvidence:{},distinctCandidateCodes:0});
+const validSeq=item=>Number.isSafeInteger(item?.seq)&&item.seq>0;
+
+export function auditExpenseNature({index,dictionaries=[],years=[]}){
+ const byYear=new Map(),excluded={invalid_identity:0,before_cutoff:0,invalid_listing:0};
+ function get(year){
+  if(!byYear.has(year))byYear.set(year,{year,phases:Object.fromEntries(PHASES.map(p=>[p,emptyPhase()])),
+   ndd:emptyItems(),_codes:new Set(),siop:null});
+  return byYear.get(year);
+ }
+ for(const year of years.map(Number))if(Number.isInteger(year)&&year>=FIRST_YEAR)get(year);
+ for(const d of dictionaries){
+  if(d?.source!=='SIOP'||d.uo!=='26422'||!Number.isInteger(d.year)||d.year<FIRST_YEAR||!Array.isArray(d.rows))continue;
+  const y=get(d.year);
+  if(y.siop!==null){y.siop={status:'ambiguous_dictionary'};continue;}
+  y.siop={status:'independent_dimension_codes',dimensions:Object.fromEntries(ND_COMPONENTS.map(k=>[k,
+   new Set(d.rows.filter(r=>r?.kind===k&&observedCode(r.code,k)===r.code).map(r=>r.code)).size]))};
+ }
+ for(const doc of index.docs.values()){
+  const year=Number(DOC.exec(doc.id||'')?.[1]);
+  if(!year||!PHASES.includes(doc.phase)){excluded.invalid_identity++;continue;}
+  if(year<FIRST_YEAR){excluded.before_cutoff++;continue;}
+  if(typeof doc.date!=='string'||!DAY.test(doc.date)||doc.date.slice(0,4)<String(FIRST_YEAR)){
+   excluded.invalid_listing++;continue;
+  }
+  const y=get(year),p=y.phases[doc.phase];
+  p.documents++;
+  if(Number(doc.date.slice(0,4))!==year)p.listedYearDiffers++;
+  const unique=index.owners.get(doc.id)?.length===1;
+  if(!unique){
+   inc(p.nd,'ambiguous_identity');
+   for(const k of ND_COMPONENTS)inc(p.components[k],'ambiguous_identity');
+   if(doc.phase===1&&inScopeNe(doc.id)){
+    y.ndd.commitments++;inc(y.ndd.catalog,'ambiguous_identity');inc(y.ndd.nddByCommitment,'catalog_unavailable');
+   }
+   continue;
+  }
+  const nd=documentNature(doc);
+  inc(p.nd,nd.status);
+  for(const k of ND_COMPONENTS)inc(p.components[k],nd.states[k]);
+  // Não atribuir itens de empenho ao valor documental da NL/NP.
+  if(doc.phase!==1||!inScopeNe(doc.id))continue;
+  const n=y.ndd;n.commitments++;
+  const items=index.byNe.get(doc.id)?.items;
+  const status=!Array.isArray(items)?'not_collected':doc.itemsDetailVersion!==2?'legacy_catalog':
+   !items.length?'empty_catalog':items.some(i=>!validSeq(i))||new Set(items.map(i=>i.seq)).size!==items.length?
+   'ambiguous_sequence':'observed_catalog';
+  inc(n.catalog,status);
+  if(status!=='observed_catalog'){
+   inc(n.nddByCommitment,'catalog_unavailable');continue;
+  }
+  const codes=new Set();let candidates=0;
+  for(const item of items){
+   n.items++;
+   const sub=itemSubelement(item),candidate=candidateDetailedNature(nd,item);
+   inc(n.subelement,sub.status);inc(n.candidate,candidate.status);
+   if(typeof item.subdesc==='string'&&item.subdesc.trim())n.subelementLabelPresent++;
+   inc(n.itemValues,amount(item.cents)?'known':'unavailable');
+   if(candidate.code){candidates++;codes.add(candidate.code);y._codes.add(candidate.code);}
+  }
+  inc(n.nddByCommitment,candidates===0?'no_candidates':candidates!==items.length?'partial_candidates':
+   codes.size===1?'all_items_single_candidate':'all_items_multiple_candidates');
+  const valueStatus=items.some(i=>!amount(i.cents))?'item_amount_unavailable':
+   !amount(doc.cents)||doc.amountKnown===false?'document_amount_unavailable':
+   items.reduce((n,i)=>n+BigInt(i.cents),0n)===BigInt(doc.cents)?'item_sum_matches_document':'item_sum_differs';
+  inc(n.catalogValueEvidence,valueStatus);
+ }
+ const rows=[...byYear.values()].sort((a,b)=>a.year-b.year).map(({_codes,...row})=>{
+  row.ndd.distinctCandidateCodes=_codes.size;
+  row.siop??={status:'dictionary_unavailable'};
+  return row;
+ });
+ return {schemaVersion:1,scope:'siafi_identity_year',years:rows,excluded,
+  nddProvenance:'candidate_from_document_nd_and_item_subelement',institutionalJointNdValidated:false,
+  monetaryAggregationAuthorized:false,
+  caution:'Contagens de classificacao estrutural; subelemento nao comprova ND individual do item. Dicionario SIOP possui dimensoes independentes. Nao atribui NDD a liquidacoes/pagamentos nem rateia valores.'};
+}
