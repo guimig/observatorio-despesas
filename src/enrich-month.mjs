@@ -380,6 +380,55 @@ export function planEnrichmentAcrossMonths(months,args={}, {review=false}={}){
  }
  return roundRobin(queues,queues.reduce((n,q)=>n+q.length,0));
 }
+/** Passivo documental observado, não cobertura integral da fonte.
+ * Não exportar identificadores nem valores. Cada identidade é contada uma vez
+ * por fase, inclusive se aparecer em mais de uma competência. */
+export function summarizeImpactBacklog(months){
+ const pending={liquidation:new Set(),payment:new Set()},all={liquidation:new Set(),payment:new Set()};
+ for(const m of months){
+  if(!inScopeMonth(m.month))continue;
+  for(const d of m.documents){
+   const kind=d.phase===2?'liquidation':d.phase===3?'payment':null;
+   if(!kind)continue;
+   all[kind].add(d.id);
+   if((kind==='liquidation'?d.liquidationLinksChecked:d.paymentLinksChecked)!==true)pending[kind].add(d.id);
+  }
+ }
+ return Object.fromEntries(Object.keys(pending).map(k=>[k,{documents:all[k].size,pending:pending[k].size}]));
+}
+const PAYMENT_PRIORITY_MIN_BACKLOG=100,PAYMENT_PRIORITY_RATIO=4;
+/** Reordenar somente espaços de impactos comuns; preservar os objetos,
+ * posições das tarefas NE, reconsultas e reservas de contratos/RAP.
+ * Não elevar cotas, nem eliminar tarefas ou alterar o rodízio intrafase. */
+export function prioritizePaymentBacklog(tasks,backlog,{enabled=false,maxLiquidations=40,protectedIds=[]}={}){
+ const liqCount=tasks.filter(t=>t.kind==='liquidation').length;
+ const reserve=Math.min(liqCount,Math.ceil(bounded(maxLiquidations,40,40)/2));
+ const payments=backlog?.payment?.pending||0,liquidations=backlog?.liquidation?.pending||0;
+ const eligible=enabled&&payments>=PAYMENT_PRIORITY_MIN_BACKLOG&&payments>=PAYMENT_PRIORITY_RATIO*Math.max(1,liquidations);
+ const prefix=rows=>Object.fromEntries(['items','itemHistory','liquidation','payment'].map(k=>[k,rows.slice(0,120).filter(t=>t.kind===k).length]));
+ const base=prefix(tasks);
+ const summary={enabled:!!enabled,eligible:!!eligible,pendingPayments:payments,pendingLiquidations:liquidations,
+  liquidationReserve:reserve,shiftedPayments:0,previewFirst120:{before:base,after:base}};
+ if(!eligible)return {tasks,summary};
+ const protectedSet=new Set(protectedIds),positions=[],movable=[];
+ let seenLiquidations=0;
+ for(let i=0;i<tasks.length;i++){
+  const t=tasks[i];
+  if(t.kind==='liquidation')seenLiquidations++;
+  if(t.recheck||t.rapRecovery||protectedSet.has(t.id))continue;
+  if(t.kind==='payment'||t.kind==='liquidation'&&seenLiquidations>reserve){
+   positions.push(i);movable.push(t);
+  }
+ }
+ const ordered=[...movable.filter(t=>t.kind==='payment'),...movable.filter(t=>t.kind==='liquidation')];
+ const out=[...tasks];
+ positions.forEach((position,i)=>{
+  if(ordered[i].kind==='payment'&&ordered[i]!==tasks[position])summary.shiftedPayments++;
+  out[position]=ordered[i];
+ });
+ summary.previewFirst120.after=prefix(out);
+ return {tasks:out,summary};
+}
 /** Resultado de uma consulta de histórico já persistida e relida.
  * Primeira observação no item não significa nova inscrição contábil. */
 export function historyExecutionEvidence(before,after){
@@ -483,10 +532,16 @@ async function main(){
   const base=rapPlan.tasks;
   console.log('Plano de recuperação de componentes RAP (somente contagens): '+JSON.stringify(rapPlan.summary));
   console.log('Impactos priorizados por relação CGU: '+JSON.stringify({selected:impactPlan.selected,contractPriority:impactPlan.contractPriority,paymentPriority:impactPlan.paymentPriority,contractPendingDocuments:impactPlan.contractPendingDocuments,contractPendingPaymentPairs:impactPlan.contractPendingPaymentPairs}));
-  const {tasks,summary:chronologyPlan}=planChronologyEnrichment(base,months,{
+  const {tasks:plannedTasks,summary:chronologyPlan}=planChronologyEnrichment(base,months,{
     slot,state:historyState,now,review:Boolean(statePath),maxItems:args.maxItems,
     maxItemHistories:args.maxItemHistories,maxHistoryRechecks:args.maxHistoryRechecks,cguContracts,rapTrajectories
   });
+  const beforeImpacts=summarizeImpactBacklog(months);
+  const {tasks,summary:paymentPriority}=prioritizePaymentBacklog(plannedTasks,beforeImpacts,{
+    enabled:!selected&&process.env.ENRICH_INTENSIVE==='true'&&process.env.ENRICH_PAYMENT_BACKLOG_PRIORITY==='true',
+    maxLiquidations:args.maxLiquidations,protectedIds:impactPlan.protectedIds
+  });
+  console.log('Prioridade do passivo de pagamentos (somente contagens; prefixo de tarefas, nao previsao de chamadas): '+JSON.stringify(paymentPriority));
   console.log('Plano de conciliacao NE (somente contagens): '+JSON.stringify({
     identities:beforeChronology.identities,beforeCutoffIdentities:beforeChronology.beforeCutoffIdentities,reconciled:beforeChronology.reconciled,
     pending:beforeChronology.pending,pendingReasons:beforeChronology.pendingReasons,...chronologyPlan
@@ -543,10 +598,12 @@ async function main(){
     if(historyYear){historyRecovery.attempted++;historyYear.attempted++;if(pageLimit>8)historyRecovery.paginationExtended++;}
     attempted++;
     if(kind==='itemHistory')historyExecution.set(task,{status:'failed'});
-    const phase=phaseResults[kind]||=( {attempted:0,successes:0,errors:0} );phase.attempted++;
+    const phase=phaseResults[kind]||=( {attempted:0,successes:0,errors:0,requests:0} );phase.attempted++;
+    const requestsBefore=budget.snapshot().requests;
     const outcome=kind==='liquidation'?await resolveLiquidationLinks(id,{token,budget,includeRapComponents:true}):
       kind==='payment'?await resolvePaymentLinks(id,{token,budget,includeRapComponents:true}):
       kind==='items'?await resolveItems(id,{token,budget,limit:pageLimit}):await resolveItemMovements(id,seq,{token,budget,limit:pageLimit});
+    phase.requests+=budget.snapshot().requests-requestsBefore;
     if(attemptKey&&(outcome.ok||!budget.stopped()))historyState[attemptKey]=new Date().toISOString().slice(0,10);
     if(!outcome.ok){
       if(historyYear){
@@ -583,6 +640,14 @@ async function main(){
       if(changed)phase.changed=(phase.changed||0)+1;
       const after=await readMonth(root,month);
       const updated=after.documents.find(d=>d.id===id);
+      if(kind==='payment'||kind==='liquidation'){
+        const flag=kind==='payment'?'paymentLinksChecked':'liquidationLinksChecked';
+        if(doc[flag]!==true&&updated?.[flag]===true){
+          phase.newlyChecked=(phase.newlyChecked||0)+1;
+          const key=outcome.links.length?'newlyCheckedWithOrigin':'newlyCheckedNoOrigin';
+          phase[key]=(phase[key]||0)+1;
+        }
+      }
       if(currentRecord?.owners.length===1){
         const nextRecord={...currentRecord,owners:[{doc:updated,month,items:after.itemsByDocument?.[id]}]};
         records.set(id,nextRecord);
@@ -629,6 +694,10 @@ async function main(){
   console.log('Avaliacao de capacidade CGU: '+JSON.stringify(assessCollectionCapacity({attempted,successes,changed:Object.values(phaseResults).reduce((n,p)=>n+(p.changed||0),0),limits,snapshot})));
   const validated=await validatePublishedData(root);
   const comparedMonths=selected?validated.months.filter(m=>m.month===selected):validated.months;
+  const afterImpacts=summarizeImpactBacklog(comparedMonths);
+  console.log('Resultado do passivo de impactos CGU (somente contagens): '+JSON.stringify({before:beforeImpacts,after:afterImpacts,
+    pendingDelta:Object.fromEntries(Object.keys(beforeImpacts).map(k=>[k,afterImpacts[k].pending-beforeImpacts[k].pending])),
+    phases:Object.fromEntries(['payment','liquidation'].map(k=>[k,phaseResults[k]||{}]))}));
   const afterChronology=buildCommitmentChronology(comparedMonths,{today});
   const afterCatalogs=summarizeCatalogBacklog(comparedMonths);
   console.log('Evidencia RAP depois da rodada (somente contagens): '+JSON.stringify(summarizeRapEvidence(comparedMonths)));

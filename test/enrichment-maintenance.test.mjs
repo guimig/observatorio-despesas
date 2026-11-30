@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {planEnrichmentAcrossMonths,planDetailRechecks,detailKey,historyExecutionEvidence,summarizeHistoryExecution} from '../src/enrich-month.mjs';
+import {planEnrichmentAcrossMonths,planDetailRechecks,detailKey,historyExecutionEvidence,summarizeHistoryExecution,summarizeImpactBacklog,prioritizePaymentBacklog} from '../src/enrich-month.mjs';
 import {mergeMonth,emptyMonth,applyDocumentEnrichment} from '../src/store.mjs';
 import {planAdaptiveBackfill} from '../src/backfill-adaptive.mjs';
 import {resolvePaymentLinks} from '../src/enrich-cgu.mjs';
@@ -81,4 +81,50 @@ test('primeira observacao qualificada no item exige checkpoint e nao conta repet
  assert.equal(historyExecutionEvidence({}, {historyChecked:true,movements:[{operation:'INSCRIÇÃO'}]}).withInscription,false);
  const empty=summarizeHistoryExecution([],new Map());
  assert.equal(empty.priority.planned,0);assert.deepEqual(empty.other.byYear,{});
+});
+
+test('passivo de impactos conta identidade uma vez e nao confunde consulta concluida com vinculo existente',()=>{
+ const a=m('2024-01',2,ns),b=m('2025-01',3,ob);
+ const checked=applyDocumentEnrichment(b,ob,{kind:'payment',links:[]},now).data;
+ assert.deepEqual(summarizeImpactBacklog([a,b,b]),{liquidation:{documents:1,pending:1},payment:{documents:1,pending:1}});
+ assert.equal(summarizeImpactBacklog([a,checked]).payment.pending,0);
+});
+test('passivo desproporcional prioriza pagamento sem alterar vagas NE, reservas ou cotas',()=>{
+ const task=(kind,i,extra={})=>({kind,id:kind+i,month:'2026-11',...extra});
+ const tasks=[];
+ for(let i=0;i<52;i++){
+  if(i<20)tasks.push(task('items',i));
+  if(i<32)tasks.push(task('itemHistory',i));
+  if(i<42)tasks.push(task('liquidation',i,i===25?{rapRecovery:true}:i===41?{recheck:true}:{}));
+  tasks.push(task('payment',i,i===51?{recheck:true}:{}));
+ }
+ const before=tasks.slice(),backlog={payment:{pending:6046},liquidation:{pending:612}};
+ const result=prioritizePaymentBacklog(tasks,backlog,{enabled:true,maxLiquidations:40,protectedIds:['liquidation30','payment49']});
+ assert.ok(result.summary.shiftedPayments>0);
+ assert.equal(result.summary.liquidationReserve,20);
+ assert.ok(result.summary.previewFirst120.after.payment>result.summary.previewFirst120.before.payment);
+ assert.equal(result.tasks.length,tasks.length);assert.equal(new Set(result.tasks).size,tasks.length);
+ assert.deepEqual(tasks,before);
+ assert.ok(tasks.every(t=>result.tasks.includes(t)));
+ let liq=0;
+ for(let i=0;i<tasks.length;i++){
+  const t=tasks[i];if(t.kind==='liquidation')liq++;
+  if(t.kind==='items'||t.kind==='itemHistory'||t.kind==='liquidation'&&liq<=20||t.recheck||t.rapRecovery||['liquidation30','payment49'].includes(t.id))
+   assert.equal(result.tasks[i],t);
+ }
+ // O rodizio das tarefas comuns permanece dentro de cada fase; os
+ // protegidos conservam a sua posicao original, não a ordem relativa
+ // aos comuns que puderam ser adiantados.
+ const ordinary=t=>!t.recheck&&!t.rapRecovery&&!['liquidation30','payment49'].includes(t.id);
+ for(const k of ['payment','liquidation'])
+  assert.deepEqual(result.tasks.filter(t=>t.kind===k&&ordinary(t)),tasks.filter(t=>t.kind===k&&ordinary(t)));
+});
+test('modo manual, passivo pequeno ou equilibrado preserva a fila original',()=>{
+ const tasks=[{kind:'liquidation',id:'l'},{kind:'payment',id:'p'}];
+ for(const [enabled,payment,liquidation] of [[false,6000,600],[true,99,1],[true,399,100],[true,0,0]]){
+  const result=prioritizePaymentBacklog(tasks,{payment:{pending:payment},liquidation:{pending:liquidation}},{enabled});
+  assert.equal(result.tasks,tasks);assert.equal(result.summary.eligible,false);
+ }
+ const r=prioritizePaymentBacklog(tasks,{payment:{pending:100},liquidation:{pending:0}},{enabled:true,maxLiquidations:1});
+ assert.equal(r.summary.eligible,true);assert.deepEqual(r.tasks,tasks);
 });

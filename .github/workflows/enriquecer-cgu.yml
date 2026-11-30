@@ -114,6 +114,7 @@ jobs:
           ENRICH_MONTH: ${{ inputs.month }}
           ENRICH_PRIORITY: ${{ !inputs.month && 'round_robin' || 'newest' }}
           ENRICH_INTENSIVE: ${{ (github.event_name != 'workflow_dispatch' || inputs.intensive) && 'true' || 'false' }}
+          ENRICH_PAYMENT_BACKLOG_PRIORITY: ${{ github.event_name != 'workflow_dispatch' && 'true' || 'false' }}
           ENRICH_LIQUIDATIONS: ${{ inputs.liquidations || '40' }}
           ENRICH_PAYMENTS: ${{ inputs.payments || '50' }}
           ENRICH_ITEMS: ${{ inputs.items || '20' }}

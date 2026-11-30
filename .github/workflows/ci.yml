@@ -42,6 +42,8 @@ jobs:
         run: npm run backfill:plan
       - name: Validar planejamento de conciliacao e enriquecimento
         env:
+          ENRICH_INTENSIVE: 'true'
+          ENRICH_PAYMENT_BACKLOG_PRIORITY: 'true'
           ENRICH_LIQUIDATIONS: '40'
           ENRICH_PAYMENTS: '50'
           ENRICH_ITEMS: '20'
