@@ -541,3 +541,32 @@ html[data-theme=dark] {
 
 /* RAP: grupos documentais, sem totais contábeis inferidos. */
 #dialog-rap-section{margin-block:1rem}#dialog-rap .rap-evidence-group{border-left:3px solid var(--brand);gap:.6rem}#dialog-rap .helper{margin:.3rem 0}.rap-inscriptions{display:grid;gap:.45rem}.rap-inscription-row,.rap-impact-row{display:grid;gap:.35rem;border:1px solid var(--border);border-radius:8px;padding:.65rem;overflow-wrap:anywhere}.rap-inscription-row .pill{justify-self:start;white-space:normal}.rap-impact-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:.45rem;margin:.3rem 0}.rap-impact-fields>div{background:var(--surface2);border-radius:7px;padding:.55rem;min-width:0}.rap-impact-fields dt{font-size:.76rem;color:var(--muted)}.rap-impact-fields dd{margin:.25rem 0 0;font-weight:650;font-variant-numeric:tabular-nums}
+
+/* Série orçamentária: reutiliza superfícies, tipografia e tema do Observatório. */
+.budget-history-panel{padding:clamp(15px,2.4vw,25px);margin-bottom:18px}
+.budget-history-panel h2{font-size:1.08rem;margin:0 0 6px;font-weight:750}
+.budget-history-controls{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:end}
+.budget-history-controls select,.budget-year-select select{width:100%}
+.budget-year-select{display:block;max-width:220px;margin-bottom:14px}
+.budget-history-legend{display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:.86rem;font-weight:650;margin:16px 0 5px}
+.history-key{display:inline-flex;gap:6px;align-items:center}
+.history-key:before{content:"";display:inline-block;width:23px;border-top:3px solid var(--brand)}
+.history-key.real:before{border-top-color:var(--history-real);border-top-style:dashed}
+.budget-workspace{--history-real:#7654ab}
+html[data-theme=dark] .budget-workspace{--history-real:#c3a9ff}
+.budget-history-chart{width:100%;overflow:auto}
+.budget-history-chart svg{display:block;width:100%;min-width:560px;height:auto}
+.budget-history-chart svg text{font-family:inherit;fill:var(--muted);font-size:11px;font-weight:600}
+.budget-history-chart .history-grid{stroke:var(--border);stroke-width:1;stroke-dasharray:3 4}
+.budget-history-chart .history-nominal{stroke:var(--brand);fill:none;stroke-width:2.6;stroke-linejoin:round}
+.budget-history-chart .history-adjusted{stroke:var(--history-real);fill:none;stroke-width:2.5;stroke-dasharray:7 4;stroke-linejoin:round}
+.budget-history-chart circle.history-nominal{fill:var(--brand)}
+.budget-history-chart circle.history-adjusted{fill:var(--history-real);stroke-dasharray:none}
+.budget-history-table{margin-top:18px;border-top:1px solid var(--border);padding-top:13px}
+.budget-history-table summary{cursor:pointer;font-weight:680;color:var(--brand)}
+.budget-history-table .table-scroll{margin-top:12px}
+.budget-history-table tbody tr{cursor:default}
+.budget-history-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
+.budget-history-metrics .quality-metric strong{font-size:clamp(1.1rem,2vw,1.45rem);overflow-wrap:anywhere;letter-spacing:-.02em}
+.budget-history-panel .helper{font-size:.83rem}
+@media(max-width:680px){.budget-history-controls{grid-template-columns:1fr}.budget-history-legend{gap:9px}.budget-history-metrics{grid-template-columns:repeat(auto-fit,minmax(145px,1fr))}}

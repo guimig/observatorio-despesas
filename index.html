@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="description" content="Observatório de Despesas Públicas do IFC: documentos da CGU com consulta, filtros e rastreabilidade.">
   <title>Observatório de Despesas · IFC Araquari</title>
-  <link rel="stylesheet" href="./assets/style.css?v=5">
+  <link rel="stylesheet" href="./assets/style.css?v=6">
 </head>
 <body>
   <a class="skip-link" href="#conteudo">Ir para o conteúdo</a>
@@ -27,6 +27,7 @@
     </div>
     <nav class="container primary-nav" aria-label="Áreas do Observatório">
       <a href="#despesas" data-area="expenses" aria-current="page">Despesas</a>
+      <a href="#orcamento" data-area="budget">Orçamento</a>
       <a href="#contratacoes" data-area="procurement">Contratações</a>
       <a href="#cobertura-fontes" data-area="coverage">Cobertura e fontes</a>
     </nav>
@@ -202,6 +203,48 @@
       </div>
       <p class="helper">A ficha não presume que pagamento corresponda a uma liquidação específica. Valores de NE, NS e OB/DF não são somados entre fases para produzir um saldo. NEs de exercícios anteriores podem aparecer como origem de pagamentos ou liquidações de exercícios posteriores.</p>
     </section>
+    </section>
+    <section class="workspace budget-workspace" data-workspace="budget" hidden aria-labelledby="budget-heading">
+      <div class="view-heading">
+        <h1 id="budget-heading" tabindex="-1">Orçamento</h1>
+        <p>Série histórica institucional e evolução do poder de compra.</p>
+      </div>
+      <div class="notice" id="budget-history-status" role="status">Carregando as séries históricas…</div>
+      <button type="button" id="budget-history-retry" class="button button-secondary" hidden>Tentar novamente</button>
+      <div id="budget-history-content" hidden>
+        <section class="panel budget-history-panel" aria-labelledby="budget-history-title">
+          <div class="section-heading">
+            <div><h2 id="budget-history-title">Evolução anual</h2><p id="budget-history-scope"></p></div>
+          </div>
+          <div class="budget-history-controls">
+            <label class="filter"><span>Abrangência</span><select id="budget-history-unit"><option value="institution">IFC institucional · UO 26422</option><option value="campus">Araquari · UG 158459 · histórico 2014–2023</option></select></label>
+            <label class="filter"><span>Indicador</span><select id="budget-history-metric"><option value="committed">Empenhado</option><option value="initial">Dotação inicial</option><option value="updated">Dotação atualizada</option><option value="liquidated">Liquidado</option><option value="paid">Pago</option></select></label>
+            <label class="filter"><span>Correção monetária</span><select id="budget-history-deflator"><option value="IPCA">IPCA</option><option value="INPC">INPC</option><option value="none">Somente nominal</option></select></label>
+          </div>
+          <p id="budget-history-method" class="small-muted"></p>
+          <div class="budget-history-legend"><span class="history-key nominal">Nominal</span><span class="history-key real" id="budget-history-real-key">Corrigido</span><span class="small-muted" id="budget-history-reference"></span></div>
+          <div id="budget-history-chart" class="budget-history-chart"></div>
+          <p class="helper" id="budget-history-chart-note"></p>
+          <details class="budget-history-table">
+            <summary>Consultar valores por exercício</summary>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="Série histórica em valores">
+              <table><thead><tr><th scope="col">Exercício</th><th scope="col" class="align-right">Nominal</th><th scope="col" class="align-right" id="budget-history-real-header">Corrigido</th><th scope="col">Situação / referência</th></tr></thead><tbody id="budget-history-rows"></tbody></table>
+            </div>
+          </details>
+        </section>
+        <section class="panel budget-history-panel" id="budget-institutional-summary" aria-labelledby="budget-institutional-title">
+          <div class="section-heading"><div><h2 id="budget-institutional-title">Orçamento institucional por exercício</h2><p id="budget-institutional-date"></p></div></div>
+          <label class="filter budget-year-select"><span>Exercício</span><select id="budget-institutional-year"></select></label>
+          <div id="budget-institutional-metrics" class="budget-history-metrics"></div>
+          <p class="helper">Valores anuais nominais do SIOP. Não representam créditos provisionados ou disponibilidade do Campus Araquari. Não somar as cinco métricas entre si.</p>
+        </section>
+        <section class="panel budget-history-panel">
+          <h2>Escopo e metodologia</h2>
+          <p class="helper">Dados públicos agregados consultados nas fontes oficiais, com reprodução dos valores do experimento histórico, mas sem conciliação contábil independente. A UO institucional e a UG local são universos diferentes. O ano de 2009 permanece em revisão devido à baixa cobertura observada.</p>
+          <p class="helper">Araquari: totais mensais de movimentos de empenho recuperados no experimento anterior (2014–2023); a série não é concatenada com a execução documental posterior enquanto a equivalência metodológica não for demonstrada. Consulte a base atual de 2024 em diante em <a href="#despesas">Despesas</a>.</p>
+          <div class="source-links"><a href="https://orcamento.dados.gov.br/" target="_blank" rel="noopener noreferrer">SIOP</a><a href="https://sidra.ibge.gov.br/tabela/1737" target="_blank" rel="noopener noreferrer">IPCA · IBGE</a><a href="https://sidra.ibge.gov.br/tabela/1736" target="_blank" rel="noopener noreferrer">INPC · IBGE</a><a href="https://portaldatransparencia.gov.br/" target="_blank" rel="noopener noreferrer">CGU</a><a href="#cobertura-fontes">Cobertura e fontes</a></div>
+        </section>
+      </div>
     </section>
     <section class="workspace" data-workspace="procurement" hidden aria-labelledby="procurement-nav-title">
       <div class="view-heading">
@@ -486,7 +529,7 @@
   <footer class="site-footer">
     <div class="container"><span>Observatório de Despesas · Projeto público experimental</span><span>Fonte oficial CGU · Dados minimizados · Sem integração com Tesouro Gerencial</span></div>
   </footer>
-  <script type="module" src="./assets/app.js?v=4"></script>
+  <script type="module" src="./assets/app.js?v=5"></script>
   <script type="module" src="./assets/coverage-panel.js"></script>
 </body>
 </html>

@@ -40,3 +40,35 @@ export function historicalAnnual(months,year,series,reference=commonReference(se
  }
  return {year,nominal,adjusted,reference:reference||null,months:12};
 }
+
+/** UO institucional: aproximação anual de preços; não fluxo mensal. */
+export const BUDGET_METRIC_LABELS=Object.freeze({
+ initial:'Dotação inicial',updated:'Dotação atualizada',committed:'Empenhado',liquidated:'Liquidado',paid:'Pago'
+});
+export function institutionalAnnual(row,metric,series,reference=commonReference(series),currentYear=new Date().getFullYear()){
+ if(!Number.isInteger(row?.year)||!Object.hasOwn(BUDGET_METRIC_LABELS,metric)||row.year>currentYear)return null;
+ const nominal=row.status==='review_zero'?null:Number.isSafeInteger(row.cents?.[metric])?row.cents[metric]:null;
+ const partial=row.year===currentYear;
+ const sourceMonth=typeof row.sourceDate==='string'?row.sourceDate.slice(0,7).replace('-',''):'';
+ const origin=partial?(validPeriod(reference)&&validPeriod(sourceMonth)&&sourceMonth.startsWith(String(row.year))&&reference.startsWith(String(row.year))?(reference<sourceMonth?reference:sourceMonth):null):String(row.year)+'12';
+ const adjusted={};
+ for(const name of ['IPCA','INPC']){
+  const idx=series?.[name]||{};
+  adjusted[name]=validPeriod(reference)&&validPeriod(origin)&&reference>=origin?correctedCents(nominal,idx[origin],idx[reference]):null;
+ }
+ return {year:row.year,nominal,adjusted,reference:reference||null,origin,partial,sourceDate:row.sourceDate,review:row.status==='review_zero'};
+}
+export function buildHistoricalRows({annual,legacy,series,scope='institution',metric='committed',reference=commonReference(series),currentYear=new Date().getFullYear()}={}){
+ if(scope==='campus'){
+  return Array.from({length:LEGACY_LAST_YEAR-LEGACY_FIRST_YEAR+1},(_,i)=>
+   historicalAnnual(legacy?.months,LEGACY_FIRST_YEAR+i,series,reference)||
+   {year:LEGACY_FIRST_YEAR+i,nominal:null,adjusted:{IPCA:null,INPC:null},reference,months:0});
+ }
+ if(!Object.hasOwn(BUDGET_METRIC_LABELS,metric))return [];
+ const byYear=new Map((annual?.years||[]).map(r=>[r.year,r]));
+ return Array.from({length:Math.max(0,currentYear-HISTORICAL_FIRST_YEAR+1)},(_,i)=>{
+  const year=HISTORICAL_FIRST_YEAR+i;
+  return institutionalAnnual(byYear.get(year),metric,series,reference,currentYear)||
+   {year,nominal:null,adjusted:{IPCA:null,INPC:null},reference,partial:year===currentYear,missing:true};
+ });
+}
