@@ -138,3 +138,43 @@ test('navegação exclui classificação incompleta sem inventar códigos nem co
  assert.equal(matchesDocumentBudgetScope({...ne,nature:{...ne.nature,action:null}},scope),false);
  assert.equal(prepareDocumentBudgetScope(incomplete,baseline,{action:[null]}),null);
 });
+
+test('diagnostico opcional separa codigo ausente, tupla ausente e evidencia contextual',()=>{
+ const a={...ne,nature:nature('00PI')},b={...ne2,nature:nature('20RG','0032','3')};
+ const late={...a,date:'2027-04-01'};
+ const direct={...ns,nature:nature('00PI')};
+ const i=graph([late,b,direct,other],[edge(direct,other)]);
+ const dictionary={source:'SIOP',uo:'26422',year:2026,rows:[{kind:'action',code:'00PI',label:'PRIVATE_MARKER'}]};
+ const r=auditBudgetCrosswalk({index:i,annual,details,dictionaries:[dictionary],diagnoseUnmatched:true});
+ const buckets=r.unmatchedDiagnostics.buckets;
+ assert.equal(buckets.length,3);
+ const missing=buckets.find(b=>b.phase===1&&b.status==='code_not_in_catalog').rows[0];
+ assert.equal(missing.listingYearDiffers,1);
+ assert.deepEqual(missing.dictionaryEvidence,{action:'observed'});
+ const combination=buckets.find(b=>b.status==='combination_not_in_catalog').rows[0];
+ assert.deepEqual(combination.missingDimensions,[]);
+ const linked=buckets.find(b=>b.phase===2).rows[0];
+ assert.equal(linked.originMatched,1);assert.equal(linked.originConflictingCodes,1);
+ assert.equal(r.monetaryComparisonAuthorized,false);
+ for(const forbidden of [a.id,ns.id,'PRIVATE_MARKER','cents','Descrição'])assert.ok(!JSON.stringify(r).includes(forbidden));
+ assert.equal(auditBudgetCrosswalk({index:i,annual,details}).unmatchedDiagnostics,undefined);
+});
+test('diagnostico limita linhas sem perder contagens e nao presume catalogo de outro ano',()=>{
+ const docs=Array.from({length:25},(_,n)=>doc(2026,'NE',n+10,1,{nature:nature('Z'+String(n).padStart(3,'0'))}));
+ const i=graph(docs);
+ const r=auditBudgetCrosswalk({index:i,annual,details,diagnoseUnmatched:true});
+ const b=r.unmatchedDiagnostics.buckets[0];
+ assert.equal(b.documents,25);assert.equal(b.distinctTuples,25);
+ assert.equal(b.rows.length,20);assert.equal(b.omittedTuples,5);assert.equal(b.omittedDocuments,5);
+ assert.equal(b.rows[0].dictionaryEvidence.action,'unavailable');
+ assert.deepEqual(b.rows[0].otherCatalogYears,[]);
+});
+test('tupla de outro exercicio e somente indicio e nao altera correspondencia',()=>{
+ const rows=[...groups,row('00PI','5112','3')];
+ const annual2={...annual,years:annual.years.map(y=>y.year===2025?{...y,items:4,cents:money(400)}:y)};
+ const details2={...details,years:details.years.map(y=>y.year===2025?{...y,rows}:y)};
+ const i=graph([{...ne,nature:nature('00PI')}]);
+ const r=auditBudgetCrosswalk({index:i,annual:annual2,details:details2,diagnoseUnmatched:true});
+ assert.deepEqual(r.unmatchedDiagnostics.buckets[0].rows[0].otherCatalogYears,[2025]);
+ assert.equal(r.years.find(y=>y.year===2026).phases[1].direct.code_not_in_catalog,1);
+});
