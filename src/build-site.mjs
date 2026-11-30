@@ -1,8 +1,9 @@
 /** Build estático por allowlist: somente a interface e JSONs públicos validados. */
 import { copyFile, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
 import { validatePublishedData } from './store.mjs';
 import {readPublicDictionaries,SIOP_PUBLIC_PATH} from './siop-public-catalog.mjs';
+import {validateBudgetHistory,ANNUAL_PATH,INDEX_PATH,LEGACY_PATH} from './budget-history-store.mjs';
 import { readProcurement } from './procurement-store.mjs';
 import { readNotices } from './pncp-notices-store.mjs';
 import { readAtas } from './pncp-atas-store.mjs';
@@ -26,7 +27,7 @@ export async function buildSite(root = process.cwd(), destination = 'dist') {
   await mkdir(join(output, 'assets'), { recursive: true });
   await mkdir(join(output, 'data', 'months'), { recursive: true });
 
-  for (const file of ['index.html', '.nojekyll', 'assets/app.js', 'assets/budget-classification.js', 'assets/integrated-trajectory.js', 'assets/procurement-links.js', 'assets/procurement-financial-evidence.js', 'assets/procurement-evidence-coverage.js', 'assets/procurement-evidence-audit.js', 'assets/procurement-audit-report.js', 'assets/procurement-structured-filters.js', 'assets/pncp-modalities.js', 'assets/instrument-types.js', 'assets/document-species.js', 'assets/quality.js', 'assets/coverage-panel.js', 'assets/trajectory.js', 'assets/dialog-scroll.js', 'assets/siafi-movement-audit.js', 'assets/siafi-movement-reconciliation.js', 'assets/rap-trajectory.js', 'assets/style.css',
+  for (const file of ['index.html', '.nojekyll', 'assets/app.js', 'assets/budget-classification.js', 'assets/budget-history.js', 'assets/budget-panel.js', 'assets/integrated-trajectory.js', 'assets/procurement-links.js', 'assets/procurement-financial-evidence.js', 'assets/procurement-evidence-coverage.js', 'assets/procurement-evidence-audit.js', 'assets/procurement-audit-report.js', 'assets/procurement-structured-filters.js', 'assets/pncp-modalities.js', 'assets/instrument-types.js', 'assets/document-species.js', 'assets/quality.js', 'assets/coverage-panel.js', 'assets/trajectory.js', 'assets/dialog-scroll.js', 'assets/siafi-movement-audit.js', 'assets/siafi-movement-reconciliation.js', 'assets/rap-trajectory.js', 'assets/style.css',
     'assets/source-sans-3-latin.woff2', 'assets/source-sans-3-OFL.txt', 'data/manifest.json']) {
     await copyFile(join(base, file), join(output, file));
   }
@@ -62,6 +63,16 @@ export async function buildSite(root = process.cwd(), destination = 'dist') {
   if(dictionaries){
     await mkdir(join(output,'data','siop'),{recursive:true});
     await copyFile(join(base,SIOP_PUBLIC_PATH),join(output,SIOP_PUBLIC_PATH));
+  }
+  const budget=await validateBudgetHistory(base);
+  if(budget.annual?.years?.length&&budget.indices&&budget.legacy){
+    let bytes=0;
+    for(const path of [ANNUAL_PATH,INDEX_PATH,LEGACY_PATH]){
+      await mkdir(dirname(join(output,path)),{recursive:true});
+      await copyFile(join(base,path),join(output,path));
+      bytes+=(await readFile(join(output,path))).length;
+    }
+    console.log('Catalogos historicos agregados (bytes): '+bytes);
   }
   const cgu=await readCguContractEvidence(base);
   if(cgu.contracts.length){await mkdir(join(output,'data','procurement'),{recursive:true});await copyFile(join(base,CGU_CONTRACT_PATH),join(output,CGU_CONTRACT_PATH));}

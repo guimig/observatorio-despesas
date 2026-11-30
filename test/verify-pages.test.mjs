@@ -56,3 +56,12 @@ test('Pages acompanha coletas automaticas CGU bem-sucedidas sem duplicar publica
   assert.ok(workflow.includes('uses: ./.github/workflows/publicar-pages.yml'));
  }
 });
+
+test('verificador Pages permite exatamente os tres catalogos historicos',async()=>{
+ const files={'data/siop/annual.json':'a','data/sidra/indices.json':'b','data/historical/araquari-monthly.json':'c','assets/budget-panel.js':'d'};
+ const fetcher=async url=>({ok:true,text:async()=>files[new URL(url).pathname.slice(1)]});
+ assert.deepEqual(await comparePublication('https://example.org/',files,{fetcher}),{ok:true,files:4});
+ for(const path of ['data/sidra/raw.json','data/historical/raw.json','data/siop/raw.json']){
+  await assert.rejects(comparePublication('https://example.org/',{[path]:'x'},{fetcher}));
+ }
+});
