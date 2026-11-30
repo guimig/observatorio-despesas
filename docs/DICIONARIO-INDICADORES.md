@@ -37,3 +37,7 @@ Obter relatórios SIAFI/Tesouro Gerencial autorizados, confirmar layouts e conta
 ## Porta adicional — pré-validação de dados contábeis
 
 Um demonstrativo SIAFI/Tesouro Gerencial submetido à rotina `src/rap-accounting-preflight.mjs` pode receber `ok:true` apenas quanto ao **formato, granularidade e controles declarados**. Esse resultado **não habilita** publicação: `publishEligible` permanece sempre `false`. O indicador RAP a pagar segue indisponível até validação das contas, da extração completa, dos saldos, da data-base e da classificação RPP/RPNP pela CEOF. A base anual do Relatório de Avaliação dos Restos a Pagar da STN, sem identidade SIAFI individual e UG executora verificadas, não fornece saldo de RAP por NE da UG 158459.
+
+## Série histórica orçamentária — metodologia em homologação
+
+UO 26422: totais nominais anuais SIOP, com cinco métricas separadas, data-base e cobertura; não equivalem à provisão da UG. Antes de 2024 somente agregados. UG 158459: movimentos mensais de empenho 2014–2023 dos arquivos CGU, importação do experimento, sem misturar com a série documental API sem validar equivalência. Correção em centavos: nominal × índice SIDRA de referência / índice de origem. Correção mensal no legado; aproximação anual pelo índice de dezembro para o SIOP, ou última competência disponível para exercício corrente. Ausência de índice ou valor não gera zero. Catálogos fora de Pages até validação. Ver [plano](ORCAMENTO-INTEGRADO.md).

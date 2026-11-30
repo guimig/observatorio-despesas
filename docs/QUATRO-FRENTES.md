@@ -1,6 +1,6 @@
 # Quatro frentes de desenvolvimento — decisão de 30/11/2026
 
-A estratégia aprovada é desenvolver quatro frentes em paralelo, com entregas pequenas e verificáveis. Este plano complementa e atualiza o plano diretor v0.2, sem suspender coletas existentes. O recorte é 2024 em diante.
+A estratégia aprovada é desenvolver quatro frentes em paralelo, com entregas pequenas e verificáveis. Este plano complementa e atualiza o plano diretor v0.2, sem suspender coletas existentes. O recorte documental e analítico é 2024 em diante. A exceção de séries históricas agregadas e a estratégia antirredundância estão no [plano orçamentário integrado](ORCAMENTO-INTEGRADO.md).
 
 | Frente | Próxima entrega | Critério de passagem |
 | --- | --- | --- |
