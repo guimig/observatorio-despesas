@@ -2,10 +2,11 @@
  * Idade da ultima tentativa e do ultimo sucesso sao independentes; cooldown limita reintentos. */
 import {fileURLToPath} from 'node:url';
 import {resolve} from 'node:path';
+import {ENRICHMENT_WORKFLOW,enrichmentAgenda} from './enrichment-agenda.mjs';
 export const WATCHED=Object.freeze([
  {file:'coleta-cgu.yml',hours:8,retryHours:2,inputs:{}},
  {file:'backfill-cgu.yml',hours:6,inputs:{intensive:'true'}},
- {file:'enriquecer-cgu.yml',hours:6,inputs:{intensive:'true',liquidations:'40',payments:'50',items:'20'}},
+ {file:ENRICHMENT_WORKFLOW,hours:4,inputs:{scheduled_recovery:'true',intensive:'true',liquidations:'40',payments:'50',items:'20'}},
  {file:'publicar-pages.yml',hours:4,inputs:{}},
  {file:'atualizar-contratos-pncp.yml',hours:26,inputs:{}},
  {file:'recuperar-origens-cgu.yml',hours:15,inputs:{limit:'15'}},
@@ -39,19 +40,22 @@ export function overdueStatus(runs,hours,now=new Date(),{retryHours=hours}={}){
  const eligible=last===0||age>=hours||Boolean(retry);
  return {eligible,reason:last===0?'never_run':age>=hours?'overdue':retry?'retry_failed':'recent',...detail};
 }
-export async function monitorAgenda({token,repository='guimig/observatorio-despesas',now=new Date(),dryRun=false,fetcher=fetch,maxDispatch=3}={}){
+export async function monitorAgenda({token,repository='guimig/observatorio-despesas',now=new Date(),dryRun=false,fetcher=fetch,maxDispatch=3,scope='all'}={}){
  if(repository!=='guimig/observatorio-despesas'||typeof token!=='string'||!token||
-   !Number.isSafeInteger(maxDispatch)||maxDispatch<1||maxDispatch>3)throw Error('Watchdog nao autorizado');
+   !Number.isSafeInteger(maxDispatch)||maxDispatch<1||maxDispatch>3||!['all','enrichment'].includes(scope))throw Error('Watchdog nao autorizado');
  const base='https://api.github.com/repos/'+repository+'/actions/workflows/';
  const headers={Accept:'application/vnd.github+json',Authorization:'Bearer '+token,'X-GitHub-Api-Version':'2022-11-28'};
- const summary={dryRun,checked:0,dispatched:0,eligible:0,failed:0,workflows:[]};
- for(const target of WATCHED){
+ const summary={dryRun,scope,checked:0,dispatched:0,eligible:0,failed:0,workflows:[]};
+ for(const target of WATCHED.filter(t=>scope==='all'||t.file===ENRICHMENT_WORKFLOW)){
   let outcome;
   try{
+   if(target.file===ENRICHMENT_WORKFLOW)outcome=await enrichmentAgenda({token,fetcher,now});
+   else{
    const r=await fetcher(base+target.file+'/runs?branch=main&per_page=30',{headers,redirect:'error',signal:AbortSignal.timeout(15000)});
    if(!r.ok)throw Error('metadata');
    const body=await r.json();
    outcome=overdueStatus(body.workflow_runs,target.hours,now,{retryHours:target.retryHours||target.hours});
+   }
   }catch{summary.failed++;summary.workflows.push({workflow:target.file,reason:'metadata_unavailable'});continue}
   summary.checked++;
   const status={workflow:target.file,...outcome};summary.workflows.push(status);
@@ -69,7 +73,7 @@ export async function monitorAgenda({token,repository='guimig/observatorio-despe
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
  monitorAgenda({token:process.env.GH_TOKEN,repository:process.env.GITHUB_REPOSITORY,
-  dryRun:process.env.WATCHDOG_DRY_RUN==='true'}).then(r=>{
+  dryRun:process.env.WATCHDOG_DRY_RUN==='true',scope:process.env.WATCHDOG_SCOPE||'all'}).then(r=>{
    console.log('Monitor de agenda (somente status): '+JSON.stringify(r));
    if(r.failed)process.exitCode=1;
   }).catch(()=>{console.error('Monitor de agenda interrompido sem expor credenciais.');process.exitCode=1});

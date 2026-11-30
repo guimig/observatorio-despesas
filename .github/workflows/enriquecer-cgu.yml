@@ -3,6 +3,10 @@ name: Enriquecer liquidações, pagamentos e itens CGU
 on:
   workflow_dispatch:
     inputs:
+      scheduled_recovery:
+        description: 'Recuperacao automatica pelo monitor (janela e limites protegidos)'
+        type: boolean
+        default: false
       intensive:
         description: 'Permitir orcamento intensivo quando houver passivo'
         type: boolean
@@ -36,6 +40,7 @@ on:
       - 'src/enrich-cgu.mjs'
       - 'src/item-movements.mjs'
       - 'src/enrich-month.mjs'
+      - 'src/enrichment-agenda.mjs'
       - 'src/chronology-enrichment.mjs'
       - 'assets/rap-trajectory.js'
       - 'src/cgu-divergence-probe.mjs'
@@ -54,10 +59,12 @@ concurrency:
 
 jobs:
   atualizar:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     timeout-minutes: 24
     permissions:
       contents: write
+      actions: read
     outputs:
       changed: ${{ steps.commit.outputs.changed }}
     steps:
@@ -70,7 +77,15 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
+      - name: Conferir janela e tentativas anteriores antes da CGU
+        id: agenda
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENRICH_AUTOMATIC: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && 'true' || 'false' }}
+          ENRICH_REQUESTED_MONTH: ${{ inputs.month }}
+        run: node src/enrichment-agenda.mjs
       - name: Verificar Secret
+        if: steps.agenda.outputs.enabled == 'true'
         id: credential
         env:
           CGU_API_KEY: ${{ secrets.CGU_API_KEY }}
@@ -113,13 +128,13 @@ jobs:
           CGU_API_KEY: ${{ secrets.CGU_API_KEY }}
           ENRICH_MONTH: ${{ inputs.month }}
           ENRICH_PRIORITY: ${{ !inputs.month && 'round_robin' || 'newest' }}
-          ENRICH_INTENSIVE: ${{ (github.event_name != 'workflow_dispatch' || inputs.intensive) && 'true' || 'false' }}
-          ENRICH_PAYMENT_BACKLOG_PRIORITY: ${{ github.event_name != 'workflow_dispatch' && 'true' || 'false' }}
-          ENRICH_LIQUIDATIONS: ${{ inputs.liquidations || '40' }}
-          ENRICH_PAYMENTS: ${{ inputs.payments || '50' }}
-          ENRICH_ITEMS: ${{ inputs.items || '20' }}
-          ENRICH_HISTORY_ITEMS: ${{ (github.event_name != 'workflow_dispatch' || inputs.intensive) && '30' || '10' }}
-          ENRICH_DIVERGENCE_CADENCE: ${{ github.event_name == 'workflow_dispatch' && 'always' || 'daily' }}
+          ENRICH_INTENSIVE: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery || inputs.intensive) && 'true' || 'false' }}
+          ENRICH_PAYMENT_BACKLOG_PRIORITY: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && 'true' || 'false' }}
+          ENRICH_LIQUIDATIONS: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && '40' || inputs.liquidations || '12' }}
+          ENRICH_PAYMENTS: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && '50' || inputs.payments || '15' }}
+          ENRICH_ITEMS: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && '20' || inputs.items || '7' }}
+          ENRICH_HISTORY_ITEMS: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery || inputs.intensive) && '30' || '10' }}
+          ENRICH_DIVERGENCE_CADENCE: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && 'daily' || 'always' }}
           CGU_HISTORY_STATE_PATH: ${{ runner.temp }}/observatorio-history-state.json
         run: |
           set -o pipefail
