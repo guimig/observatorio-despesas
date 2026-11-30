@@ -136,10 +136,12 @@ function unmatchedAudit(crosswalk,dictionaries,index){
    row={codes:{...direct.codes},missingDimensions,
     dictionaryEvidence:Object.fromEntries(missingDimensions.map(d=>[d,!dictionary?'unavailable':dictionary[d].has(direct.codes[d])?'observed':'not_observed'])),
     otherCatalogYears:[...crosswalk].filter(([year,ref])=>year!==direct.year&&ref.tuples.has(tuple)).map(([year])=>year).sort((a,b)=>a-b),
-    documents:0,listingYearDiffers:0,ambiguousDocuments:0,originMatched:0,priorExerciseOriginMatched:0,originConflictingCodes:0};
+    documents:0,listingYearDiffers:0,ambiguousDocuments:0,originMatched:0,priorExerciseOriginMatched:0,originConflictingCodes:0,originStatuses:{},originTemporal:{}};
    b.tuples.set(tuple,row);
   }
   row.documents++;
+  increment(row.originStatuses,origin.status);
+  increment(row.originTemporal,origin.temporal);
   if(listedYear!==direct.year)row.listingYearDiffers++;
   if(!uniqueOwner(index,doc.id))row.ambiguousDocuments++;
   if(origin.status==='matched'){
