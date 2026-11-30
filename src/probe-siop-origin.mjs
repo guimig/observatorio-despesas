@@ -9,9 +9,20 @@ const MAX_TARGETS=20, MAX_ROWS=2000, MAX_BYTES=1024*1024;
 const dimensions=['action','program','group'];
 const validCodes=c=>dimensions.every(d=>typeof c?.[d]==='string'&&observedCode(c[d],d)===c[d]);
 const key=(year,c)=>JSON.stringify([year,detailGroupKey(c)]);
-export function planOriginProbe(audit,now=new Date()){
+export function planOriginProbe(audit,now=new Date(),{priority=false}={}){
  const current=Number(brazilMonth(now).slice(0,4)), byKey=new Map();
  let omittedByAudit=0;
+ if(priority){
+  const source=audit?.budgetCrosswalk?.unmatchedDiagnostics?.originCandidates;
+  if(source?.scope!=='verified_ne_identity_year'||!Array.isArray(source.rows)||source.rows.length>MAX_TARGETS)throw Error('missing_priority_audit');
+  const seen=new Set();
+  for(const t of source.rows){
+   const k=key(t.year,t.codes);
+   if(!Number.isInteger(t.year)||t.year<FIRST_YEAR||t.year>current||!validCodes(t.codes)||!Number.isSafeInteger(t.documents)||t.documents<1||seen.has(k))throw Error('invalid_target');
+   seen.add(k);
+  }
+  return {scope:source.scope,targets:source.rows,omittedTargets:source.omittedTargets,omittedByAudit:0,omittedDocuments:source.omittedDocuments};
+ }
  for(const b of audit?.budgetCrosswalk?.unmatchedDiagnostics?.buckets||[]){
   if(!Number.isInteger(b.year)||b.year<FIRST_YEAR||b.year>current)throw Error('outside_scope');
   omittedByAudit+=b.omittedDocuments;
@@ -26,7 +37,7 @@ export function planOriginProbe(audit,now=new Date()){
  }
  const all=[...byKey.values()].sort((a,b)=>b.documents-a.documents||key(a.year,a.codes).localeCompare(key(b.year,b.codes)));
  const targets=all.slice(0,MAX_TARGETS);
- return {targets,omittedTargets:all.length-targets.length,omittedByAudit,omittedDocuments:all.slice(MAX_TARGETS).reduce((n,t)=>n+t.documents,0)};
+ return {scope:'direct_document_identity_year',targets,omittedTargets:all.length-targets.length,omittedByAudit,omittedDocuments:all.slice(MAX_TARGETS).reduce((n,t)=>n+t.documents,0)};
 }
 /** Uma consulta por exercício: combinações exatas, sem cruzar dimensões independentes. */
 export function originQuery(year,targets,now=new Date()){
@@ -61,8 +72,8 @@ export function normalizeOriginCandidates(payload,year,targets){
    otherUoCount:uos.filter(u=>u!=='26422').length,uoCandidates:uos};
  });
 }
-export async function runOriginProbe({root=process.cwd(),now=new Date(),fetchFn=fetch,dryRun=false,audit}={}){
- const plan=planOriginProbe(audit??await readFourFrontsAudit(root,now),now);
+export async function runOriginProbe({root=process.cwd(),now=new Date(),fetchFn=fetch,dryRun=false,audit,priority=false}={}){
+ const plan=planOriginProbe(audit??await readFourFrontsAudit(root,now),now,{priority});
  const years=[...new Set(plan.targets.map(t=>t.year))].sort((a,b)=>a-b);
  const base={...plan,maxCalls:years.length,attributionAuthorized:false,monetaryComparisonAuthorized:false};
  if(dryRun)return base;
@@ -83,7 +94,7 @@ export async function runOriginProbe({root=process.cwd(),now=new Date(),fetchFn=
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
-  const dryRun=process.argv.includes('--dry-run'),r=await runOriginProbe({dryRun});
+  const dryRun=process.argv.includes('--dry-run'),r=await runOriginProbe({dryRun,priority:process.argv.includes('--priority')});
   console.log('SIOP origem C4 - '+JSON.stringify(r));
   if(!dryRun&&!r.complete)process.exitCode=1;
  }catch{console.error('Sondagem de origem indisponivel; nenhum payload registrado.');process.exitCode=1;}
