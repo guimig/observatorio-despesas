@@ -4,29 +4,34 @@
 import {pathToFileURL} from 'node:url';
 import {FIRST_YEAR,brazilMonth} from './collection-scope.mjs';
 import {HISTORICAL_FIRST_YEAR} from '../assets/budget-history.js';
-import {SIOP_URL} from './siop-dictionary.mjs';
+import {SIOP_URL,SIOP_CLASSIFICATION_PREDICATES} from './siop-dictionary.mjs';
 
 export const METRICS=Object.freeze({
  initial:'valorDotacaoInicial',updated:'valorLeiMaisCredito',
  committed:'valorEmpenhado',liquidated:'valorLiquidado',paid:'valorPago'
 });
 const MAX_BYTES=64*1024;
+export const DETAIL_DIMENSIONS=Object.freeze(['action','program','group']);
+export const DETAIL_LIMIT=512;
 function assertYear(year,now,{historical=false}={}){
  if(!Number.isInteger(year)||year<(historical?HISTORICAL_FIRST_YEAR:FIRST_YEAR)||year>Number(brazilMonth(now).slice(0,4)))
   throw Error('outside_scope');
 }
 export function budgetQuery(year,now=new Date(),options={}){
- assertYear(year,now,options);
+ assertYear(year,now,options.detail?{}:options);
  const fields=Object.entries(METRICS);
+ const dimensions=options.detail?DETAIL_DIMENSIONS:[];
+ const groups=dimensions.map(d=>'?'+d+'Code');
  return [
  'PREFIX loa: <http://vocab.e.gov.br/2013/09/loa#>',
- 'SELECT ?data (COUNT(?i) AS ?rows) (COUNT(DISTINCT ?i) AS ?items)',
+ 'SELECT ?data '+(groups.length?groups.join(' ')+' ':'')+'(COUNT(?i) AS ?rows) (COUNT(DISTINCT ?i) AS ?items)',
  ...fields.map(([k])=>' (COUNT(?'+k+') AS ?n_'+k+') (SUM(?'+k+') AS ?sum_'+k+')'),
  'WHERE { GRAPH <http://orcamento.dados.gov.br/'+year+'/> {',
  ' ?i a loa:ItemDespesa ; loa:temUnidadeOrcamentaria ?uo ; loa:temExercicio ?exercicio .',
  ' ?uo loa:codigo "26422" . ?exercicio loa:dataUltimaAtualizacao ?data .',
  ...fields.map(([k,p])=>' OPTIONAL { ?i loa:'+p+' ?'+k+' . }'),
- '} } GROUP BY ?data LIMIT 2'
+ ...dimensions.map(d=>' OPTIONAL { ?i loa:'+SIOP_CLASSIFICATION_PREDICATES[d]+' ?'+d+'Node . ?'+d+'Node loa:codigo ?'+d+'Code . }'),
+ '} } GROUP BY ?data'+(groups.length?' '+groups.join(' '):'')+' LIMIT '+(options.detail?DETAIL_LIMIT+1:2)
  ].join('\n');
 }
 function count(v){
@@ -70,23 +75,29 @@ export function normalizeBudget(payload,year,now=new Date(),options={}){
   cents:values,status:'observed_not_homologated'};
 }
 const ERRORS=new Set(['outside_scope','invalid_count','invalid_decimal','invalid_date','empty_or_ambiguous','duplicate_or_empty_items','incomplete_metrics','oversized_body','invalid_body','invalid_json']);
+/** Transporte e limites comuns às consultas anuais e por classificação. */
+export async function fetchBudgetPayload(query,{fetchFn=fetch,maxBytes=MAX_BYTES}={}){
+ const r=await fetchFn(SIOP_URL,{method:'POST',body:new URLSearchParams({query}),
+  headers:{Accept:'application/sparql-results+json','Content-Type':'application/x-www-form-urlencoded'},
+  redirect:'error',signal:AbortSignal.timeout(25000)});
+ if(!r.ok)throw Error('http_'+r.status);
+ const reader=r.body?.getReader();if(!reader)throw Error('invalid_body');
+ const chunks=[];let bytes=0;
+ try{
+  while(true){const {done,value}=await reader.read();if(done)break;
+   bytes+=value.length;if(bytes>maxBytes){await reader.cancel();throw Error('oversized_body');}chunks.push(value);}
+ }finally{reader.releaseLock();}
+ try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw Error('invalid_json');}
+}
+export function budgetProbeError(e){
+ const msg=e?.message||'';
+ return ERRORS.has(msg)||/^http_[1-5]\d\d$/.test(msg)?msg:'network_or_unavailable';
+}
 export async function probeBudget(year,{fetchFn=fetch,now=new Date(),historical=false}={}){
  const base={source:'SIOP',uo:'26422',year};
  try{
-  const query=budgetQuery(year,now,{historical});
-  const r=await fetchFn(SIOP_URL,{method:'POST',body:new URLSearchParams({query}),
-   headers:{Accept:'application/sparql-results+json','Content-Type':'application/x-www-form-urlencoded'},
-   redirect:'error',signal:AbortSignal.timeout(25000)});
-  if(!r.ok)return {...base,status:'http_'+r.status};
-  const reader=r.body?.getReader();if(!reader)throw Error('invalid_body');
-  const chunks=[];let bytes=0;
-  try{
-   while(true){const {done,value}=await reader.read();if(done)break;
-    bytes+=value.length;if(bytes>MAX_BYTES){await reader.cancel();throw Error('oversized_body');}chunks.push(value);}
-  }finally{reader.releaseLock();}
-  let payload;try{payload=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw Error('invalid_json');}
-  return normalizeBudget(payload,year,now,{historical});
- }catch(e){return {...base,status:ERRORS.has(e?.message)?e.message:'network_or_unavailable'};}
+  return normalizeBudget(await fetchBudgetPayload(budgetQuery(year,now,{historical}),{fetchFn}),year,now,{historical});
+ }catch(e){return {...base,status:budgetProbeError(e)};}
 }
 async function main(){
  const now=new Date(),current=Number(brazilMonth(now).slice(0,4));
