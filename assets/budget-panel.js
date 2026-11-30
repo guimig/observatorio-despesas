@@ -1,5 +1,6 @@
 /** Interface carregada sob demanda; nenhum acesso direto a API ou duplicacao documental. */
 import {BUDGET_METRIC_LABELS,buildHistoricalRows,commonReference,SIOP_DETAIL_DIMENSIONS,detailMatchesAnnual,filterDetailRows,detailFacets,groupDetailRows,summarizeDetailRows} from './budget-history.js';
+import {prepareDocumentBudgetScope} from './budget-crosswalk.js';
 const $=id=>document.getElementById(id);
 const money=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'});
 const format=v=>Number.isSafeInteger(v)?money.format(v/100):'Indisponível';
@@ -13,7 +14,7 @@ async function json(path){
  if(!r.ok)throw Error('catalog_unavailable');
  return r.json();
 }
-let catalogs=null,pending=null,bound=false,dictionaryLoader=async()=>null;
+let catalogs=null,pending=null,bound=false,dictionaryLoader=async()=>null,openDocuments=()=> 'Consulta documental indisponível.';
 let detailFilters={},facetYear=null,facetControls=new Map();
 const dimensionLabels={action:'Ação orçamentária',program:'Programa',group:'GND'};
 function drawChart(rows,deflator){
@@ -122,6 +123,11 @@ function renderInstitutional(){
  const filtered=available?filterDetailRows(detail.rows,detailFilters):[];
  const active=available&&Object.keys(detailFilters).length>0;
  $('budget-detail-filters').hidden=!available;$('budget-detail-results').hidden=!available;
+ const scope=available?prepareDocumentBudgetScope(detail,row,detailFilters):null;
+ const bridge=$('budget-open-documents'),bridgeNote=$('budget-bridge-note');
+ bridge.disabled=!scope;
+ bridgeNote.textContent=scope?'Consultar '+scope.groups+' combinação(ões) completa(s) na UG 158459, pelos códigos do próprio documento e pelo mesmo exercício da identidade e da listagem. Não inclui vínculos por NE de origem nem prova participação financeira.'+(scope.excludedIncomplete?' '+scope.excludedIncomplete+' combinação(ões) sem código não entram na consulta.':''):'Não há combinação completa para transferir à consulta documental.';
+ bridge.onclick=()=>{if(scope){const message=openDocuments(scope);if(message)bridgeNote.textContent=message;}};
  $('budget-institutional-date').textContent='UO 26422 · atualização do SIOP '+date(row.sourceDate)+(row.year===yearNow()?' · exercício em andamento':' · exercício encerrado')+(row.method==='sparql_decimal'?' · agregação decimal':'');
  $('budget-detail-status').textContent=available?(active?'Totais nominais do recorte selecionado':'Totais nominais do exercício')+' · detalhe conferido com a mesma fonte.':row.year<2024?'Série exclusivamente agregada antes de 2024.':'Detalhamento indisponível ou incompatível com a referência anual. Totais anuais preservados.';
  if(available){
@@ -159,8 +165,8 @@ function render(){
  }
  renderInstitutional();
 }
-export async function initBudgetPanel({reload=false,loadDictionary=dictionaryLoader}={}){
- dictionaryLoader=loadDictionary;
+export async function initBudgetPanel({reload=false,loadDictionary=dictionaryLoader,onOpenDocuments=openDocuments}={}){
+ dictionaryLoader=loadDictionary;openDocuments=onOpenDocuments;
  if(pending)return pending;
  if(catalogs&&!reload){render();return;}
  const status=$('budget-history-status'),retry=$('budget-history-retry');

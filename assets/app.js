@@ -16,6 +16,7 @@ import {reconcileSiafiCommitment,commitmentChronologyEvidence,commitmentValueEvi
 import { auditMonth, summarizeDocumentPhases } from './quality.js?v=3';
 import { buildCommitmentTrajectories, filterCommitmentTrajectories, auditCommitmentTrajectories } from './trajectory.js';
 /** Visualização local de JSONs públicos. Não consulta APIs autenticadas. */
+import {matchesDocumentBudgetScope} from './budget-crosswalk.js';
 const $ = id => document.getElementById(id);
 const fmtMoney = cents => Number.isSafeInteger(cents)
   ? new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100)
@@ -124,7 +125,7 @@ const cache = new Map();
 let commitmentTrajectories=[];
 let trajectoryReady=false,trajectoryPage=0;
 let integratedMemo=null,integratedHistoryLoading=null;
-const state = { manifest: null, month: null, data: null, search: '', phase: 'all', day: 'all', page: 0, budgetDimension:'action',budgetSelections:{},budgetOptionSearch:'',budgetMetric:'count',
+const state = { manifest: null, month: null, data: null, search: '', phase: 'all', day: 'all', page: 0, budgetDimension:'action',budgetSelections:{},budgetOptionSearch:'',budgetMetric:'count',budgetScope:null,
   historyYear: null, loadingHistory: false, loadingMonth: false };
 const pendingMonths = new Map();
 const dateTime = new Intl.DateTimeFormat('pt-BR', {
@@ -171,7 +172,7 @@ function showView(route, focus = false) {
 }
 let budgetPanelPromise=null;
 function loadBudgetPanel(){
- if(!budgetPanelPromise)budgetPanelPromise=import('./budget-panel.js').then(m=>m.initBudgetPanel({loadDictionary:loadSiopReference})).catch(()=>{
+ if(!budgetPanelPromise)budgetPanelPromise=import('./budget-panel.js').then(m=>m.initBudgetPanel({loadDictionary:loadSiopReference,onOpenDocuments:openBudgetDocuments})).catch(()=>{
    budgetPanelPromise=null;
    const status=$('budget-history-status');
    status.textContent='Não foi possível carregar a seção Orçamento. Tente novamente.';
@@ -180,6 +181,27 @@ function loadBudgetPanel(){
    $('budget-history-retry').onclick=()=>{ $('budget-history-retry').hidden=true;loadBudgetPanel(); };
  });
  return budgetPanelPromise;
+}
+function openBudgetDocuments(scope){
+ if(!scope||!state.manifest||!state.data)return 'O acervo documental ainda não está disponível. Tente novamente.';
+ if(state.loadingHistory||state.loadingMonth)return 'Aguarde a conclusão da consulta documental atual e tente novamente.';
+ if(!availableMonths(String(scope.year)).length)return 'Não há competências publicadas da CGU para esse exercício; ausência não significa despesa zero.';
+ // O recorte importado é fixo e visível; filtros anteriores são substituídos
+ // para não restringir silenciosamente a consulta solicitada em Orçamento.
+ state.budgetScope=scope;state.budgetSelections={};state.budgetOptionSearch='';
+ state.search='';state.phase='all';state.day='all';state.page=0;
+ $('search-doc').value='';$('budget-option-search').value='';$('budget-dimension').value=state.budgetDimension='action';
+ navigateTo('despesas');
+ searchHistory(String(scope.year));
+ return null;
+}
+function renderBudgetBridge(){
+ const scope=state.budgetScope,host=$('document-budget-bridge');
+ host.hidden=!scope;
+ if(!scope)return;
+ $('document-budget-bridge-description').textContent='Exercício '+scope.year+' · '+scope.groups+' combinação(ões) exata(s) SIOP · '+
+  Object.entries(scope.codes).map(([d,values])=>BUDGET_DIMENSIONS[d]+': '+values.join(', ')).join(' · ')+
+  '. Classificação direta do documento; mesmo ano do ID e da listagem. Outros filtros podem restringir este recorte. Não representa execução financeira atribuída ao orçamento.';
 }
 function navigateTo(route) {
   const url = new URL(location.href);
@@ -399,7 +421,8 @@ function filteredDocuments({ignoreBudget=false}={}) {
       if(doc)candidates.push({doc,ownerData,listingDate:observation.date,observation});
     }
     for (const {doc,ownerData,listingDate,observation} of candidates) {
-      if (state.phase !== 'all' && String(doc.phase) !== state.phase && !observed.has(doc.id)) continue;
+      if(state.budgetScope&&(observation||!matchesDocumentBudgetScope(doc,state.budgetScope)))continue;
+      if (state.phase !== 'all' && String(doc.phase) !== state.phase && (state.budgetScope||!observed.has(doc.id))) continue;
       if (state.day !== 'all' && listingDate !== state.day) continue;
       if(!ignoreBudget&&!budgetMatches(doc))continue;
       const codes = [doc.id, doc.process, doc.partyRef].filter(Boolean).map(compactCode);
@@ -440,7 +463,7 @@ function renderActiveFilters() {
     chip.addEventListener('click',()=>{toggleBudgetSelection(dimension,key);$('budget-dimension').focus();});
     root.append(chip);
   }
-  $('clear-filters').hidden = !root.childElementCount && state.phase === 'all';
+  $('clear-filters').hidden = !root.childElementCount && state.phase === 'all'&&!state.budgetScope;
   for (const button of document.querySelectorAll('[data-document-phase]')) {
     button.setAttribute('aria-pressed', String(button.dataset.documentPhase === state.phase));
   }
@@ -510,7 +533,7 @@ function renderBudgetPanel(base){
  }
  if(!visible.length)hostOptions.append(element('p','helper','Nenhuma classificação para a busca neste período.'));
  hostOptions.scrollTop=previousScroll;
- $('budget-clear').disabled=!selectionCount;
+ $('budget-clear').disabled=!selectionCount&&!state.budgetScope;
  $('budget-all-history').disabled=state.loadingHistory||state.loadingMonth||state.historyYear==='all';
  const single=['1','2','3'].includes(state.phase);
  $('budget-metric').options[1].disabled=!single;
@@ -585,6 +608,7 @@ function loadSiopReference(){
  return siopReferencePromise;
 }
 function renderTable() {
+  renderBudgetBridge();
   const base=filteredDocuments({ignoreBudget:true});
   renderBudgetPanel(base);
   const all=base.filter(({doc})=>budgetMatches(doc));
@@ -1865,6 +1889,7 @@ async function loadMonth(month) {
     state.data = await fetchMonth(month);
     await loadObservationOwners([state.data]);
     state.month = month;
+    if(state.budgetScope&&String(state.budgetScope.year)!==month.slice(0,4))state.budgetScope=null;
     state.historyYear = null;
     state.page = 0;
     selectPeriod();
@@ -1895,6 +1920,7 @@ function updateScope() {
 }
 async function searchHistory(year) {
   if (state.loadingHistory || state.loadingMonth || !state.data) return;
+  if(state.budgetScope&&String(state.budgetScope.year)!==year)state.budgetScope=null;
   state.historyYear = year;
   state.loadingHistory = true;
   setPeriodBusy(true);
@@ -1950,7 +1976,8 @@ function initEvents() {
   $('budget-dimension').value=state.budgetDimension;
   $('budget-dimension').addEventListener('change',e=>{state.budgetDimension=e.target.value;state.budgetOptionSearch='';$('budget-option-search').value='';if(state.data)renderTable();});
   $('budget-option-search').addEventListener('input',e=>{state.budgetOptionSearch=e.target.value;if(state.data)renderTable();});
-  $('budget-clear').addEventListener('click',()=>{state.budgetSelections={};state.budgetOptionSearch='';$('budget-option-search').value='';if(state.data)refreshFilters();});
+  $('document-budget-bridge-clear').addEventListener('click',()=>{state.budgetScope=null;if(state.data)refreshFilters();});
+  $('budget-clear').addEventListener('click',()=>{state.budgetScope=null;state.budgetSelections={};state.budgetOptionSearch='';$('budget-option-search').value='';if(state.data)refreshFilters();});
   $('budget-all-history').addEventListener('click',()=>searchHistory('all'));
   $('siop-help').addEventListener('click',()=>showDialogFromTop($('siop-dialog')));
   $('close-siop-dialog').addEventListener('click',()=>$('siop-dialog').close());
@@ -2003,7 +2030,7 @@ function initEvents() {
     state.day = event.target.value; refreshFilters();
   });
   $('clear-filters').addEventListener('click', () => {
-    state.search = ''; state.phase = 'all'; state.day = 'all'; state.budgetSelections={};state.budgetOptionSearch='';$('budget-option-search').value='';
+    state.search = ''; state.phase = 'all'; state.day = 'all'; state.budgetScope=null;state.budgetSelections={};state.budgetOptionSearch='';$('budget-option-search').value='';
     $('search-doc').value = ''; $('day-filter').value = 'all';
     refreshFilters();
   });
@@ -2013,6 +2040,7 @@ function initEvents() {
       const active = !state.historyYear && state.phase === card.dataset.phase;
       const returnToMonth = Boolean(state.historyYear);
       state.historyYear = null;
+      if(state.budgetScope&&String(state.budgetScope.year)!==state.month?.slice(0,4))state.budgetScope=null;
       state.phase = active ? 'all' : card.dataset.phase;
       if (returnToMonth) {
         selectPeriod();

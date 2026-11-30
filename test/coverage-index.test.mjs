@@ -27,3 +27,17 @@ test('cobertura de ARP separa consultas vazias, itens e links sem criar base dup
  assert.equal(index.procurement.arpFileLinks,1);assert.equal(index.procurement.arpByYear[0].files,2);
  assert.equal(index.procurement.arpItemsMatched,0);
 });
+
+test('cobertura publica C4 apenas quando há catálogo validado, com mesmo grafo e sem IDs',()=>{
+ const cents={initial:100,updated:100,committed:100,liquidated:100,paid:100};
+ const annual={source:'SIOP',uo:'26422',years:[{year:2024,sourceDate:'2024-02-01',items:1,cents,method:'sparql_decimal'}]};
+ const details={source:'SIOP',uo:'26422',method:'sparql_decimal',years:[{year:2024,sourceDate:'2024-02-01',rows:[{action:'20RL',program:'5112',group:'3',items:1,cents}]}]};
+ const date='2024-01-01',doc={id:'158459264222024NE000001',date,phase:1,cents:100,nature:{action:'20RL',program:'5112',group:'3'}};
+ const m=mergeMonth(emptyMonth('2024-01'),'2024-01',[{documents:[doc],links:[],coverage:{date,phase:1,complete:true,count:1,invalid:0}}],now).data;
+ const index=buildCoverageIndex({months:[m],now,budgetHistory:{annual,details}});
+ const b=index.budgetCrosswalk;
+ assert.equal(b.catalogYears.length,1);assert.equal(b.years[0].phases[1].origin.matched,1);
+ assert.equal(b.years[0].coverage.closedDays,index.years[0].days);
+ assert.equal(b.monetaryComparisonAuthorized,false);assert.ok(!JSON.stringify(b).includes(doc.id));
+ assert.equal(buildCoverageIndex({months:[m],now}).budgetCrosswalk,undefined);
+});

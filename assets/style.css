@@ -590,3 +590,9 @@ html[data-theme=dark] .budget-workspace{--history-real:#c3a9ff}
 .budget-detail-bar i{display:block;height:100%;background:var(--brand);border-radius:3px}
 .budget-detail-table tbody tr{cursor:default}
 @media(max-width:850px){.budget-detail-facets{grid-template-columns:1fr}.budget-detail-table th:first-child{min-width:180px}}
+
+/* Recorte SIOP explícito, removível; não modifica os filtros documentais existentes. */
+.budget-bridge-actions,.document-budget-bridge .filter-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.budget-bridge-actions{margin:12px 0 6px}
+.document-budget-bridge{margin:0 0 14px}
+.document-budget-bridge p{margin:6px 0 10px;overflow-wrap:anywhere}

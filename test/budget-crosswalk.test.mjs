@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {buildIntegratedIndex} from '../assets/integrated-trajectory.js';
-import {makeBudgetCrosswalk,classifyBudgetDocument,resolveBudgetOrigin,auditBudgetCrosswalk} from '../assets/budget-crosswalk.js';
+import {makeBudgetCrosswalk,classifyBudgetDocument,resolveBudgetOrigin,auditBudgetCrosswalk,prepareDocumentBudgetScope,matchesDocumentBudgetScope} from '../assets/budget-crosswalk.js';
 const metrics=['initial','updated','committed','liquidated','paid'];
 const money=n=>Object.fromEntries(metrics.map(k=>[k,n]));
 const row=(action,program,group)=>({action,program,group,items:1,cents:money(100)});
@@ -117,4 +117,24 @@ test('documento válido anterior ao corte listado depois de 2024 não é documen
  const old=doc(2023,'NE',1,1,{date:'2024-04-01'});
  const r=resolveBudgetOrigin(old,graph([old]),crosswalk);
  assert.equal(r.status,'document_before_cutoff');assert.equal(r.origin,undefined);
+});
+
+test('navegação conserva tuplas reais selecionadas, ano do ID e não usa origem inferida',()=>{
+ const scope=prepareDocumentBudgetScope(detail(2026),annual.years[2],{action:['20RL']});
+ assert.equal(scope.groups,2);assert.deepEqual(scope.codes.program,['0032','5112']);
+ assert.equal(matchesDocumentBudgetScope(ne,scope),true);
+ assert.equal(matchesDocumentBudgetScope(other,scope),false);
+ assert.equal(matchesDocumentBudgetScope(prior,scope),false);
+ assert.equal(matchesDocumentBudgetScope({...ne,nature:nature('20RL','0032','3')},scope),false);
+ assert.equal(matchesDocumentBudgetScope({...ns,nature:{}},scope),false);
+ assert.equal(prepareDocumentBudgetScope(detail(2026),annual.years[2],{action:[]}),null);
+ assert.equal(prepareDocumentBudgetScope(detail(2026),{...annual.years[2],items:4}),null);
+});
+test('navegação exclui classificação incompleta sem inventar códigos nem converter vazio em todos',()=>{
+ const incomplete={...detail(2026),rows:[...groups,row(null,'5112','3')]};
+ const baseline={...annual.years[2],items:4,cents:money(400)};
+ const scope=prepareDocumentBudgetScope(incomplete,baseline);
+ assert.equal(scope.groups,3);assert.equal(scope.excludedIncomplete,1);
+ assert.equal(matchesDocumentBudgetScope({...ne,nature:{...ne.nature,action:null}},scope),false);
+ assert.equal(prepareDocumentBudgetScope(incomplete,baseline,{action:[null]}),null);
 });
