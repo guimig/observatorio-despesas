@@ -1,6 +1,12 @@
 name: Sondar detalhamento SIOP - C3
 on:
   workflow_dispatch:
+    inputs:
+      campaign:
+        description: 'Campanha de diagnóstico'
+        type: choice
+        options: [precision, origin]
+        default: origin
 permissions:
   contents: read
 concurrency:
@@ -19,10 +25,22 @@ jobs:
         with:
           node-version: '22'
       - name: Validar consultas e conciliacao sem API
+        if: inputs.campaign == 'precision'
         run: |
           node --test test/probe-siop-budget.test.mjs test/probe-siop-detail.test.mjs test/probe-siop-precision.test.mjs
           npm run probe:siop-precision -- --dry-run
       - name: Testar conversao decimal e, somente se necessario, itens efemeros
+        if: inputs.campaign == 'precision'
         run: |
           set -o pipefail
           npm run probe:siop-precision | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Validar sondagem de origem sem API
+        if: inputs.campaign == 'origin'
+        run: |
+          node --test test/probe-siop-origin.test.mjs
+          node src/probe-siop-origin.mjs --dry-run
+      - name: Sondar combinacoes em UOs candidatas
+        if: inputs.campaign == 'origin'
+        run: |
+          set -o pipefail
+          node src/probe-siop-origin.mjs | tee -a "$GITHUB_STEP_SUMMARY"
