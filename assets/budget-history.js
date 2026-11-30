@@ -1,3 +1,4 @@
+import {observedCode,referenceFor} from './budget-classification.js';
 /** Calculos puros compartilhados, sem persistir totais derivados. */
 export const HISTORICAL_FIRST_YEAR=2009;
 export const LEGACY_FIRST_YEAR=2014;
@@ -71,4 +72,60 @@ export function buildHistoricalRows({annual,legacy,series,scope='institution',me
   return institutionalAnnual(byYear.get(year),metric,series,reference,currentYear)||
    {year,nominal:null,adjusted:{IPCA:null,INPC:null},reference,partial:year===currentYear,missing:true};
  });
+}
+
+/** Uma única agregação monetária, usada no navegador e na validação da coleta. */
+export const SIOP_DETAIL_DIMENSIONS=Object.freeze(['action','program','group']);
+export function safeBudgetSum(values){
+ if(!values.every(Number.isSafeInteger))throw Error('invalid_detail_totals');
+ const n=values.reduce((a,b)=>a+BigInt(b),0n);
+ if(n>BigInt(Number.MAX_SAFE_INTEGER)||n< -BigInt(Number.MAX_SAFE_INTEGER))throw Error('invalid_detail_totals');
+ return Number(n);
+}
+export function summarizeDetailRows(rows){
+ return {items:safeBudgetSum(rows.map(r=>r.items)),cents:Object.fromEntries(Object.keys(BUDGET_METRIC_LABELS).map(k=>[k,safeBudgetSum(rows.map(r=>r.cents[k]))]))};
+}
+export function detailGroupKey(r){return JSON.stringify(SIOP_DETAIL_DIMENSIONS.map(d=>r[d]));}
+export function detailMatchesAnnual(detail,annual){
+ if(!detail||!annual||detail.year!==annual.year||annual.year<2024||annual.method!=='sparql_decimal'||
+  detail.sourceDate!==annual.sourceDate||!Array.isArray(detail.rows)||!detail.rows.length)return false;
+ try{
+  const keys=new Set();
+  for(const r of detail.rows){
+   const key=detailGroupKey(r);
+   if(keys.has(key)||!Number.isSafeInteger(r.items)||r.items<=0||
+    !SIOP_DETAIL_DIMENSIONS.every(d=>r[d]===null||typeof r[d]==='string'&&observedCode(r[d],d)===r[d]))return false;
+   keys.add(key);
+  }
+  const total=summarizeDetailRows(detail.rows);
+  return total.items===annual.items&&Object.keys(BUDGET_METRIC_LABELS).every(k=>total.cents[k]===annual.cents?.[k]);
+ }catch{return false;}
+}
+export function filterDetailRows(rows,filters={},except=null){
+ return rows.filter(r=>SIOP_DETAIL_DIMENSIONS.every(d=>d===except||!Object.hasOwn(filters,d)||filters[d].includes(r[d])));
+}
+export function detailLabel(dictionary,year,dimension,code){
+ if(code===null)return 'Não informado';
+ const label=referenceFor(dictionary,{kind:'observed',year:String(year),code},dimension);
+ return label?code+' · '+label:code+' · descrição indisponível';
+}
+export function detailFacets(rows,filters,dimension,dictionary,year){
+ if(!SIOP_DETAIL_DIMENSIONS.includes(dimension))return [];
+ const compatible=filterDetailRows(rows,filters,dimension);
+ return [...new Set(rows.map(r=>r[dimension]))].sort((a,b)=>String(a??'~').localeCompare(String(b??'~'))).map(code=>({
+  code,label:detailLabel(dictionary,year,dimension,code),
+  compatible:compatible.filter(r=>r[dimension]===code).length
+ }));
+}
+export function groupDetailRows(rows,dimension,dictionary,year,metric='committed'){
+ if(![...SIOP_DETAIL_DIMENSIONS,'combination'].includes(dimension)||!Object.hasOwn(BUDGET_METRIC_LABELS,metric))return [];
+ const groups=new Map();
+ for(const r of rows){
+  const key=dimension==='combination'?detailGroupKey(r):JSON.stringify(r[dimension]);
+  const label=dimension==='combination'?SIOP_DETAIL_DIMENSIONS.map(d=>detailLabel(dictionary,year,d,r[d])).join(' / '):detailLabel(dictionary,year,dimension,r[dimension]);
+  if(!groups.has(key))groups.set(key,{key,label,rows:[]});
+  groups.get(key).rows.push(r);
+ }
+ return [...groups.values()].map(g=>({key:g.key,label:g.label,...summarizeDetailRows(g.rows)}))
+  .sort((a,b)=>b.cents[metric]-a.cents[metric]||a.label.localeCompare(b.label,'pt-BR'));
 }

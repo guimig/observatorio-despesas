@@ -570,3 +570,23 @@ html[data-theme=dark] .budget-workspace{--history-real:#c3a9ff}
 .budget-history-metrics .quality-metric strong{font-size:clamp(1.1rem,2vw,1.45rem);overflow-wrap:anywhere;letter-spacing:-.02em}
 .budget-history-panel .helper{font-size:.83rem}
 @media(max-width:680px){.budget-history-controls{grid-template-columns:1fr}.budget-history-legend{gap:9px}.budget-history-metrics{grid-template-columns:repeat(auto-fit,minmax(145px,1fr))}}
+
+/* Detalhamento SIOP: os filtros e os indicadores usam a mesma base agregada. */
+.budget-detail-facets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}
+.budget-detail-facet{border:1px solid var(--border);border-radius:8px;background:var(--surface);min-width:0;padding:9px 10px}
+.budget-detail-facet summary{font-weight:700;cursor:pointer;overflow-wrap:anywhere}
+.budget-detail-facet-actions{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.budget-detail-facet-actions button{font-size:.79rem}
+.budget-detail-options{display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto}
+.budget-detail-option{display:flex;align-items:flex-start;gap:7px;font-size:.82rem;line-height:1.35;padding:5px 2px;overflow-wrap:anywhere}
+.budget-detail-option input{flex-shrink:0;margin-top:2px}
+.budget-detail-option small{color:var(--muted)}
+.budget-detail-heading{margin-top:24px}
+.budget-detail-controls{margin:10px 0}
+.budget-detail-table th:first-child{min-width:220px;max-width:400px;white-space:normal;overflow-wrap:anywhere}
+.budget-detail-table td{vertical-align:top;white-space:nowrap;font-variant-numeric:tabular-nums}
+.budget-detail-table .budget-detail-highlight{background:var(--surface2);font-weight:700}
+.budget-detail-bar{display:block;height:4px;background:var(--border);border-radius:3px;margin-top:6px;overflow:hidden}
+.budget-detail-bar i{display:block;height:100%;background:var(--brand);border-radius:3px}
+.budget-detail-table tbody tr{cursor:default}
+@media(max-width:850px){.budget-detail-facets{grid-template-columns:1fr}.budget-detail-table th:first-child{min-width:180px}}

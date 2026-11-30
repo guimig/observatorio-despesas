@@ -2,21 +2,15 @@
 import {METRICS,DETAIL_DIMENSIONS,DETAIL_LIMIT} from './probe-siop-budget.mjs';
 import {FIRST_YEAR} from './collection-scope.mjs';
 import {observedCode} from '../assets/budget-classification.js';
+import {safeBudgetSum as safeSum,summarizeDetailRows,detailGroupKey as groupKey} from '../assets/budget-history.js';
 import {assertPublicSafe} from './privacy.mjs';
 export const DECIMAL_METHOD='sparql_decimal';
 const METRIC_KEYS=Object.keys(METRICS);
-function safeSum(values){
- if(!values.every(Number.isSafeInteger))throw Error('invalid_detail_totals');
- const n=values.reduce((a,b)=>a+BigInt(b),0n);
- if(n>BigInt(Number.MAX_SAFE_INTEGER)||n< -BigInt(Number.MAX_SAFE_INTEGER))throw Error('invalid_detail_totals');
- return Number(n);
-}
 export function reconcileDetail(detail,baseline){
  const base={year:detail.year,sourceDate:detail.sourceDate};
  if(!baseline||baseline.year!==detail.year)return {...base,status:'missing_baseline'};
  if(baseline.sourceDate!==detail.sourceDate)return {...base,status:'different_source_date',baselineDate:baseline.sourceDate};
- const items=safeSum(detail.rows.map(r=>r.items));
- const totals=Object.fromEntries(METRIC_KEYS.map(k=>[k,safeSum(detail.rows.map(r=>r.cents[k]))]));
+ const {items,cents:totals}=summarizeDetailRows(detail.rows);
  const mismatchedMetrics=METRIC_KEYS.filter(k=>totals[k]!==baseline.cents?.[k]);
  const deltaCents=Object.fromEntries(mismatchedMetrics.map(k=>[k,safeSum([totals[k],-baseline.cents[k]])]));
  const missingCodes=Object.fromEntries(DETAIL_DIMENSIONS.map(d=>[d,safeSum(detail.rows.filter(r=>r[d]===null).map(r=>r.items))]));
@@ -29,7 +23,6 @@ export function reconcileDetail(detail,baseline){
 export const emptyDetails=()=>({schemaVersion:1,source:'SIOP',uo:'26422',method:DECIMAL_METHOD,years:[]});
 const exact=(o,keys)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
 const fail=()=>{throw Error('Catalogo de detalhe SIOP invalido ou divergente');};
-const groupKey=r=>JSON.stringify(DETAIL_DIMENSIONS.map(d=>r[d]));
 /** Sem totais duplicados: referência anual separada, comparação integral. */
 export function validateDetailCatalog(catalog,annual){
  const d=catalog??emptyDetails();
