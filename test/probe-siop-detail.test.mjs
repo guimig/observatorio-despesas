@@ -13,8 +13,8 @@ const baseline={year:2026,sourceDate:'2026-11-29',items:4,cents:Object.fromEntri
 test('detalhe apenas UO, 2024+, tuplas observadas sem rotulos ou produto de dicionarios',()=>{
  const q=detailQuery(2026,now);
  for(const [code,predicate] of [['action','temAcao'],['program','temPrograma'],['group','temGND']]){
-  assert.match(q,new RegExp('OPTIONAL \\\\{ \\\\?i loa:'+predicate));
-  assert.match(q,new RegExp('\\\\?'+code+'Code'));
+  assert.ok(q.includes('OPTIONAL { ?i loa:'+predicate));
+  assert.ok(q.includes('?'+code+'Code'));
  }
  assert.match(q,/loa:codigo "26422"/);
  assert.match(q,/GROUP BY \?data \?actionCode \?programCode \?groupCode LIMIT 513/);
