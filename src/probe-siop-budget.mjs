@@ -13,32 +13,41 @@ export const METRICS=Object.freeze({
 const MAX_BYTES=64*1024;
 export const DETAIL_DIMENSIONS=Object.freeze(['action','program','group']);
 export const DETAIL_LIMIT=512;
+export const ITEM_PROBE_LIMIT=2000;
 function assertYear(year,now,{historical=false}={}){
  if(!Number.isInteger(year)||year<(historical?HISTORICAL_FIRST_YEAR:FIRST_YEAR)||year>Number(brazilMonth(now).slice(0,4)))
   throw Error('outside_scope');
 }
 export function budgetQuery(year,now=new Date(),options={}){
- assertYear(year,now,options.detail?{}:options);
+ const raw=options.items===true,decimal=options.decimal===true;
+ if(raw&&decimal)throw Error('outside_scope');
+ const detail=options.detail===true||raw;
+ assertYear(year,now,detail||decimal?{}:options);
  const fields=Object.entries(METRICS);
- const dimensions=options.detail?DETAIL_DIMENSIONS:[];
+ const dimensions=detail?DETAIL_DIMENSIONS:[];
  const groups=dimensions.map(d=>'?'+d+'Code');
+ const expression=k=>decimal?'xsd:decimal(?'+k+')':'?'+k;
+ const select=raw?['SELECT ?i ?data '+groups.join(' ')+' '+fields.map(([k])=>'?'+k).join(' ')]:
+ ['SELECT ?data '+(groups.length?groups.join(' ')+' ':'')+'(COUNT(?i) AS ?rows) (COUNT(DISTINCT ?i) AS ?items)',
+ ...fields.map(([k])=>' (COUNT('+expression(k)+') AS ?n_'+k+') (SUM('+expression(k)+') AS ?sum_'+k+')')];
  return [
  'PREFIX loa: <http://vocab.e.gov.br/2013/09/loa#>',
- 'SELECT ?data '+(groups.length?groups.join(' ')+' ':'')+'(COUNT(?i) AS ?rows) (COUNT(DISTINCT ?i) AS ?items)',
- ...fields.map(([k])=>' (COUNT(?'+k+') AS ?n_'+k+') (SUM(?'+k+') AS ?sum_'+k+')'),
+ ...(decimal?['PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>']:[]),
+ ...select,
  'WHERE { GRAPH <http://orcamento.dados.gov.br/'+year+'/> {',
  ' ?i a loa:ItemDespesa ; loa:temUnidadeOrcamentaria ?uo ; loa:temExercicio ?exercicio .',
  ' ?uo loa:codigo "26422" . ?exercicio loa:dataUltimaAtualizacao ?data .',
  ...fields.map(([k,p])=>' OPTIONAL { ?i loa:'+p+' ?'+k+' . }'),
  ...dimensions.map(d=>' OPTIONAL { ?i loa:'+SIOP_CLASSIFICATION_PREDICATES[d]+' ?'+d+'Node . ?'+d+'Node loa:codigo ?'+d+'Code . }'),
- '} } GROUP BY ?data'+(groups.length?' '+groups.join(' '):'')+' LIMIT '+(options.detail?DETAIL_LIMIT+1:2)
+ raw?'} } LIMIT '+(ITEM_PROBE_LIMIT+1):
+ '} } GROUP BY ?data'+(groups.length?' '+groups.join(' '):'')+' LIMIT '+(detail?DETAIL_LIMIT+1:2)
  ].join('\n');
 }
 function count(v){
  if(typeof v!=='string'||!/^\d{1,12}$/.test(v))throw Error('invalid_count');
  const n=Number(v);if(!Number.isSafeInteger(n))throw Error('invalid_count');return n;
 }
-function cents(v){
+export function cents(v){
  if(typeof v!=='string'||v.length>40||!/^-?\d+(?:\.\d+)?$/.test(v))throw Error('invalid_decimal');
  const neg=v.startsWith('-'), [whole,fraction='']=v.replace(/^-/,'').split('.');
  if(/[1-9]/.test(fraction.slice(2)))throw Error('invalid_decimal');
@@ -46,7 +55,7 @@ function cents(v){
  if(n>BigInt(Number.MAX_SAFE_INTEGER))throw Error('invalid_decimal');
  return Number(neg?-n:n);
 }
-function dateBase(v,now){
+export function dateBase(v,now){
  if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(v))throw Error('invalid_date');
  const date=v.slice(0,10),d=new Date(date+'T00:00:00Z');
  const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);

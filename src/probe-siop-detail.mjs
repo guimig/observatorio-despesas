@@ -13,7 +13,7 @@ const DETAIL_ERRORS=new Set(['empty_or_truncated_detail','mixed_source_date','in
 export function detailQuery(year,now=new Date()){
  return budgetQuery(year,now,{detail:true});
 }
-function codeFor(b,d){
+export function codeFor(b,d){
  const binding=b?.[d+'Code'];
  if(binding===undefined)return null;
  const raw=binding?.value;
