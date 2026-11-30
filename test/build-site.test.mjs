@@ -15,6 +15,8 @@ test('artefato Pages publica somente a allowlist, nunca arquivos privados', asyn
     await writeFile(join(root, '.nojekyll'), '');
     await writeFile(join(root, 'assets', 'app.js'), 'console.log("ok");');
     await writeFile(join(root,'assets','budget-classification.js'),'');
+    await writeFile(join(root,'assets','budget-history.js'),'');
+    await writeFile(join(root,'assets','budget-panel.js'),'');
     await writeFile(join(root,'assets','integrated-trajectory.js'),'');
     await writeFile(join(root, 'assets', 'procurement-links.js'), 'export const v=1;');
     await writeFile(join(root, 'assets', 'procurement-financial-evidence.js'), 'export const v=1;');
@@ -49,6 +51,9 @@ test('artefato Pages publica somente a allowlist, nunca arquivos privados', asyn
     const result = await buildSite(root);
     assert.deepEqual(JSON.parse(await readFile(join(root,'dist','data','siop','dictionaries.json'),'utf8')),dict);
     await assert.rejects(stat(join(root,'dist','data','siop','raw.json')));
+    await assert.rejects(stat(join(root,'dist','data','siop','annual.json')));
+    await assert.rejects(stat(join(root,'dist','data','sidra','indices.json')));
+    await assert.rejects(stat(join(root,'dist','data','historical','araquari-monthly.json')));
     assert.deepEqual(result, { months: 0, documents: 0 });
     assert.match(await readFile(join(root, 'dist', 'index.html'), 'utf8'), /Teste/);
     await stat(join(root, 'dist', 'assets', 'quality.js'));
@@ -63,6 +68,26 @@ test('artefato Pages publica somente a allowlist, nunca arquivos privados', asyn
     await assert.rejects(stat(join(root, 'dist', '.env')));
     await assert.rejects(stat(join(root, 'dist', 'data', 'raw-response.txt')));
     await assert.rejects(stat(join(root, 'dist', 'src-private-token.txt')));
+    // A publicacao historica exige todos os tres catalogos validados,
+    // sem expor arquivos brutos ou alterar o manifesto documental.
+    const annual={schemaVersion:1,source:'SIOP',uo:'26422',years:[{year:2024,sourceDate:'2024-12-31',items:2,cents:{initial:100,updated:200,committed:150,liquidated:120,paid:90},status:'observed_not_homologated'}]};
+    const indices={schemaVersion:1,source:'SIDRA_IBGE',series:{IPCA:{'200912':'100'},INPC:{'200912':'101'}}};
+    const legacy=JSON.parse(await readFile('data/historical/araquari-monthly.json','utf8'));
+    await mkdir(join(root,'data','sidra'),{recursive:true});
+    await mkdir(join(root,'data','historical'),{recursive:true});
+    await writeFile(join(root,'data','siop','annual.json'),JSON.stringify(annual));
+    await writeFile(join(root,'data','sidra','indices.json'),JSON.stringify(indices));
+    await writeFile(join(root,'data','historical','araquari-monthly.json'),JSON.stringify(legacy));
+    await writeFile(join(root,'data','historical','raw.json'),'private');
+    await buildSite(root);
+    for(const [path,value] of [['siop/annual.json',annual],['sidra/indices.json',indices],['historical/araquari-monthly.json',legacy]]){
+     assert.deepEqual(JSON.parse(await readFile(join(root,'dist','data',path),'utf8')),value);
+    }
+    await assert.rejects(stat(join(root,'dist','data','historical','raw.json')));
+    await stat(join(root,'dist','assets','budget-panel.js'));
+    await stat(join(root,'dist','assets','budget-history.js'));
+    await writeFile(join(root,'data','sidra','indices.json'),JSON.stringify({...indices,source:'invalid'}));
+    await assert.rejects(buildSite(root));
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -91,6 +116,8 @@ test('build só publica catálogo contratual após validá-lo e não inclui resp
     await writeFile(join(root,'.nojekyll'),'');
     await writeFile(join(root,'assets','app.js'),'');
     await writeFile(join(root,'assets','budget-classification.js'),'');
+    await writeFile(join(root,'assets','budget-history.js'),'');
+    await writeFile(join(root,'assets','budget-panel.js'),'');
     await writeFile(join(root,'assets','integrated-trajectory.js'),'');
     await writeFile(join(root,'assets','procurement-links.js'),'');
     await writeFile(join(root,'assets','procurement-financial-evidence.js'),'');
@@ -135,7 +162,7 @@ test('Pages publica somente notices.json validado, sem arquivos PNCP brutos',asy
    await mkdir(join(root,'assets'),{recursive:true});
    await mkdir(join(root,'data','procurement'),{recursive:true});
    await mkdir(join(root,'data','months'),{recursive:true});
-   for(const filename of ['app.js','budget-classification.js','integrated-trajectory.js','style.css','source-sans-3-latin.woff2','source-sans-3-OFL.txt','procurement-links.js','procurement-financial-evidence.js','procurement-evidence-coverage.js','procurement-evidence-audit.js','procurement-audit-report.js','procurement-structured-filters.js','pncp-modalities.js','instrument-types.js','document-species.js','quality.js','coverage-panel.js','trajectory.js','dialog-scroll.js','siafi-movement-audit.js','siafi-movement-reconciliation.js','rap-trajectory.js']){
+   for(const filename of ['app.js','budget-classification.js','budget-history.js','budget-panel.js','integrated-trajectory.js','style.css','source-sans-3-latin.woff2','source-sans-3-OFL.txt','procurement-links.js','procurement-financial-evidence.js','procurement-evidence-coverage.js','procurement-evidence-audit.js','procurement-audit-report.js','procurement-structured-filters.js','pncp-modalities.js','instrument-types.js','document-species.js','quality.js','coverage-panel.js','trajectory.js','dialog-scroll.js','siafi-movement-audit.js','siafi-movement-reconciliation.js','rap-trajectory.js']){
      await writeFile(join(root,'assets',filename),'');
    }
    await writeFile(join(root,'index.html'),'<title>Teste</title>');

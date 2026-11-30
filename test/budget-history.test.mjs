@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {correctedCents,commonReference,historicalAnnual,canonicalIndex} from '../assets/budget-history.js';
+import {correctedCents,commonReference,historicalAnnual,canonicalIndex,institutionalAnnual,buildHistoricalRows} from '../assets/budget-history.js';
 import {validateLegacy,validateAnnual,validateIndices,ANNUAL_PATH,INDEX_PATH,LEGACY_PATH,emptyAnnual} from '../src/budget-history-store.mjs';
 import {plannedYears,parseIndices,parseAggregateIndices,fetchIndices,collectBudgetHistory} from '../src/collect-budget-history.mjs';
 import {FIRST_YEAR} from '../src/collection-scope.mjs';
@@ -134,4 +134,28 @@ test('diagnostico de precisao inclui somente competencia e escala, nunca valor b
  assert.equal(events.length,2);
  assert.ok(events.every(e=>e.reason==='sidra_precision'&&e.period==='200912'&&e.scale===19));
  assert.ok(!JSON.stringify(events).includes('123.1234567890123456789'));
+});
+
+test('historico institucional diferencia ano corrente, revisao e lacuna',()=>{
+ const series={IPCA:{'202412':'100','202512':'125','202609':'140','202610':'150'},INPC:{'202412':'100','202512':'120','202609':'130','202610':'140'}};
+ const r={year:2024,sourceDate:'2026-11-17',cents:{committed:10000},status:'observed_not_homologated'};
+ const old=institutionalAnnual(r,'committed',series,'202610',2026);
+ assert.equal(old.nominal,10000);assert.equal(old.adjusted.IPCA,15000);assert.equal(old.origin,'202412');assert.equal(old.partial,false);
+ const current=institutionalAnnual({...r,year:2026,sourceDate:'2026-11-29'},'committed',series,'202610',2026);
+ assert.equal(current.adjusted.IPCA,10000);assert.equal(current.origin,'202610');assert.equal(current.partial,true);
+ const september=institutionalAnnual({...r,year:2026,sourceDate:'2026-09-30'},'committed',series,'202610',2026);
+ assert.equal(september.adjusted.IPCA,10714);assert.equal(september.origin,'202609');
+ assert.equal(institutionalAnnual({...r,year:2009,status:'review_zero'},'committed',series,'202610',2026).nominal,null);
+ assert.equal(institutionalAnnual(r,'paid',series,'202610',2026).adjusted.IPCA,null);
+ assert.equal(institutionalAnnual(r,'committed',{},null,2026).nominal,10000);
+ const rows=buildHistoricalRows({annual:{years:[r]},series,currentYear:2026});
+ assert.equal(rows.length,18);assert.equal(rows.find(x=>x.year===2025).missing,true);
+ assert.equal(rows.find(x=>x.year===2025).nominal,null);
+ assert.equal(rows.find(x=>x.year===2024).nominal,10000);
+});
+test('historico local termina em 2023 sem duplicar acervo atual',async()=>{
+ const legacy=JSON.parse(await readFile(LEGACY_PATH,'utf8'));
+ const rows=buildHistoricalRows({scope:'campus',legacy,series:{},currentYear:2026});
+ assert.equal(rows.length,10);assert.equal(rows[0].year,2014);assert.equal(rows.at(-1).year,2023);
+ assert.equal(rows[0].nominal,884064644);assert.equal(rows[0].adjusted.IPCA,null);
 });

@@ -133,6 +133,7 @@ const dateTime = new Intl.DateTimeFormat('pt-BR', {
 
 const views = {
   despesas: ['expenses', 'documents', 'expenses-heading'],
+  orcamento: ['budget', null, 'budget-heading'],
   'trajectory-section': ['expenses', 'trajectory', 'trajectory-title'],
   'resumo-despesas': ['expenses', 'summary', 'summary-title'],
   contratacoes: ['procurement', 'notices', 'procurement-nav-title'],
@@ -162,10 +163,23 @@ function showView(route, focus = false) {
   if (view === 'atas') renderAtas();
   if (view === 'adhesions'&&procurementData) renderIfcAdhesions();
   if (area === 'coverage') $('historical-coverage').open = true;
+  if (area === 'budget') loadBudgetPanel();
   if (focus) {
     window.scrollTo({top:0, behavior:'instant'});
     $(heading).focus({preventScroll:true});
   }
+}
+let budgetPanelPromise=null;
+function loadBudgetPanel(){
+ if(!budgetPanelPromise)budgetPanelPromise=import('./budget-panel.js').then(m=>m.initBudgetPanel()).catch(()=>{
+   budgetPanelPromise=null;
+   const status=$('budget-history-status');
+   status.textContent='Não foi possível carregar a seção Orçamento. Tente novamente.';
+   status.className='notice warning';
+   $('budget-history-retry').hidden=false;
+   $('budget-history-retry').onclick=()=>{ $('budget-history-retry').hidden=true;loadBudgetPanel(); };
+ });
+ return budgetPanelPromise;
 }
 function navigateTo(route) {
   const url = new URL(location.href);

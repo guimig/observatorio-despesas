@@ -1,4 +1,4 @@
-/** Catalogos em homologacao, fora do allowlist Pages. */
+/** Catalogos agregados canonicos; validacao compartilhada por coleta, CI e Pages. */
 import {readFile,mkdir,writeFile,rename,unlink} from 'node:fs/promises';
 import {join,dirname} from 'node:path';
 import {assertPublicSafe} from './privacy.mjs';
@@ -80,7 +80,9 @@ export async function writeChanged(root,path,previous,next,validate){
  return true;
 }
 export async function validateBudgetHistory(root=process.cwd(),now=new Date()){
- await readCatalog(root,ANNUAL_PATH,d=>validateAnnual(d,now));
- await readCatalog(root,INDEX_PATH,d=>validateIndices(d,now));
- await readCatalog(root,LEGACY_PATH,validateLegacy);
+ const [annual,indices,legacy]=await Promise.all([
+  readCatalog(root,ANNUAL_PATH,d=>validateAnnual(d,now)),
+  readCatalog(root,INDEX_PATH,d=>validateIndices(d,now)),
+  readCatalog(root,LEGACY_PATH,validateLegacy)]);
+ return {annual,indices,legacy};
 }
