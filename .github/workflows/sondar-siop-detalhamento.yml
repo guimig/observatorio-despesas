@@ -1,12 +1,17 @@
-name: Sondar detalhamento SIOP - C3
+name: Sondar detalhamento e origem SIOP
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/probe-siop-origin.mjs'
+      - '.github/workflows/sondar-siop-detalhamento.yml'
   workflow_dispatch:
     inputs:
       campaign:
         description: 'Campanha de diagnóstico'
         type: choice
-        options: [precision, origin]
-        default: origin
+        options: [precision, origin, origin_priority]
+        default: origin_priority
 permissions:
   contents: read
 concurrency:
@@ -44,3 +49,13 @@ jobs:
         run: |
           set -o pipefail
           node src/probe-siop-origin.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Validar e planejar campanha prioritaria
+        if: github.event_name == 'push' || inputs.campaign == 'origin_priority'
+        run: |
+          node --test test/probe-siop-origin.test.mjs test/budget-crosswalk.test.mjs
+          node src/probe-siop-origin.mjs --priority --dry-run
+      - name: Sondar UOs pela classificacao da NE de origem
+        if: github.event_name == 'push' || inputs.campaign == 'origin_priority'
+        run: |
+          set -o pipefail
+          node src/probe-siop-origin.mjs --priority | tee -a "$GITHUB_STEP_SUMMARY"
