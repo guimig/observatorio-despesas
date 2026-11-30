@@ -14,6 +14,11 @@ on:
       - 'src/audit-rap-targeted.mjs'
       - 'src/rap-schema-discovery.mjs'
       - 'src/audit-rap-year-end.mjs'
+  # Transicao temporaria apos a conclusao do backfill; sem cron adicional.
+  workflow_run:
+    workflows: ['Recuperar historico CGU - Observatorio']
+    types: [completed]
+    branches: [main]
 permissions:
   contents: read
 concurrency:
@@ -21,6 +26,17 @@ concurrency:
   queue: max
 jobs:
   auditar:
+    # Janela temporaria de disparos automaticos, ate 03/12 UTC.
+    # O codigo ainda exige 40/40 datas e respeita o limite de tres rodadas.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (startsWith(github.event.workflow_run.updated_at, '2026-11-30') ||
+      startsWith(github.event.workflow_run.updated_at, '2026-12-01') ||
+      startsWith(github.event.workflow_run.updated_at, '2026-12-02') ||
+      startsWith(github.event.workflow_run.updated_at, '2026-12-03')))
     runs-on: ubuntu-22.04
     timeout-minutes: 8
     steps:
@@ -45,6 +61,17 @@ jobs:
           path: ${{ runner.temp }}/rap-closing-state.json
           key: cgu-rap-closing-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: cgu-rap-closing-v2-
+      - name: Registrar estado operacional anterior
+        id: closing_before
+        if: github.event_name != 'workflow_dispatch' || inputs.mode == 'year-end'
+        env:
+          STATE_PATH: ${{ runner.temp }}/rap-closing-state.json
+        run: |
+          if [ -f "$STATE_PATH" ]; then
+            echo "digest=$(sha256sum "$STATE_PATH" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          else
+            echo 'digest=missing' >> "$GITHUB_OUTPUT"
+          fi
       - name: Sondagem autenticada efêmera
         env:
           CGU_API_KEY: ${{ secrets.CGU_API_KEY }}
@@ -60,15 +87,16 @@ jobs:
           esac | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Verificar estado operacional da auditoria
         id: closing_state
-        if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.mode == 'year-end') }}
+        if: ${{ !cancelled() && steps.closing_before.outcome == 'success' }}
         env:
           STATE_PATH: ${{ runner.temp }}/rap-closing-state.json
+          PREVIOUS_DIGEST: ${{ steps.closing_before.outputs.digest }}
         run: |
-          if [ -f "$STATE_PATH" ]; then
-            echo 'exists=true' >> "$GITHUB_OUTPUT"
+          if [ -f "$STATE_PATH" ] && [ "$(sha256sum "$STATE_PATH" | cut -d ' ' -f1)" != "$PREVIOUS_DIGEST" ]; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/cache/save@v5
-        if: ${{ !cancelled() && steps.closing_state.outputs.exists == 'true' }}
+        if: ${{ !cancelled() && steps.closing_state.outputs.changed == 'true' }}
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/rap-closing-state.json

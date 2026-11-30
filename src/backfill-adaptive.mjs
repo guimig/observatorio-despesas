@@ -10,7 +10,7 @@ const brazilianDate=date=>`${date.slice(8,10)}/${date.slice(5,7)}/${date.slice(0
 /** Reserva temporaria: fechamento de 2024/2025, fase 2 sem listagem completa.
  * Valores invalidos continuam na fila geral; nao confundimos listagem com saldo. */
 export async function closingPriorityDates({months,loadExisting,today,slot,maxDays,excluded=[]}){
- const limit=Math.min(4,Math.floor(maxDays/12)),pools=[];
+ const regularLimit=Math.min(4,Math.floor(maxDays/12)),pools=[];
  for(const y of [2025,2024]){
   const pending=[];
   for(const month of [y+'-12',(y+1)+'-01']){
@@ -26,6 +26,9 @@ export async function closingPriorityDates({months,loadExisting,today,slot,maxDa
   const offset=slot%Math.max(1,pending.length);pools.push(pending.slice(offset).concat(pending.slice(0,offset)));
  }
  const eligible=pools.reduce((n,p)=>n+p.length,0),selected=[];
+ // Somente na reta final do lote intensivo: fechar ate seis lacunas
+ // sem ampliar o numero total de dias, requisicoes ou tempo de coleta.
+ const limit=maxDays===HISTORICAL_INTENSIVE_LIMITS.days&&eligible<=6?eligible:regularLimit;
  while(selected.length<limit&&pools.some(p=>p.length))for(const pool of pools){
   if(selected.length<limit&&pool.length)selected.push(pool.shift());
  }
