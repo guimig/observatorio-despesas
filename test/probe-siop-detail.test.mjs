@@ -74,5 +74,35 @@ test('consulta limitada sem baseline, sem payload no log e sem persistencia',asy
 });
 test('planejamento nao consulta APIs',async()=>{
  const result=await runDetailProbe({now,dryRun:true,fetchFn:async()=>{throw Error('must not call');}});
- assert.deepEqual(result.years,[2024,2025,2026]);assert.equal(result.maxCalls,3);
+ assert.deepEqual(result.years,[2024,2025,2026]);assert.equal(result.maxCalls,6);
+});
+
+test('diagnostico em centavos distingue catalogo desatualizado de divergencia da consulta agrupada',async()=>{
+ const groupPayload=payload(binding(),binding('20RG','5112','4'));
+ const old={...baseline,cents:{...baseline.cents,paid:2499}};
+ let calls=0;
+ const a=await probeDetail(2026,old,{now,diagnose:true,fetchFn:async()=>{
+  calls++;return new Response(JSON.stringify(calls===1?groupPayload:payload(binding('20RL','5112','3','25.00','4'))));
+ }});
+ assert.equal(calls,2);assert.equal(a.status,'totals_mismatch');
+ assert.deepEqual(a.deltaCents,{paid:1});
+ assert.equal(a.diagnostic.status,'fresh_total_matches_groups');
+ assert.deepEqual(a.diagnostic.annualChangedMetrics,['paid']);
+ const fresh=binding('20RL','5112','3','25.00','4');fresh.sum_paid.value='24.99';
+ calls=0;
+ const b=await probeDetail(2026,old,{now,diagnose:true,fetchFn:async()=>new Response(JSON.stringify(++calls===1?groupPayload:payload(fresh)))});
+ assert.equal(b.diagnostic.status,'fresh_total_confirms_grouping_mismatch');
+ assert.deepEqual(b.diagnostic.deltaCents,{paid:1});
+ assert.deepEqual(b.diagnostic.annualChangedMetrics,[]);
+ calls=0;
+ const c=await probeDetail(2026,baseline,{now,diagnose:true,fetchFn:async()=>{calls++;return new Response(JSON.stringify(groupPayload));}});
+ assert.equal(calls,1);assert.equal(c.status,'reconciled_same_source');assert.equal(c.diagnostic,undefined);
+});
+test('nova consulta anual indisponivel nao libera grupo divergente',async()=>{
+ let calls=0;
+ const old={...baseline,cents:{...baseline.cents,paid:2499}};
+ const r=await probeDetail(2026,old,{now,diagnose:true,fetchFn:async()=>++calls===1?
+  new Response(JSON.stringify(payload(binding(),binding('20RG','5112','4')))):new Response('secret',{status:429})});
+ assert.equal(r.status,'totals_mismatch');assert.deepEqual(r.diagnostic,{status:'fresh_total_unavailable',reason:'http_429'});
+ assert.ok(!JSON.stringify(r).includes('secret'));
 });
