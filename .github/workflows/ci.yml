@@ -46,6 +46,8 @@ jobs:
           ENRICH_ITEMS: '20'
           ENRICH_HISTORY_ITEMS: '30'
         run: npm run enrich:plan
+      - name: Validar amostra comparativa RAP sem API
+        run: node src/audit-rap-targeted.mjs --compare-inscription --dry-run
       - name: Resumir cobertura documental sem dados sensiveis
         env:
           GITHUB_SHA: ${{ github.sha }}

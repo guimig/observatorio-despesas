@@ -1,5 +1,6 @@
 /** Sondagem dirigida de inscrições e impactos CGU, efêmera e somente leitura. */
 import {readFile} from 'node:fs/promises';
+import {buildRapTrajectories} from '../assets/rap-trajectory.js';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {validateManifest,validateMonth} from './store.mjs';
@@ -213,6 +214,87 @@ export function planTargetedRap(months,{historyLimit=10,impactLimit=6,window=0,d
   candidateImpactDocuments:candidates.length,selectedImpactDocuments:impacts.length}};
 }
 
+
+const comparisonCohorts=['origin_2025_missing_inscription','origin_2024_control'];
+const hasExplicitRap=impact=>impact.interannual&&['rpInscribedCents','rpCancelledCents','rpPaidCents'].some(k=>
+ Number.isSafeInteger(impact.components[k])&&impact.components[k]!==0);
+/** Um item por NE distinta, em coortes com impacto interanual explícito
+ * validado. Controle positivo 2024; casos sem inscrição 2025.
+ * Não é amostra aleatória, não mede prevalência nem prova ausência. */
+export function planInscriptionComparison(months,{window=0}={}){
+ if(!Number.isSafeInteger(window)||window<0)throw Error('Janela inválida');
+ const trajectories=buildRapTrajectories(months);
+ const owners=new Map();
+ for(const m of months)for(const d of m.documents)if(d.phase===1&&scope(d.id)){
+  if(owners.has(d.id))owners.set(d.id,null);
+  else owners.set(d.id,m.itemsByDocument?.[d.id]??null);
+ }
+ const pools=comparisonCohorts.map((cohort,i)=>{
+  const origin=i===0?2025:2024;
+  const rows=[];
+  for(const entry of trajectories.values()){
+   if(entry.originYear!==origin||entry.originStatus!=='collected'||entry.history.status!=='checked_catalog'||
+    (i===0?entry.history.observations!==0:entry.history.observations===0))continue;
+   const impacts=entry.impacts.filter(hasExplicitRap);
+   if(!impacts.length)continue;
+   const items=(owners.get(entry.id)||[]).filter(item=>Number.isSafeInteger(item.seq)&&item.seq>=1&&item.seq<=100000&&
+    item.historyChecked===true&&Array.isArray(item.movements)&&(i===0||reviewRapItem(item).observations>0));
+   if(!items.length)continue;
+   items.sort((a,b)=>i===1?Number(reviewRapItem(a).repeated>0)-Number(reviewRapItem(b).repeated>0)||a.seq-b.seq:a.seq-b.seq);
+   // Preferir controle sem repetição; variar itens elegíveis por execução.
+   const preferred=i===1&&items.some(item=>!reviewRapItem(item).repeated)?items.filter(item=>!reviewRapItem(item).repeated):items;
+   const item=preferred[window%preferred.length];
+   rows.push({id:entry.id,seq:item.seq,stored:item.movements,storedChecked:true,cohort,impacts});
+  }
+  return rows.sort((a,b)=>a.id.localeCompare(b.id));
+ });
+ const choose=(pool,count)=>{
+  if(!pool.length)return [];
+  const offset=((window%pool.length)*Math.min(count,pool.length))%pool.length;
+  return pool.slice(offset).concat(pool.slice(0,offset)).slice(0,count);
+ };
+ const selected=pools.map((pool,i)=>choose(pool,i===0?6:4));
+ const histories=[],impacts=[],usedDocs=new Set();
+ // Alternar coortes para que o orçamento não exclua os controles.
+ for(let i=0;i<Math.max(...selected.map(p=>p.length));i++)for(const pool of selected){
+  const row=pool[i];if(!row)continue;
+  const {impacts:available,...history}=row;histories.push(history);
+  const max=row.cohort===comparisonCohorts[0]?4:2;
+  if(impacts.filter(x=>x.cohort===row.cohort).length>=max)continue;
+  for(const candidate of available){
+   if(usedDocs.has(candidate.id)||!DOC.test(candidate.id))continue;
+   const month=months.find(m=>m.month===candidate.month);
+   const links=(month?.relations||[]).filter(l=>l.from===candidate.id&&l.to===row.id);
+   if(links.length!==1)continue;
+   impacts.push({id:candidate.id,phase:candidate.phase,cohort:row.cohort,links});
+   usedDocs.add(candidate.id);break;
+  }
+ }
+ const counts=Object.fromEntries(comparisonCohorts.map((c,i)=>[c,{eligibleNotes:pools[i].length,
+  selectedHistories:histories.filter(x=>x.cohort===c).length,selectedImpactDocuments:impacts.filter(x=>x.cohort===c).length}]));
+ return {histories,impacts,counts};
+}
+export function summarizeInscriptionComparison(plan,histories,impacts){
+ const out={};
+ for(const c of comparisonCohorts){
+  const h=histories.filter(x=>x.cohort===c),p=impacts.filter(x=>x.cohort===c);
+  const complete=h.filter(x=>x.status!=='unavailable'),ok=p.filter(x=>x.status!=='unavailable');
+  const withLater=r=>Object.values(r.operationEvidence).some(e=>e.years.following+e.years.later>0);
+  const hasFreshRap=r=>['rpInscribedCents','rpCancelledCents','rpPaidCents'].some(k=>r.fields[k].positive+r.fields[k].negative>0);
+  out[c]={...plan.counts[c],historiesAttempted:h.length,historiesCompleted:complete.length,
+   historiesUnavailable:h.length-complete.length,historiesEmpty:complete.filter(r=>r.status==='empty').length,
+   sameMultiset:complete.filter(r=>r.historyComparison==='same_multiset').length,
+   withFreshQualifiedInscription:complete.filter(r=>r.freshInscription.observations>0).length,
+   withRawQualifiedInscription:complete.filter(r=>r.rawQualifiedInscription>0).length,
+   withRawNormalizedLabelDifference:complete.filter(r=>r.rawLabelDifferences>0).length,
+   withLaterMovement:complete.filter(withLater).length,
+   impactsAttempted:p.length,impactsCompleted:ok.length,impactsUnavailable:p.length-ok.length,
+   matchedTargetPairs:ok.reduce((n,r)=>n+r.matchedPriorPairs,0),
+   impactDocumentsWithFreshNonzeroRap:ok.filter(hasFreshRap).length};
+ }
+ return out;
+}
+
 /** Captura linhas brutas somente em memória, e somente usa resultados após a
  * mesma validação e paginação completa da rotina regular. */
 export async function auditTargetHistory(sample,{token,budget,request=getCguArray}={}){
@@ -250,6 +332,8 @@ export async function auditTargetHistory(sample,{token,budget,request=getCguArra
   missingStoredSignatures:checked?[...old.keys()].filter(k=>!fresh.has(k)).length:0,
   additionalSignatures:checked?[...fresh.keys()].filter(k=>!old.has(k)).length:0,
   operationEvidence:summarizeRapOperations(events,year(sample.id)),schemaEvidence:summarizeRapSchema(raw),
+  rawQualifiedInscription:raw.filter(r=>rapOperationEvidence(r?.operacao)==='qualified_inscription').length,
+  rawLabelDifferences:events.filter((e,i)=>rapOperationEvidence(raw[i]?.operacao)!==rapOperationEvidence(e.operation)).length,
   storedInscription:reviewRapItem({movements:sample.stored}),
   freshInscription:reviewRapItem({movements:events}),
   duplicateGroups,rawIdenticalGroups,rawDifferentGroups,extraIdentityFieldGroups,
@@ -346,7 +430,8 @@ async function main(){
   months.push(validateMonth(JSON.parse(await readFile(join(root,'data/months',month+'.json'),'utf8'))));
  const runNumber=Number(process.env.GITHUB_RUN_NUMBER||0);
  const window=Number.isSafeInteger(runNumber)&&runNumber>=0?runNumber:0;
- const plan=planTargetedRap(months,{window,discovery:process.argv.includes('--discovery')});
+ const compare=process.argv.includes('--compare-inscription');
+ const plan=compare?planInscriptionComparison(months,{window}):planTargetedRap(months,{window,discovery:process.argv.includes('--discovery')});
  console.log('Cobertura RAP canônica (somente contagens): '+JSON.stringify(summarizeRapEvidence(months)));
  console.log('Plano dirigido RAP (somente contagens): '+JSON.stringify(plan.counts));
  if(process.argv.includes('--dry-run'))return;
@@ -363,7 +448,8 @@ async function main(){
  const schema={history:emptyRapSchemaEvidence(),liquidation:emptyRapSchemaEvidence(),payment:emptyRapSchemaEvidence()};
  for(const h of histories)if(h.schemaEvidence)mergeRapSchemaEvidence(schema.history,h.schemaEvidence);
  for(const i of impacts)if(i.schemaEvidence)mergeRapSchemaEvidence(schema[i.phase===2?'liquidation':'payment'],i.schemaEvidence);
- const details=await auditRapDetailSchema(planRapDetailSamples(months,{window}),{token,budget});
+ if(compare)console.log('Comparacao de inscricoes por origem (somente contagens): '+JSON.stringify(summarizeInscriptionComparison(plan,histories,impacts)));
+ const details=await auditRapDetailSchema(compare?[]:planRapDetailSamples(months,{window}),{token,budget});
  console.log('Sondagem de estrutura RAP (somente contagens): '+JSON.stringify({schema,details}));
  console.log('Orçamento HTTP: '+JSON.stringify(budget.snapshot()));
  if(histories.length+impacts.length===0||(histories.every(x=>x.status==='unavailable')&&impacts.every(x=>x.status==='unavailable')))

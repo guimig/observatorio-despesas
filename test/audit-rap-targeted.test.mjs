@@ -243,3 +243,46 @@ test('cancelamento no mesmo exercício é investigado sem inflar contagens inter
  assert.equal(r.cancellations.confirmed,1);assert.equal(r.expectedPriorPairs,0);assert.equal(r.matchedPriorPairs,0);
  assert.equal(r.fields.rpCancelledCents.positive,0);
 });
+
+test('comparação de inscrições seleciona NEs distintas 2025 com RAP explícito e controles 2024',async()=>{
+ const {planInscriptionComparison}=await import('../src/audit-rap-targeted.mjs');
+ const ne25=n=>'158459264222025NE'+String(n).padStart(6,'0');
+ const ne24=n=>'158459264222024NE'+String(n).padStart(6,'0');
+ const ob26=n=>'158459264222026OB'+String(n).padStart(6,'0');
+ const rows=[...Array.from({length:8},(_,i)=>[ne25(i+1),ob26(i+1)]),
+  ...Array.from({length:5},(_,i)=>[ne24(i+1),ob26(i+21)])];
+ const components={rowCount:1,repeatedRows:0,liquidatedCents:0,paidCents:0,rpInscribedCents:0,rpCancelledCents:0,rpPaidCents:10000};
+ const months=[...['2024','2025'].map(y=>({month:y+'-12',unit:'158459',
+  documents:rows.filter(([id])=>id.slice(11,15)===y).map(([id])=>({id,phase:1,date:y+'-12-01',itemsDetailVersion:2})),
+  relations:[],itemsByDocument:Object.fromEntries(rows.filter(([id])=>id.slice(11,15)===y).map(([id])=>[id,
+   [{seq:1,historyChecked:true,movements:y==='2024'?[event]:[]},{seq:2,historyChecked:true,movements:y==='2024'?[event,event]:[]}]]))})),
+  {month:'2026-01',unit:'158459',documents:rows.map(([,id])=>({id,phase:3,date:'2026-01-02',paymentLinksChecked:true})),
+   relations:rows.map(([to,from],i)=>({from,to,cents:i===0?0:10000,impactComponents:i===0?{...components,rpPaidCents:0}:components}))}];
+ const p=planInscriptionComparison(months,{window:0});
+ assert.equal(p.counts.origin_2025_missing_inscription.eligibleNotes,7);
+ assert.equal(p.counts.origin_2024_control.eligibleNotes,5);
+ assert.equal(p.histories.length,10);assert.equal(p.impacts.length,6);
+ assert.equal(new Set(p.histories.map(x=>x.id)).size,10);
+ assert.equal(new Set(p.impacts.map(x=>x.id)).size,6);
+ assert.ok(p.histories.filter(x=>x.cohort==='origin_2024_control').every(x=>x.seq===1));
+ assert.ok(!p.histories.some(x=>x.id===ne25(1)));
+ assert.ok(!JSON.stringify(p.counts).includes(ne25(2)));
+ assert.notDeepEqual(planInscriptionComparison(months,{window:1}).histories.map(x=>x.id),p.histories.map(x=>x.id));
+ months[1].itemsByDocument[ne25(2)][0].historyChecked=false;
+ assert.equal(planInscriptionComparison(months).counts.origin_2025_missing_inscription.eligibleNotes,6);
+});
+test('comparação registra cobertura, data posterior, rótulo bruto e impacto sem identificar NE',async()=>{
+ const {summarizeInscriptionComparison}=await import('../src/audit-rap-targeted.mjs');
+ const cohort='origin_2025_missing_inscription',control='origin_2024_control';
+ const h=await auditTargetHistory({id:'158459264222025NE000001',seq:1,cohort,stored:[]},{token:'fake',request:async u=>
+  new URL(u).searchParams.get('pagina')==='1'?[{...raw,data:'11/01/2026'}]:[]});
+ const fail={cohort:control,status:'unavailable',reason:'consulta_indisponivel'};
+ const p=await auditTargetImpact({id:ob,phase:3,cohort:control,links:[{to:ne,cents:10000}]},
+  {token:'fake',request:async(_,page)=>page===1?[{empenho:ne,valorPago:'0,00',valorRestoPago:'100,00'}]:[]});
+ const r=summarizeInscriptionComparison({counts:{[cohort]:{selectedHistories:2},[control]:{selectedHistories:1}}},[h,fail],[p]);
+ assert.equal(r[cohort].historiesAttempted,1);assert.equal(r[cohort].withFreshQualifiedInscription,1);
+ assert.equal(r[cohort].withRawQualifiedInscription,1);assert.equal(r[cohort].withRawNormalizedLabelDifference,0);
+ assert.equal(r[cohort].withLaterMovement,1);assert.equal(r[control].historiesUnavailable,1);
+ assert.equal(r[control].impactDocumentsWithFreshNonzeroRap,1);assert.equal(r[control].matchedTargetPairs,1);
+ assert.ok(!JSON.stringify(r).includes(ne));
+});
