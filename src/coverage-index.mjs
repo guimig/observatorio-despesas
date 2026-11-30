@@ -1,5 +1,6 @@
 /** Indice agregado derivado no build, nao uma segunda base de dados. */
 import {buildIntegratedIndex,summarizeIntegratedCoverage} from '../assets/integrated-trajectory.js';
+import {auditBudgetCrosswalk} from '../assets/budget-crosswalk.js';
 import {isIfcAdhesion} from '../assets/procurement-structured-filters.js';
 import {scopeMonths,brazilMonth,FIRST_DATE,inScopeNe,closedCatalogCoverage} from './collection-scope.mjs';
 import {currentDateInBrazil} from './backfill.mjs';
@@ -15,7 +16,7 @@ function status(c,closed){
  if(c.status!=='complete')return c.status;
  return closed&&!closedCatalogCoverage(c)?'unsealed':closed?'complete':'open';
 }
-export function buildCoverageIndex({months,manifest,procurement,notices,atas,tender,participants,cguContracts=[],now=new Date()}){
+export function buildCoverageIndex({months,manifest,procurement,notices,atas,tender,participants,cguContracts=[],budgetHistory=null,now=new Date()}){
  const calendar=scopeMonths(now),current=brazilMonth(now),known=new Map(months.map(m=>[m.month,m]));
  const origin=new Set(),refs=new Set();
  const all=months.flatMap(m=>m.documents);
@@ -64,6 +65,9 @@ export function buildCoverageIndex({months,manifest,procurement,notices,atas,ten
    documents:sum('documents',list),pending:sum('pendingLiquidations',list)+sum('pendingPayments',list)+sum('pendingItems',list)};
  });
  const closed=rows.filter(r=>r.month<current);
+ const integratedIndex=buildIntegratedIndex({months,contracts,notices:publications,atas:atas?.atas||[],arpDetails:participants?.details||[],tender,cguContracts,totalMonths:manifest?.months?.length??months.length,today:currentDateInBrazil(now)});
+ const coverageByYear=Object.fromEntries(byYear.map(y=>[y.year,{closedDays:y.days,completeDays:y.completeDays,partialDays:y.partialDays,missingDays:y.missingDays}]));
+ const budgetCrosswalk=budgetHistory?.details?.years?.length?auditBudgetCrosswalk({index:integratedIndex,annual:budgetHistory.annual,details:budgetHistory.details,coverageByYear}):null;
  return {schemaVersion:1,unit:'158459',from:FIRST_DATE,asOf:currentDateInBrazil(now),
   source:'Indicadores derivados dos arquivos canonicos validados no build',
   revision:process.env.GITHUB_SHA||null,
@@ -99,7 +103,8 @@ export function buildCoverageIndex({months,manifest,procurement,notices,atas,ten
    arpByYear,
    lastAtaCheck:latest((atas?.checks||[]).map(c=>c.checkedAt)),lastParticipationCheck:latest((participants?.checks||[]).map(c=>c.checkedAt)),
    atas:atas?.atas?.length||0,ataParticipationChecked:(atas?.atas||[]).filter(a=>participationIds.has(a.id)).length},
-  integrated:summarizeIntegratedCoverage(buildIntegratedIndex({months,contracts,notices:publications,atas:atas?.atas||[],arpDetails:participants?.details||[],tender,cguContracts,totalMonths:manifest?.months?.length??months.length,today:currentDateInBrazil(now)})),
+  integrated:summarizeIntegratedCoverage(integratedIndex),
+  ...(budgetCrosswalk?{budgetCrosswalk}:{}),
   commitmentChronology:buildCommitmentChronology(months,{today:currentDateInBrazil(now)}),
   commitmentValues:summarizeCommitmentValues(months,{today:currentDateInBrazil(now)}),
   rapReadiness:summarizeRapReadiness(buildRapTrajectories(months,{totalMonths:manifest?.months?.length??months.length,today:currentDateInBrazil(now)})),

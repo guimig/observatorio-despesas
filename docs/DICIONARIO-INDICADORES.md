@@ -45,3 +45,5 @@ UO 26422: totais nominais anuais SIOP, com cinco métricas separadas, data-base 
 ### Correspondência classificatória SIOP × CGU — auditoria C4
 
 Contagem de documentos canônicos observados, por ano da data documental e fase. Classificação direta compara código e exercício do identificador SIAFI com tupla efetivamente existente no catálogo SIOP; origem usa NE explícita e classificada, com impactos consultados e sem ambiguidades. Múltiplas origens não são rateadas; correspondência de classificação não equivale a atribuição financeira. Ano de origem anterior ao próprio exercício documental não comprova inscrição RAP. Indicadores de ausência, divergência e cobertura são contagens distintas e não demonstram irregularidade ou saldo. Ver metodologia em ORCAMENTO-INTEGRADO.md.
+
+A navegação de Orçamento para Despesas é um recorte exploratório de classificação **direta**, não alocação de valores pela NE. O índice de cobertura gerado no build informa os dois métodos separadamente e não armazena identificadores de documentos no agregado C4. Referência a NE anterior ao corte e origem não localizada podem se sobrepor.

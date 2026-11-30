@@ -25,6 +25,28 @@ function render(root,x){
  root.append(elem('h3','','Pendências de detalhamento CGU'));
  metricGrid(root,[['Vínculos de liquidações',fmt(c.pendingLiquidations)],['Vínculos de pagamentos',fmt(c.pendingPayments)],['Itens de empenho / revisão v2',fmt(c.pendingItems)],['Históricos de itens conhecidos',fmt(c.pendingHistories)],['Documentos sem descrição publicada',fmt(c.missingDescriptions)],['Liquidações para conferência de valor',fmt(c.liquidationReviews)]]);
  root.append(elem('p','helper','Referências a NEs anteriores ao corte: '+fmt(c.originsBeforeCutoff)+'. Não entram na fila de origem. Sobreposições entre fases: '+fmt(c.phaseObservations)+'. Nenhum destes indicadores constitui saldo ou conclusão de irregularidade.'));
+ if(x.budgetCrosswalk?.catalogYears?.length){
+  const b=x.budgetCrosswalk,phaseLabels={1:'Empenhos',2:'Liquidações',3:'Pagamentos'};
+  root.append(elem('h3','','Correspondência SIOP × CGU'));
+  root.append(elem('p','helper','Documentos canônicos por ano da data documental e fase. Classificação direta usa o exercício do identificador; origem usa a NE explícita e impactos consultados. A referência SIOP é institucional (UO 26422), não dotação de Araquari.'));
+  const reference=b.catalogYears.map(y=>y.year+' ('+dt(y.sourceDate)+')').join(' · ');
+  root.append(elem('p','helper','Referência das classificações SIOP: '+reference+'.'));
+  const rows=b.years.flatMap(y=>Object.entries(y.phases).map(([phase,p])=>[
+    y.year+' · '+phaseLabels[phase],fmt(p.documents),
+    p.documents?bar(p.direct.matched||0,p.documents,'documentos com classificação direta compatível'):'—',
+    p.documents?bar(p.origin.matched||0,p.documents,'documentos com classificação de origem compatível'):'—',
+    phase==='1'?'—':fmt(p.originEvidence.impacts_pending||0),
+    fmt(p.referencesBeforeCutoff+(p.origin.document_before_cutoff||0)),
+    fmt(p.missingOriginDocuments),fmt(p.multipleOrigins)
+  ]));
+  table(root,['Exercício / fase','Documentos','Direta','Pela origem','Impactos pendentes','Referências anteriores a 2024','Origem não localizada','Múltiplas NEs'],rows);
+  const causes={missing:'Classificação ausente',multiple:'Classificação múltipla',invalid_code:'Código não reconhecido',code_not_in_catalog:'Código não observado no SIOP',combination_not_in_catalog:'Combinação não observada no SIOP',catalog_unavailable:'Exercício sem catálogo de detalhe'};
+  const pending={};
+  for(const y of b.years)for(const p of Object.values(y.phases))for(const [k,n] of Object.entries(p.direct))if(k!=='matched')pending[k]=(pending[k]||0)+n;
+  const entries=Object.entries(pending).sort((a,b)=>b[1]-a[1]);
+  if(entries.length)table(root,['Motivo da não correspondência direta','Documentos'],entries.map(([k,n])=>[causes[k]||'Classificação não verificada',fmt(n)]));
+  root.append(elem('p','helper','As colunas de pendências podem se sobrepor. Referência a NE antiga não prova inscrição em restos a pagar. Correspondência é uma contagem de classificações compatíveis, não vínculo monetário ou percentual de execução institucional. Não somar fases.'));
+ }
  if(x.commitmentChronology){
   const n=x.commitmentChronology;
   root.append(elem('h3','','Conciliação cronológica dos empenhos'));
