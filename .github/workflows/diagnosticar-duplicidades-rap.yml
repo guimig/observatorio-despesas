@@ -5,7 +5,7 @@ on:
       mode:
         description: Modo de auditoria RAP
         type: choice
-        options: [discovery, compare-inscription]
+        options: [discovery, compare-inscription, year-end]
         default: discovery
   push:
     branches: [main]
@@ -13,6 +13,7 @@ on:
       - '.github/workflows/diagnosticar-duplicidades-rap.yml'
       - 'src/audit-rap-targeted.mjs'
       - 'src/rap-schema-discovery.mjs'
+      - 'src/audit-rap-year-end.mjs'
 permissions:
   contents: read
 concurrency:
@@ -34,16 +35,18 @@ jobs:
         run: |
           node --check src/audit-rap-targeted.mjs
           node --check src/rap-schema-discovery.mjs
-          node --test test/audit-rap-targeted.test.mjs
+          node --check src/audit-rap-year-end.mjs
+          node --test test/audit-rap-targeted.test.mjs test/audit-rap-year-end.test.mjs
           npm run check:data
       - name: Sondagem autenticada efêmera
         env:
           CGU_API_KEY: ${{ secrets.CGU_API_KEY }}
-          RAP_AUDIT_MODE: ${{ inputs.mode || 'compare-inscription' }}
+          RAP_AUDIT_MODE: ${{ inputs.mode || 'year-end' }}
         run: |
           set -o pipefail
           case "$RAP_AUDIT_MODE" in
             compare-inscription) node src/audit-rap-targeted.mjs --compare-inscription ;;
+            year-end) node src/audit-rap-year-end.mjs ;;
             discovery) node src/audit-rap-targeted.mjs --discovery ;;
             *) exit 1 ;;
           esac | tee -a "$GITHUB_STEP_SUMMARY"
