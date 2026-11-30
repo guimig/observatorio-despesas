@@ -3,7 +3,7 @@ import { copyFile, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve, dirname } from 'node:path';
 import { validatePublishedData } from './store.mjs';
 import {readPublicDictionaries,SIOP_PUBLIC_PATH} from './siop-public-catalog.mjs';
-import {validateBudgetHistory,ANNUAL_PATH,INDEX_PATH,LEGACY_PATH} from './budget-history-store.mjs';
+import {validateBudgetHistory,ANNUAL_PATH,INDEX_PATH,LEGACY_PATH,DETAIL_PATH} from './budget-history-store.mjs';
 import { readProcurement } from './procurement-store.mjs';
 import { readNotices } from './pncp-notices-store.mjs';
 import { readAtas } from './pncp-atas-store.mjs';

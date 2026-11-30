@@ -1,7 +1,7 @@
 /** Verifica se o CDN do Pages serve os arquivos gerados, sem consultar APIs CGU. */
 import { readFile } from 'node:fs/promises';
 import { resolve,join } from 'node:path';
-import {ANNUAL_PATH,INDEX_PATH,LEGACY_PATH} from './budget-history-store.mjs';
+import {ANNUAL_PATH,INDEX_PATH,LEGACY_PATH,DETAIL_PATH} from './budget-history-store.mjs';
 
 const wait=ms=>new Promise(done=>setTimeout(done,ms));
 export async function comparePublication(site,expected,{fetcher=fetch}={}){
@@ -9,7 +9,7 @@ export async function comparePublication(site,expected,{fetcher=fetch}={}){
     throw Error('URL HTTPS do GitHub Pages inválida');
   const base=new URL(site.endsWith('/')?site:site+'/');
   for(const [relative,contents] of Object.entries(expected)){
-    if(!/^(index\.html|assets\/[A-Za-z0-9.-]+|data\/(?:manifest|coverage-index|relationship-index)\.json|data\/procurement\/(?:contracts|notices|atas|ata-participants|tender-items|cgu-contract-links)\.json|data\/siop\/(?:dictionaries|annual)\.json|data\/sidra\/indices\.json|data\/historical\/araquari-monthly\.json|data\/months\/20\d{2}-(0[1-9]|1[0-2])\.json)$/.test(relative))
+    if(!/^(index\.html|assets\/[A-Za-z0-9.-]+|data\/(?:manifest|coverage-index|relationship-index)\.json|data\/procurement\/(?:contracts|notices|atas|ata-participants|tender-items|cgu-contract-links)\.json|data\/siop\/(?:dictionaries|annual|details)\.json|data\/sidra\/indices\.json|data\/historical\/araquari-monthly\.json|data\/months\/20\d{2}-(0[1-9]|1[0-2])\.json)$/.test(relative))
       throw Error('Caminho de publicação não permitido');
     const target=new URL(relative,base);
     target.searchParams.set('v',String(Date.now()));
@@ -50,7 +50,7 @@ export async function verifyPublication({
     try{expected[path]=await readFile(join(dist,path),'utf8')}catch(e){if(e.code!=='ENOENT')throw e}
   }
   try{expected['data/siop/dictionaries.json']=await readFile(join(dist,'data/siop/dictionaries.json'),'utf8')}catch(e){if(e.code!=='ENOENT')throw e}
-  for(const path of [ANNUAL_PATH,INDEX_PATH,LEGACY_PATH]){
+  for(const path of [ANNUAL_PATH,INDEX_PATH,LEGACY_PATH,DETAIL_PATH]){
     try{expected[path]=await readFile(join(dist,path),'utf8')}catch(e){if(e.code!=='ENOENT')throw e}
   }
   for(const month of monthFiles.slice(0,8))expected[month.path]=month.contents;

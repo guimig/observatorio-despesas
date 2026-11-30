@@ -57,10 +57,10 @@ test('Pages acompanha coletas automaticas CGU bem-sucedidas sem duplicar publica
  }
 });
 
-test('verificador Pages permite exatamente os tres catalogos historicos',async()=>{
- const files={'data/siop/annual.json':'a','data/sidra/indices.json':'b','data/historical/araquari-monthly.json':'c','assets/budget-panel.js':'d'};
+test('verificador Pages permite exatamente os catalogos orcamentarios permitidos',async()=>{
+ const files={'data/siop/annual.json':'a','data/siop/details.json':'detalhe','data/sidra/indices.json':'b','data/historical/araquari-monthly.json':'c','assets/budget-panel.js':'d'};
  const fetcher=async url=>({ok:true,text:async()=>files[new URL(url).pathname.slice(1)]});
- assert.deepEqual(await comparePublication('https://example.org/',files,{fetcher}),{ok:true,files:4});
+ assert.deepEqual(await comparePublication('https://example.org/',files,{fetcher}),{ok:true,files:5});
  for(const path of ['data/sidra/raw.json','data/historical/raw.json','data/siop/raw.json']){
   await assert.rejects(comparePublication('https://example.org/',{[path]:'x'},{fetcher}));
  }
