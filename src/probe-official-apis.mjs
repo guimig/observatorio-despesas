@@ -10,6 +10,9 @@ export const API_CATALOG=Object.freeze([
  {name:'CGU',url:'https://api.portaldatransparencia.gov.br/v3/api-docs',
   routes:[
    '/api-de-dados/despesas/documentos',
+   '/api-de-dados/despesas/favorecidos-finais-por-documento',
+   '/api-de-dados/despesas/plano-orcamentario',
+   '/api-de-dados/contratos/id',
    '/api-de-dados/despesas/documentos/{codigo}',
    '/api-de-dados/despesas/documentos-relacionados',
    '/api-de-dados/despesas/empenhos-impactados',
@@ -19,6 +22,27 @@ export const API_CATALOG=Object.freeze([
    '/api-de-dados/contratos/documentos-relacionados',
    '/api-de-dados/licitacoes',
    '/api-de-dados/contratos']},
+ {name:'COMPRAS_ABERTOS',url:'https://dadosabertos.compras.gov.br/v3/api-docs',
+  routes:[
+   '/modulo-uasg/1_consultarUasg',
+   '/modulo-uasg/2_consultarOrgao',
+   '/modulo-contratacoes/1_consultarContratacoes_PNCP_14133',
+   '/modulo-contratacoes/1.1_consultarContratacoes_PNCP_14133_Id',
+   '/modulo-contratacoes/2_consultarItensContratacoes_PNCP_14133',
+   '/modulo-contratacoes/2.1_consultarItensContratacoes_PNCP_14133_Id',
+   '/modulo-contratacoes/3_consultarResultadoItensContratacoes_PNCP_14133',
+   '/modulo-contratacoes/3.1_consultarResultadoItensContratacoes_PNCP_14133_Id',
+   '/modulo-arp/1_consultarARP',
+   '/modulo-arp/2_consultarARPItem',
+   '/modulo-arp/3_consultarUnidadesItem',
+   '/modulo-arp/4_consultarEmpenhosSaldoItem',
+   '/modulo-arp/5_consultarAdesoesItem',
+   '/modulo-contratos/1_consultarContratos',
+   '/modulo-contratos/1.1_consultarContratos_Id',
+   '/modulo-contratos/2_consultarContratosItem',
+   '/modulo-contratos/2.1_consultarContratosItem_Id',
+   '/modulo-ocds/1_releases',
+   '/modulo-pgc/1_consultarPgcDetalhe']},
  {name:'CONTRATOS_GOV',url:'https://contratos.comprasnet.gov.br/docs/api-docs.json',
   routes:[
    '/api/v1/empenho/rp',
@@ -41,7 +65,11 @@ export const API_CATALOG=Object.freeze([
  {name:'PNCP',url:'https://pncp.gov.br/api/consulta/v3/api-docs',
   routes:[
    '/v1/contratos/atualizacao',
-   '/v1/instrumentoscobranca/inclusao']}
+   '/v1/instrumentoscobranca/inclusao',
+   '/v1/atas/atualizacao',
+   '/v1/contratacoes/atualizacao',
+   '/v1/pca/usuario',
+   '/v1/pca/atualizacao']}
 ]);
 const MAX_BYTES=8*1024*1024;
 const SAFE_NAME=/^[a-zA-Z0-9_-]{1,60}$/;
@@ -137,8 +165,11 @@ export async function inspectOfficialCatalog(source,{
  if(result.status!=='parsed')return {source:source.name,status:result.status,routes:[]};
  return {source:matched.name,...summarizeOpenApi(result.data,matched)};
 }
+export function selectedCatalogs(fourFronts=false){
+ return fourFronts?API_CATALOG.filter(s=>['CGU','COMPRAS_ABERTOS','PNCP'].includes(s.name)):API_CATALOG;
+}
 export async function main(){
- for(const source of API_CATALOG){
+ for(const source of selectedCatalogs(process.argv.includes('--four-fronts'))){
    const result=await inspectOfficialCatalog(source);
    console.log('Metadados oficiais OpenAPI: '+JSON.stringify(result));
  }

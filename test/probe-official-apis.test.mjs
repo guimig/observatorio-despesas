@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {API_CATALOG,summarizeOpenApi,inspectOfficialCatalog}
+import {API_CATALOG,summarizeOpenApi,inspectOfficialCatalog,selectedCatalogs}
   from '../src/probe-official-apis.mjs';
 
 const source=API_CATALOG.find(s=>s.name==='CONTRATOS_GOV');
@@ -69,4 +69,21 @@ test('OpenAPI informa somente limites numericos seguros dos parametros',()=>{
  assert.deepEqual(r.routes[0].query,[{name:'tamanhoPagina',required:false,
    minimum:10,maximum:500},{name:'pagina',required:true}]);
  assert.equal(JSON.stringify(r).includes('CPF'),false);
+});
+
+test('quatro frentes restringem metadados a CGU Compras Abertos e PNCP',()=>{
+ const selected=selectedCatalogs(true);
+ assert.deepEqual(selected.map(x=>x.name),['CGU','COMPRAS_ABERTOS','PNCP']);
+ const compras=selected[1];
+ assert.ok(compras.routes.includes('/modulo-arp/5_consultarAdesoesItem'));
+ assert.ok(compras.routes.includes('/modulo-contratos/2_consultarContratosItem'));
+ assert.ok(compras.routes.includes('/modulo-ocds/1_releases'));
+ assert.ok(compras.routes.every(x=>!x.includes('modulo-material')&&!x.includes('modulo-servico')&&!x.includes('pesquisa-preco')));
+ assert.ok(selected[0].routes.includes('/api-de-dados/despesas/favorecidos-finais-por-documento'));
+ const spec={paths:{'/modulo-arp/5_consultarAdesoesItem':{get:{parameters:[
+   {name:'numeroAta',in:'query',required:true,example:'not_logged'}]}}}};
+ const route=summarizeOpenApi(spec,compras).routes.find(x=>x.path.endsWith('5_consultarAdesoesItem'));
+ assert.equal(route.status,'documented');
+ assert.deepEqual(route.query,[{name:'numeroAta',required:true}]);
+ assert.ok(!JSON.stringify(route).includes('not_logged'));
 });

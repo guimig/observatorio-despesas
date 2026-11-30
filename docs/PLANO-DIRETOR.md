@@ -1,5 +1,7 @@
 # Plano diretor v0.2 — Observatório de Despesas Públicas
 
+**Diretriz de 30/11/2026:** desenvolver em paralelo as frentes financeira (CGU), contratual (PNCP/Compras.gov.br), orçamentária (SIOP/SIDRA) e integração de evidências. Ver [plano das quatro frentes](QUATRO-FRENTES.md), que prevalece sobre prioridades anteriores de expansão. Emendas parlamentares, CATMAT/CATSER e pesquisa comparativa de preços estão adiados; itens de empenho, licitação, ata e contrato permanecem no escopo. O recorte histórico vigente é janeiro de 2024 em diante.
+
 **Diretriz superveniente de 23/11/2026:** adiar a integração Tesouro Gerencial e priorizar prospecção de **APIs oficiais com consulta atualizável** (CGU/Portal da Transparência, Contratos.gov.br e PNCP). A base anual da STN não servirá para inferir saldos de RP dinâmicos. A prioridade de desenvolvimento está detalhada em [Fontes API e critérios de validação](FONTES-API-PRIORIDADES.md). Esta decisão prevalece sobre propostas anteriores de importação contábil imediata.
 
 Revisão de 22/11/2026. **Plano executável**, sujeito a validação funcional, jurídica e contábil. A `UG 158459` é o Campus Araquari; a `UO 26422` é o IFC institucional, e não um sinônimo da UG. Este projeto **não** é sistema oficial nem substitui SIAFI/Tesouro Gerencial.
