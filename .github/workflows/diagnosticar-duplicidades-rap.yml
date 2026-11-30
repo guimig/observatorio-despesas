@@ -1,6 +1,12 @@
 name: Auditar inscricoes, cancelamentos e componentes RAP dirigidos
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Modo de auditoria RAP
+        type: choice
+        options: [discovery, compare-inscription]
+        default: discovery
   push:
     branches: [main]
     paths:
@@ -33,6 +39,11 @@ jobs:
       - name: Sondagem autenticada efêmera
         env:
           CGU_API_KEY: ${{ secrets.CGU_API_KEY }}
+          RAP_AUDIT_MODE: ${{ inputs.mode || 'compare-inscription' }}
         run: |
           set -o pipefail
-          node src/audit-rap-targeted.mjs --discovery | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$RAP_AUDIT_MODE" in
+            compare-inscription) node src/audit-rap-targeted.mjs --compare-inscription ;;
+            discovery) node src/audit-rap-targeted.mjs --discovery ;;
+            *) exit 1 ;;
+          esac | tee -a "$GITHUB_STEP_SUMMARY"
