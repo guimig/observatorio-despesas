@@ -2,6 +2,11 @@ name: Monitorar atrasos de coleta e publicacao
 on:
   workflow_dispatch:
     inputs:
+      scope:
+        description: 'Escopo do monitor: piloto externo somente enriquecimento ou todas as rotinas'
+        type: choice
+        default: all
+        options: ['all','enrichment']
       dry_run:
         description: 'Apenas verificar sem disparar'
         type: boolean
@@ -19,6 +24,7 @@ on:
     paths:
       - '.github/workflows/monitorar-agenda.yml'
       - 'src/watchdog-agenda.mjs'
+      - 'src/enrichment-agenda.mjs'
 permissions:
   contents: read
   actions: write
@@ -44,6 +50,7 @@ jobs:
           node-version: '22'
       - name: Consultar agenda e disparar apenas rotinas atrasadas
         env:
+          WATCHDOG_SCOPE: ${{ inputs.scope || 'all' }}
           GH_TOKEN: ${{ github.token }}
           WATCHDOG_DRY_RUN: ${{ (github.event_name == 'push' || inputs.dry_run) && 'true' || 'false' }}
         run: |

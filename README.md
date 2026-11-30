@@ -382,3 +382,7 @@ O workflow de recuperação de origens CGU inclui NEs referenciadas por NS/OB/DF
 ### Recorte e manutenção do acervo
 
 O recorte inicial é 01/01/2024. Consulte [a política de recuperação histórica](docs/recorte-historico.md). A rotina `revisar-cgu-historico.yml` reconsulta até quatro fases completas por dia, prioriza NEs com impactos recentes e mantém o checkpoint operacional fora do Git. Respostas parciais, ausência conflitante de documento confirmado e datas divergentes não substituem o acervo. Os intervalos de 7/30/90 dias definem elegibilidade, não prazo garantido de atualização. A cobertura atual e as falhas ficam nos resumos de execução.
+
+### Agenda atual do enriquecimento CGU
+
+O agendamento nominal é de seis janelas diárias UTC, com watchdog nativo e suporte a piloto externo restrito ao enriquecimento. Ver regras vigentes e configuração segura em [Orçamento integrado — agenda híbrida](docs/ORCAMENTO-INTEGRADO.md#c4--piloto-de-agenda-h%C3%ADbrida-sem-ampliar-cotas). Os textos de cadência anteriores deste README registram fases históricas do projeto. A proteção automática consulta metadados de tentativas reais; não cria novo acervo nem amplia limites CGU.
