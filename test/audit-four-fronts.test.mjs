@@ -14,3 +14,15 @@ test('baseline separa frentes e nao confunde catalogo vazio com cobertura comple
  assert.equal(r.integration.confirmedCommitments,0);
  assert.ok(!JSON.stringify(r).includes('private_marker'));
 });
+
+test('auditoria registra disponibilidade historica sem afirmar conciliacao contabil',()=>{
+ const r=auditFourFronts({months:[],contracts:[],notices:[],atas:[],arpDetails:[],
+  tender:{procedures:[]},cguContracts:[],dictionaries:[],
+  budgetHistory:{annual:{years:[{year:2009,status:'review_zero'},{year:2024}]},
+   legacy:{months:[{}]},indices:{series:{IPCA:{'202610':'100'},INPC:{'202610':'100'}}}},
+  now:new Date('2026-11-30T15:00:00Z')});
+ assert.equal(r.budget.monetaryCatalogIntegrated,true);
+ assert.equal(r.budget.annualYears,2);assert.equal(r.budget.annualYearsUnderReview,1);
+ assert.equal(r.budget.legacyMonths,1);assert.equal(r.budget.indexReference,'202610');
+ assert.equal(r.budget.accountingReconciled,false);
+});

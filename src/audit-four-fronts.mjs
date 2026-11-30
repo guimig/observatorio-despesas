@@ -5,7 +5,9 @@ import {pathToFileURL} from 'node:url';
 import {diagnoseCoverage} from './diagnose-coverage.mjs';
 import {buildIntegratedIndex,summarizeIntegratedCoverage} from '../assets/integrated-trajectory.js';
 import {inScopeMonth} from './collection-scope.mjs';
-export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,now=new Date()}){
+import {validateBudgetHistory} from './budget-history-store.mjs';
+import {commonReference} from '../assets/budget-history.js';
+export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,budgetHistory={},now=new Date()}){
  const financial=diagnoseCoverage(months,{now});
  const integration=summarizeIntegratedCoverage(buildIntegratedIndex({
   months,contracts,notices,atas,arpDetails,tender,cguContracts,totalMonths:months.length
@@ -22,7 +24,11 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
    arpWithCompras:arpDetails.filter(a=>a.compras).length,
    arpWithUnitItems:arpDetails.filter(a=>a.unitItems?.length).length},
   budget:{uo:'26422',dictionaryYears:dictionaries.map(d=>({year:d.year,rows:d.rows.length})),
-   monetaryCatalogIntegrated:false},
+   monetaryCatalogIntegrated:!!(budgetHistory.annual?.years?.length&&budgetHistory.indices&&budgetHistory.legacy),
+   annualYears:budgetHistory.annual?.years?.length||0,
+   annualYearsUnderReview:budgetHistory.annual?.years?.filter(r=>r.status==='review_zero').length||0,
+   legacyMonths:budgetHistory.legacy?.months?.length||0,
+   indexReference:commonReference(budgetHistory.indices?.series),accountingReconciled:false},
   integration,
   caveat:'Contagens do acervo examinado; nao representam cobertura total, atribuicao de campus ou saldos homologados.'};
 }
@@ -31,14 +37,14 @@ async function main(){
  const manifest=await read('manifest.json');
  if(!Array.isArray(manifest.months)||new Set(manifest.months).size!==manifest.months.length||
   !manifest.months.every(inScopeMonth))throw Error('Manifesto invalido');
- const [months,contracts,notices,atas,arp,tender,cgu,siop]=await Promise.all([
+ const [months,contracts,notices,atas,arp,tender,cgu,siop,budgetHistory]=await Promise.all([
   Promise.all(manifest.months.map(m=>read('months/'+m+'.json'))),
   read('procurement/contracts.json'),read('procurement/notices.json'),
   read('procurement/atas.json'),read('procurement/ata-participants.json'),
   read('procurement/tender-items.json'),read('procurement/cgu-contract-links.json'),
-  read('siop/dictionaries.json')]);
+  read('siop/dictionaries.json'),validateBudgetHistory(process.cwd())]);
  const result=auditFourFronts({months,contracts:contracts.contracts,notices:notices.notices,
-  atas:atas.atas,arpDetails:arp.details,tender,cguContracts:cgu.contracts,dictionaries:siop.dictionaries});
+  atas:atas.atas,arpDetails:arp.details,tender,cguContracts:cgu.contracts,dictionaries:siop.dictionaries,budgetHistory});
  console.log(JSON.stringify(result,null,2));
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
