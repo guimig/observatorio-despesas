@@ -995,3 +995,12 @@ Três testes de regressão. Sem chamadas HTTP adicionais, cron,
 cota ou base nova; somente campos normalizados já autorizados
 no esquema canônico, nenhuma resposta bruta. Reversão por revert
 do código, preservando dados validados já recuperados.
+
+
+## Diagnóstico de inscrição por exercício e cobertura de histórico — 30/11/2026
+
+A rodada 46416025334 obteve 240 HTTP 200, 120 tarefas concluídas, 720 pares interanuais, dos quais 454 com componentes; 143 pares de origem 2025 ainda sem componentes. Foram consultados 12 históricos de itens de 2025 (quatro prioritários e oito gerais), sem observação qualificada de inscrição. Isso não prova ausência de RP.
+
+O diagnóstico de cobertura usa a trajetória canônica, por NE única e exercício, antes e depois do enriquecimento e na simulação CI. Coortes sobrepostas: todos os candidatos, referências interanuais e componente RAP não zero validado. Distingue origem ausente/ambígua, catálogo ausente/ambíguo/vazio, histórico parcial e catálogo com todos os históricos consultados. Entre os últimos sem inscrição qualificada, conta históricos sem movimentos, rótulos não qualificados e presença ou não de movimento com data válida posterior ao exercício. As subcontagens podem coexistir. Consulta completa dos itens conhecidos não prova que a fonte expôs todas as operações. Não amplia reconhecimento de rótulos nem infere inscrição, modalidade, valor ou saldo.
+
+Somente contagens nos logs, sem nova chamada HTTP, cache, arquivo de dados, agenda, limites ou regra financeira. Testes de cobertura, ambiguidades, zero e data inválida. A próxima seleção de consultas deve considerar as categorias encontradas no acervo real. Reversão: revert do PR.
