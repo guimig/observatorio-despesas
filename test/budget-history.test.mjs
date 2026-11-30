@@ -1,0 +1,68 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {correctedCents,commonReference,historicalAnnual} from '../assets/budget-history.js';
+import {validateLegacy,validateAnnual,validateIndices,ANNUAL_PATH,INDEX_PATH,LEGACY_PATH,emptyAnnual} from '../src/budget-history-store.mjs';
+import {plannedYears,parseIndices,collectBudgetHistory} from '../src/collect-budget-history.mjs';
+import {FIRST_YEAR} from '../src/collection-scope.mjs';
+const now=new Date('2026-11-30T15:00:00Z');
+const values={initial:100,updated:200,committed:150,liquidated:120,paid:90};
+const sample=year=>({source:'SIOP',uo:'26422',year,sourceDate:'2026-11-29',items:2,cents:values,status:'observed_not_homologated'});
+const indexes={'200912':'100.25','201001':'200.50'};
+test('correcao em centavos sem persistir derivados; arredondamento simetrico',()=>{
+ assert.equal(correctedCents(100,'100.25','200.50'),200);
+ assert.equal(correctedCents(-1,'2','3'),-2);
+ assert.equal(correctedCents(12,null,'3'),null);
+ assert.equal(commonReference({IPCA:indexes,INPC:{'200912':'100','202611':'200'}}),'200912');
+});
+test('legado contem apenas 120 agregados anteriores ao corte e consolida uma vez',async()=>{
+ const legacy=validateLegacy(JSON.parse(await readFile(LEGACY_PATH,'utf8')));
+ assert.equal(legacy.months.length,120);
+ const result=historicalAnnual(legacy.months,2014,{},null);
+ assert.equal(result.nominal,884064644);
+ assert.equal(result.adjusted.IPCA,null);
+ assert.equal(historicalAnnual(legacy.months,2024,{},null),null);
+ assert.equal(historicalAnnual(legacy.months.slice(1),2014,{},null),null);
+ assert.throws(()=>validateLegacy({...legacy,months:[...legacy.months,{month:'202401',cents:1,records:1}]}));
+ assert.equal(FIRST_YEAR,2024);
+});
+test('planejamento anual nao altera recorte documental; valida catalogos separados',()=>{
+ assert.deepEqual(plannedYears(emptyAnnual(),now),Array.from({length:18},(_,i)=>2026-i));
+ const r={year:2026,sourceDate:'2026-11-29',items:2,cents:values,status:'observed_not_homologated'};
+ assert.equal(validateAnnual({...emptyAnnual(),years:[r]},now).years.length,1);
+ assert.throws(()=>validateAnnual({...emptyAnnual(),years:[{...r,year:2008}]},now));
+ assert.throws(()=>validateAnnual({...emptyAnnual(),years:[r,r]},now));
+ assert.throws(()=>validateAnnual({...emptyAnnual(),years:[{...r,cents:{...values,paid:null}}]},now));
+ assert.throws(()=>validateAnnual({...emptyAnnual(),years:[{...r,year:2009,cents:{...values,committed:0}}]},now));
+ assert.throws(()=>validateIndices({schemaVersion:1,source:'SIDRA_IBGE',series:{IPCA:{'202612':'100'},INPC:indexes}},now));
+});
+test('SIDRA rejeita lacunas e duplicidade divergente',()=>{
+ const row=(p,v)=>({D3C:p,V:v});
+ const rows=[{},row('200912','100.0'),row('201001','100.5')];
+ assert.deepEqual(parseIndices(rows,now),{'200912':'100.0','201001':'100.5'});
+ assert.throws(()=>parseIndices([{},row('200912','100'),row('201002','101')],now));
+ assert.throws(()=>parseIndices([...rows,row('201001','200')],now),/divergent_sidra/);
+});
+test('coleta idempotente; preserva ultimo dado valido em falha ou regressao',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'budget-history-'));
+ try{
+  const args={root,now,query:async y=>sample(y),getIndices:async()=>indexes};
+  const first=await collectBudgetHistory(args);
+  assert.equal(first.yearsStored,18);assert.equal(first.changed,true);
+  const annual=await readFile(join(root,ANNUAL_PATH),'utf8'),indices=await readFile(join(root,INDEX_PATH),'utf8');
+  const again=await collectBudgetHistory(args);
+  assert.equal(again.changed,false);assert.equal(again.yearsAttempted,3);
+  const failed=await collectBudgetHistory({...args,query:async()=>({status:'network_or_unavailable'}),getIndices:async()=>{throw Error('network');}});
+  assert.equal(failed.changed,false);assert.equal(failed.yearsAttempted,2);
+  assert.equal(await readFile(join(root,ANNUAL_PATH),'utf8'),annual);
+  assert.equal(await readFile(join(root,INDEX_PATH),'utf8'),indices);
+  const regressed=await collectBudgetHistory({...args,query:async y=>({...sample(y),sourceDate:'2026-11-01'}),getIndices:async()=>({'200912':'100'})});
+  assert.equal(regressed.changed,false);
+  const dry=await collectBudgetHistory({...args,dryRun:true,query:async()=>{throw Error('must not call');}});
+  assert.equal(dry.changed,false);
+  const restricted=await collectBudgetHistory({...args,query:async()=>({status:'http_429'})});
+  assert.equal(restricted.yearsAttempted,1);assert.equal(restricted.changed,false);
+ }finally{await rm(root,{recursive:true,force:true});}
+});

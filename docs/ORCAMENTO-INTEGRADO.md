@@ -1,0 +1,28 @@
+# Dimensão orçamentária integrada — plano de implementação (30/11/2026)
+
+## Escopo aprovado
+
+Série institucional anual UO 26422 desde 2009, conforme disponibilidade; histórico legado de empenhos UG 158459 de 2014–2023. Exceção apenas para agregados históricos e índices de inflação. FIRST_YEAR=2024 permanece para documentos, classificações detalhadas, contratações, relacionamentos e origens de NE. Emendas, CATMAT/CATSER, pesquisa de preços, Tesouro Gerencial e STA permanecem adiados.
+
+## C1 — fundação sem redundância
+
+- Reutilizar a consulta monetária SIOP já validada experimentalmente: opção histórica explícita apenas para totais anuais UO. Tratar métricas ausentes, revisão de zero de 2009, data-base e exercício em andamento. Valores observados não são homologação contábil.
+- Importação única de 120 agregados mensais locais 2014–2023, commit EmailBackupHub 70013fe16a4bc36d7d8689521c5653badfb2cf0b, blob 044b8d8d781b1d60787e8032e58ea8f0f131bb18. Conferidas somas e contagens contra os dez totais anuais do experimento. Arquivo contém somente competência, centavos e contagem, sem dados de 2024+, documentos, totais anuais redundantes ou valores corrigidos. Não baixar CSVs nacionais novamente. Fonte CGU original: https://dadosabertos-download.cgu.gov.br/PortalDaTransparencia/saida/despesas-execucao/AAAAMM_Despesas.zip. Não equiparar movimentos mensais à API documental sem validação.
+- SIDRA: índices mensais IPCA (1737/2266) e INPC (1736/2289), Brasil, desde dezembro/2009. Calcular valores reais em memória em camada comum. Para histórico local, corrigir cada mês; para SIOP anual, índice de dezembro/última competência como aproximação explícita.
+- Catálogos monetários mínimos em homologação, fora de Pages até validação. Primeira campanha manual/merge, limitada por chamadas, tempo e falhas; preservar última observação válida, sem gravar payload bruto ou novos segredos. Não alterar coletas CGU, PNCP ou Compras.gov.br.
+
+## C2 — validação e primeira interface
+
+Conferir resultados reais e metodologia do SIOP com consulta oficial e o experimento (mesma fonte não equivale a conciliação independente). Revisar zero de 2009 e índices. Publicar apenas dados validados, com origem e data-base, tamanho medido e build/verify. Orçamento: série histórica institucional/local e visão orçamentária, sem repetir tabelas de Despesas. Para 2024+ derivar série local da CGU apenas com cobertura e semântica suficientes; não importar série concorrente nem concatenar valores incompatíveis. Sem saldo local derivado da UO.
+
+## C3 — detalhe institucional a partir de 2024
+
+Sondar agregados por ação, GND e programa, depois função/subfunção, fonte e PO/localizador quando disponíveis. Reutilizar dicionário. Confrontar cada dimensão com total institucional; dimensões são visões alternativas, não parcelas somáveis entre si. Guardar apenas granularidade necessária, sem produtos cartesianos. Carregar sob demanda.
+
+## C4 — cruzamentos e navegação
+
+Reutilizar assets/budget-classification.js, quality.js e integrated-trajectory.js. Chave por exercício e código/contexto. SIOP não preenche classificação ausente por suposição. Comparar UO e UG lado a lado, respeitando exercício de origem, fase, cobertura, RAP e múltiplas classificações sem rateio. Sem participação percentual quando conceitos/períodos incompatíveis. Navegar de Orçamento para Despesas com filtros e daí para Contratações; não duplicar tabelas nem grafo.
+
+## C5 — operação e critérios de aceite
+
+Depois da sondagem, definir frequência e unificar chamadas SIOP/SIDRA quando vantajoso, preservando rotinas existentes. Cada PR exige: fonte canônica única por informação, cálculo compartilhado, sem duplicação documental, sem métricas redundantes, crescimento de JSON e artefato medido, índices derivados só com benefício comprovado, testes de recorte, falhas, privacidade, idempotência e CI/Pages. Reverter o incremento e seus catálogos específicos se necessário, sem apagar acervo original.

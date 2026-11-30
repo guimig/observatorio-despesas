@@ -54,3 +54,13 @@ test('sondagem HTTP limitada e erros nao incluem payload ou valores falsos',asyn
  const error=await probeBudget(2026,{now,fetchFn:async()=>{throw Error('secret');}});
  assert.equal(error.status,'network_or_unavailable');assert.ok(!JSON.stringify(error).includes('secret'));
 });
+
+test('excecao historica explicita sem relaxar recorte documental',()=>{
+ assert.match(budgetQuery(2009,now,{historical:true}),/2009\/>/);
+ assert.throws(()=>budgetQuery(2008,now,{historical:true}),/outside_scope/);
+ assert.throws(()=>budgetQuery(2027,now,{historical:true}),/outside_scope/);
+ const b=binding();b.n_paid.value='1';
+ const r=normalizeBudget(payload(b),2010,now,{historical:true});
+ assert.equal(r.cents.paid,null);assert.equal(r.cents.committed,12050);
+ assert.throws(()=>normalizeBudget(payload(b),2024,now,{historical:true}),/incomplete_metrics/);
+});

@@ -21,6 +21,8 @@ Estas instruções orientam contribuições humanas ou automatizadas (incluindo 
 - Preservar idempotência, pagination completa, validação e reconsultas controladas; distinguir falha de fonte de consulta vazia completa.
 - Alterações financeiras devem ter fórmula, fonte, unidade, granularidade, cobertura, testes e validação contábil antes de publicar totais conclusivos.
 
+- Exceção temporal exclusivamente para totais anuais SIOP e agregados históricos legados da UG: ver docs/ORCAMENTO-INTEGRADO.md. FIRST_YEAR=2024 permanece para documentos, detalhe e cruzamentos. Não duplicar acervo, fórmulas, telas ou séries concorrentes; valores corrigidos derivam dos nominais e índices. Catálogos em homologação ficam fora de Pages.
+
 ## Validação antes do merge
 Executar `npm run check:syntax`, `npm test`, `npm run check:data`, `npm run build:site`, `npm run backfill:plan`. Para mudança de coletor, testar sucesso, resposta parcial, timeout/falha e repetição sem duplicata. Verificar Actions e Pages após merge. Não declarar testes locais ou deploy sem comprovante.
 
