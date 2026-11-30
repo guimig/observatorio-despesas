@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {correctedCents,commonReference,historicalAnnual} from '../assets/budget-history.js';
 import {validateLegacy,validateAnnual,validateIndices,ANNUAL_PATH,INDEX_PATH,LEGACY_PATH,emptyAnnual} from '../src/budget-history-store.mjs';
-import {plannedYears,parseIndices,collectBudgetHistory} from '../src/collect-budget-history.mjs';
+import {plannedYears,parseIndices,parseAggregateIndices,fetchIndices,collectBudgetHistory} from '../src/collect-budget-history.mjs';
 import {FIRST_YEAR} from '../src/collection-scope.mjs';
 const now=new Date('2026-11-30T15:00:00Z');
 const values={initial:100,updated:200,committed:150,liquidated:120,paid:90};
@@ -64,5 +64,41 @@ test('coleta idempotente; preserva ultimo dado valido em falha ou regressao',asy
   assert.equal(dry.changed,false);
   const restricted=await collectBudgetHistory({...args,query:async()=>({status:'http_429'})});
   assert.equal(restricted.yearsAttempted,1);assert.equal(restricted.changed,false);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+
+const aggregate=(id='2266',local='1',series=indexes)=>[{id,resultados:[{classificacoes:[],series:[{localidade:{id:local,nivel:{id:'N1'}},serie:series}]}]}];
+test('fallback IBGE exige a mesma variavel, Brasil e serie mensal sem lacunas',()=>{
+ assert.deepEqual(parseAggregateIndices(aggregate(),'IPCA',now),indexes);
+ assert.throws(()=>parseAggregateIndices(aggregate('2289'),'IPCA',now),/sidra_identity/);
+ assert.throws(()=>parseAggregateIndices(aggregate('2266','2'),'IPCA',now),/sidra_identity/);
+ assert.throws(()=>parseAggregateIndices(aggregate('2266','1',{'200912':'1','201002':'2'}),'IPCA',now),/sidra_incomplete/);
+ const rows=[{},...Object.entries(indexes).map(([p,V])=>({D1C:'1',D1N:'Brasil',D2C:'2266',D3C:p,V}))];
+ assert.deepEqual(parseIndices(rows,now,'IPCA'),indexes);
+ assert.throws(()=>parseIndices(rows,now,'INPC'),/sidra_identity/);
+});
+test('alternativa oficial limitada, diagnósticos seguros e sem contornar HTTP 429',async()=>{
+ const events=[],calls=[];
+ const result=await fetchIndices('IPCA',{now,report:e=>events.push(e),fetchFn:async url=>{
+  calls.push(url);return calls.length===1?new Response('not logged',{status:503}):new Response(JSON.stringify(aggregate()));
+ }});
+ assert.deepEqual(result,indexes);assert.equal(calls.length,2);
+ assert.match(calls[1],/servicodados\.ibge\.gov\.br\/api\/v3\/agregados\/1737\/periodos\/all\/variaveis\/2266/);
+ assert.equal(events[0].reason,'sidra_http_503');assert.equal(events[1].api,'agregados_v3');
+ assert.ok(!JSON.stringify(events).includes('not logged'));
+ let requests=0;
+ await assert.rejects(fetchIndices('IPCA',{now,fetchFn:async()=>{requests++;return new Response('secret',{status:429});}}),/sidra_http_429/);
+ assert.equal(requests,1);
+});
+test('campanha indices-only nao reconsulta nem sobrescreve catalogo SIOP',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'indices-only-'));
+ try{
+  await collectBudgetHistory({root,now,query:async y=>sample(y),getIndices:async()=>{throw Error('network');}});
+  const annual=await readFile(join(root,ANNUAL_PATH),'utf8');
+  let called=0;
+  const result=await collectBudgetHistory({root,now,indicesOnly:true,query:async()=>{called++;throw Error('must not call');},getIndices:async()=>indexes});
+  assert.equal(called,0);assert.equal(result.yearsAttempted,0);assert.equal(result.changedAnnual,false);
+  assert.equal(result.changedIndices,true);assert.equal(result.reference,'201001');
+  assert.equal(await readFile(join(root,ANNUAL_PATH),'utf8'),annual);
  }finally{await rm(root,{recursive:true,force:true});}
 });
