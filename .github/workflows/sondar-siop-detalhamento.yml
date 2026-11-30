@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'src/probe-siop-detail.mjs'
+      - 'src/probe-siop-precision.mjs'
       - '.github/workflows/sondar-siop-detalhamento.yml'
 permissions:
   contents: read
@@ -14,7 +15,7 @@ concurrency:
 jobs:
   sondagem:
     runs-on: ubuntu-22.04
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v5
         with:
@@ -25,9 +26,9 @@ jobs:
           node-version: '22'
       - name: Validar consultas e conciliacao sem API
         run: |
-          node --test test/probe-siop-budget.test.mjs test/probe-siop-detail.test.mjs
-          npm run siop-detail:plan
-      - name: Consultar agregados e conferir com catalogo anual canonico
+          node --test test/probe-siop-budget.test.mjs test/probe-siop-detail.test.mjs test/probe-siop-precision.test.mjs
+          npm run probe:siop-precision -- --dry-run
+      - name: Testar conversao decimal e, somente se necessario, itens efemeros
         run: |
           set -o pipefail
-          npm run probe:siop-detail | tee -a "$GITHUB_STEP_SUMMARY"
+          npm run probe:siop-precision | tee -a "$GITHUB_STEP_SUMMARY"
