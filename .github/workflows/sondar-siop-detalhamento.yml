@@ -1,12 +1,6 @@
 name: Sondar detalhamento SIOP - C3
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'src/probe-siop-detail.mjs'
-      - 'src/probe-siop-precision.mjs'
-      - '.github/workflows/sondar-siop-detalhamento.yml'
 permissions:
   contents: read
 concurrency:

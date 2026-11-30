@@ -4,12 +4,14 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {correctedCents,commonReference,historicalAnnual,canonicalIndex,institutionalAnnual,buildHistoricalRows} from '../assets/budget-history.js';
-import {validateLegacy,validateAnnual,validateIndices,ANNUAL_PATH,INDEX_PATH,LEGACY_PATH,emptyAnnual} from '../src/budget-history-store.mjs';
+import {validateLegacy,validateAnnual,validateIndices,ANNUAL_PATH,DETAIL_PATH,INDEX_PATH,LEGACY_PATH,emptyAnnual} from '../src/budget-history-store.mjs';
 import {plannedYears,parseIndices,parseAggregateIndices,fetchIndices,collectBudgetHistory} from '../src/collect-budget-history.mjs';
+import {DECIMAL_METHOD,validateDetailCatalog,emptyDetails} from '../src/siop-detail-data.mjs';
 import {FIRST_YEAR} from '../src/collection-scope.mjs';
 const now=new Date('2026-11-30T15:00:00Z');
 const values={initial:100,updated:200,committed:150,liquidated:120,paid:90};
 const sample=year=>({source:'SIOP',uo:'26422',year,sourceDate:'2026-11-29',items:2,cents:values,status:'observed_not_homologated'});
+const sampleDetail=year=>({source:'SIOP',uo:'26422',year,sourceDate:'2026-11-29',rows:[{action:'20RL',program:'5112',group:'3',items:2,cents:values}]});
 const indexes={'200912':'100.25','201001':'200.50'};
 const canonical=series=>Object.fromEntries(Object.entries(series).map(([p,v])=>[p,canonicalIndex(v)]));
 test('correcao em centavos sem persistir derivados; arredondamento simetrico',()=>{
@@ -49,7 +51,7 @@ test('SIDRA rejeita lacunas e duplicidade divergente',()=>{
 test('coleta idempotente; preserva ultimo dado valido em falha ou regressao',async()=>{
  const root=await mkdtemp(join(tmpdir(),'budget-history-'));
  try{
-  const args={root,now,query:async y=>sample(y),getIndices:async()=>indexes};
+  const args={root,now,query:async y=>sample(y),getDetail:async y=>sampleDetail(y),getIndices:async()=>indexes};
   const first=await collectBudgetHistory(args);
   assert.equal(first.yearsStored,18);assert.equal(first.changed,true);
   const annual=await readFile(join(root,ANNUAL_PATH),'utf8'),indices=await readFile(join(root,INDEX_PATH),'utf8');
@@ -94,7 +96,7 @@ test('alternativa oficial limitada, diagnósticos seguros e sem contornar HTTP 4
 test('campanha indices-only nao reconsulta nem sobrescreve catalogo SIOP',async()=>{
  const root=await mkdtemp(join(tmpdir(),'indices-only-'));
  try{
-  await collectBudgetHistory({root,now,query:async y=>sample(y),getIndices:async()=>{throw Error('network');}});
+  await collectBudgetHistory({root,now,query:async y=>sample(y),getDetail:async y=>sampleDetail(y),getIndices:async()=>{throw Error('network');}});
   const annual=await readFile(join(root,ANNUAL_PATH),'utf8');
   let called=0;
   const result=await collectBudgetHistory({root,now,indicesOnly:true,query:async()=>{called++;throw Error('must not call');},getIndices:async()=>indexes});
@@ -158,4 +160,45 @@ test('historico local termina em 2023 sem duplicar acervo atual',async()=>{
  const rows=buildHistoricalRows({scope:'campus',legacy,series:{},currentYear:2026});
  assert.equal(rows.length,10);assert.equal(rows[0].year,2014);assert.equal(rows.at(-1).year,2023);
  assert.equal(rows[0].nominal,884064644);assert.equal(rows[0].adjusted.IPCA,null);
+});
+
+test('migracao decimal 2009+ e detalhe 2024+ em par canonico, idempotente e sem repetir SIDRA',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'decimal-migration-'));
+ try{
+  const old={...emptyAnnual(),years:Array.from({length:18},(_,i)=>{const {year,sourceDate,items,cents,status}=sample(2009+i);return {year,sourceDate,items,cents,status};})};
+  const {mkdir,writeFile}=await import('node:fs/promises');
+  await mkdir(join(root,'data','siop'),{recursive:true});await mkdir(join(root,'data','sidra'),{recursive:true});
+  await writeFile(join(root,ANNUAL_PATH),JSON.stringify(old));
+  await writeFile(join(root,INDEX_PATH),JSON.stringify({schemaVersion:1,source:'SIDRA_IBGE',series:{IPCA:indexes,INPC:indexes}}));
+  const annualCalls=[],detailCalls=[];
+  const args={root,now,migrationOnly:true,query:async(y,opts)=>{assert.equal(opts.decimal,true);assert.equal(opts.historical,true);annualCalls.push(y);return sample(y);},
+   getDetail:async y=>{detailCalls.push(y);return sampleDetail(y);},getIndices:async()=>{throw Error('must not call');}};
+  const result=await collectBudgetHistory(args);
+  assert.equal(result.decimalYears,18);assert.equal(result.remainingMigration,0);
+  assert.equal(result.detailYears,3);assert.equal(result.detailGroups,3);assert.equal(result.changed,true);
+  assert.equal(annualCalls.length,18);assert.deepEqual(detailCalls,[2026,2025,2024]);
+  const a=JSON.parse(await readFile(join(root,ANNUAL_PATH),'utf8')),d=JSON.parse(await readFile(join(root,DETAIL_PATH),'utf8'));
+  assert.ok(a.years.every(r=>r.method===DECIMAL_METHOD));assert.deepEqual(d.years.map(y=>y.year),[2024,2025,2026]);
+  assert.deepEqual(validateDetailCatalog(d,a),d);
+  assert.throws(()=>validateDetailCatalog(null,a));
+  assert.throws(()=>validateDetailCatalog({...d,years:d.years.slice(1)},a));
+  const bad=structuredClone(d);bad.years[0].rows[0].cents.paid++;assert.throws(()=>validateDetailCatalog(bad,a));
+  const dup=structuredClone(d);dup.years[0].rows.push(dup.years[0].rows[0]);assert.throws(()=>validateDetailCatalog(dup,a));
+  const again=await collectBudgetHistory(args);assert.equal(again.changed,false);assert.equal(again.yearsAttempted,0);assert.equal(annualCalls.length,18);
+  const failure=await collectBudgetHistory({...args,migrationOnly:false,getDetail:async y=>({...sampleDetail(y),rows:[{...sampleDetail(y).rows[0],cents:{...values,paid:91}}]}),getIndices:async()=>indexes});
+  assert.equal(failure.changed,false);assert.ok(failure.statuses.every(r=>r.reason==='totals_mismatch'));
+  assert.deepEqual(JSON.parse(await readFile(join(root,ANNUAL_PATH),'utf8')),a);
+  assert.deepEqual(JSON.parse(await readFile(join(root,DETAIL_PATH),'utf8')),d);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+test('falha no detalhe impede a primeira migracao do total daquele exercicio',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'decimal-partial-'));
+ try{
+  const result=await collectBudgetHistory({root,now,migrationOnly:true,query:async y=>sample(y),
+   getDetail:async y=>{if(y===2026)throw Error('http_429');return sampleDetail(y);},getIndices:async()=>indexes});
+  assert.equal(result.decimalYears,0);assert.equal(result.detailYears,0);assert.equal(result.yearsAttempted,1);
+  assert.equal(result.statuses[0].reason,'http_429');
+  await assert.rejects(readFile(join(root,ANNUAL_PATH),'utf8'),{code:'ENOENT'});
+  await assert.rejects(readFile(join(root,DETAIL_PATH),'utf8'),{code:'ENOENT'});
+ }finally{await rm(root,{recursive:true,force:true});}
 });
