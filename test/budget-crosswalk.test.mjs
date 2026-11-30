@@ -112,3 +112,9 @@ test('relatório em contagens, com cada documento uma vez por fase e cobertura i
  for(const forbidden of [ne.id,ns.id,'PRIVATE_MARKER','cents','Descrição'])assert.ok(!output.includes(forbidden));
  assert.equal(r.years.find(y=>y.year===2024).coverage.missingDays,366);
 });
+
+test('documento válido anterior ao corte listado depois de 2024 não é documento inválido',()=>{
+ const old=doc(2023,'NE',1,1,{date:'2024-04-01'});
+ const r=resolveBudgetOrigin(old,graph([old]),crosswalk);
+ assert.equal(r.status,'document_before_cutoff');assert.equal(r.origin,undefined);
+});

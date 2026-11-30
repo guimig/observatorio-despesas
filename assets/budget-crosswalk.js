@@ -64,7 +64,8 @@ export function resolveBudgetOrigin(doc,index,crosswalk){
  const ownYear=documentYear(doc?.id),listedYear=dateYear(doc?.date);
  const empty={status:'invalid_document',temporal:'unknown',evidence:'unavailable',
   origins:0,missingOrigins:0,beforeCutoff:false,classificationAgreement:'not_comparable'};
- if(!ownYear||ownYear<FIRST||!listedYear||![1,2,3].includes(doc?.phase))return empty;
+ if(!ownYear||!listedYear||listedYear<FIRST||![1,2,3].includes(doc?.phase))return empty;
+ if(ownYear<FIRST)return {...empty,status:'document_before_cutoff'};
  const result={...empty};
  if(!uniqueOwner(index,doc.id))return {...result,status:'ambiguous_document'};
  if(doc.phase===1){
