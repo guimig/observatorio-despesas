@@ -1,0 +1,63 @@
+name: Coletar historico orcamentario - homologacao
+on:
+  workflow_dispatch:
+    inputs:
+      refresh:
+        description: 'Reconsultar tambem exercicios antigos ja observados'
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - 'src/collect-budget-history.mjs'
+      - 'src/probe-siop-budget.mjs'
+      - 'src/budget-history-store.mjs'
+      - '.github/workflows/coletar-historico-orcamentario.yml'
+permissions:
+  contents: read
+concurrency:
+  group: observatorio-orcamento-historico
+  cancel-in-progress: false
+jobs:
+  coleta:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          persist-credentials: true
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Validar e planejar sem API
+        run: |
+          npm run check:syntax
+          npm test
+          npm run budget-history:plan
+      - name: Recuperar somente agregados SIOP e indices IBGE
+        env:
+          REFRESH: ${{ inputs.refresh }}
+        run: |
+          set -o pipefail
+          if [ "$REFRESH" = "true" ]; then
+            npm run collect:budget-history -- --refresh | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            npm run collect:budget-history | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Validar acervo e build - historico ainda fora de Pages
+        run: |
+          npm run check:data
+          npm run build:site
+      - name: Versionar somente catalogos alterados
+        run: |
+          for f in data/siop/annual.json data/sidra/indices.json; do
+            if [ -f "$f" ]; then git add -- "$f"; fi
+          done
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git commit -m 'data: atualizar historico orcamentario em homologacao'
+          bash scripts/push-validated-data.sh
