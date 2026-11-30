@@ -189,11 +189,12 @@ function newYear(year,coverage){
 }
 /** Relatório exclusivamente agregado, por ano da data documental e fase.
  * Contagens em subconjuntos não medem participação financeira ou cobertura SIAFI. */
-export function auditBudgetCrosswalk({index,annual,details,coverageByYear={},diagnoseUnmatched=false,dictionaries=[]}){
+export function auditBudgetCrosswalk({index,annual,details,coverageByYear={},diagnoseUnmatched=false,dictionaries=[],createObserver=null}){
  const crosswalk=makeBudgetCrosswalk(annual,details),byYear=new Map();
  for(const year of [...new Set([...crosswalk.keys(),...Object.keys(coverageByYear).map(Number)])].sort((a,b)=>a-b))
   if(Number.isInteger(year)&&year>=FIRST)byYear.set(year,newYear(year,coverageByYear));
  const unmatched=diagnoseUnmatched?unmatchedAudit(crosswalk,dictionaries,index):null;
+ const observer=createObserver?.(crosswalk);
  let excluded=0;
  for(const doc of index.docs.values()){
   const listedYear=dateYear(doc.date),ownYear=documentYear(doc.id);
@@ -206,6 +207,7 @@ export function auditBudgetCrosswalk({index,annual,details,coverageByYear={},dia
   for(const d of DIMENSIONS)increment(p.dimensions[d],direct.dimensions[d]);
   const origin=resolveBudgetOrigin(doc,index,crosswalk);
   unmatched?.observe(doc,listedYear,direct,origin);
+  observer?.observe({doc,listedYear,ownYear,direct,origin});
   increment(p.origin,origin.status);increment(p.originEvidence,origin.evidence);
   increment(p.originTemporal,origin.temporal);increment(p.agreement,origin.classificationAgreement);
   if(origin.origins>1)p.multipleOrigins++;
@@ -216,6 +218,7 @@ export function auditBudgetCrosswalk({index,annual,details,coverageByYear={},dia
   catalogYears:[...crosswalk].map(([year,c])=>({year,sourceDate:c.sourceDate,groups:c.groups,completeTuples:c.tuples.size})),
   excluded,years:[...byYear.values()].sort((a,b)=>a.year-b.year),
   ...(unmatched?{unmatchedDiagnostics:unmatched.report()}:{}),
+  ...(observer?{comparisonPreflight:observer.report()}:{}),
   monetaryComparisonAuthorized:false,
   caution:'Correspondencia classificatoria do acervo observado, nao atribuicao monetaria, RP inscrito, saldo local ou conciliacao contabil.'};
 }
