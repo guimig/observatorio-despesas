@@ -178,3 +178,17 @@ test('tupla de outro exercicio e somente indicio e nao altera correspondencia',(
  assert.deepEqual(r.unmatchedDiagnostics.buckets[0].rows[0].otherCatalogYears,[2025]);
  assert.equal(r.years.find(y=>y.year===2026).phases[1].direct.code_not_in_catalog,1);
 });
+
+test('candidatos prioritarios usam a classificacao e ano da NE, nunca a tupla direta divergente',()=>{
+ const origin={...prior,nature:nature('00PI')};
+ const payment={...ob,nature:nature('20RG','0032','3')};
+ const i=graph([origin,payment],[edge(payment,origin)]);
+ const r=auditBudgetCrosswalk({index:i,annual,details,diagnoseUnmatched:true});
+ const rows=r.unmatchedDiagnostics.originCandidates.rows;
+ assert.equal(rows.length,1);assert.equal(rows[0].year,2025);
+ assert.deepEqual(rows[0].codes,{action:'00PI',program:'5112',group:'3'});
+ assert.equal(rows[0].documents,2);assert.deepEqual(rows[0].phases,{1:1,3:1});
+ const pending={...payment,paymentLinksChecked:false};
+ const p=auditBudgetCrosswalk({index:graph([origin,pending],[edge(pending,origin)]),annual,details,diagnoseUnmatched:true});
+ assert.equal(p.unmatchedDiagnostics.originCandidates.rows[0].documents,1);
+});
