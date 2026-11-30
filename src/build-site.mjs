@@ -67,7 +67,7 @@ export async function buildSite(root = process.cwd(), destination = 'dist') {
   const budget=await validateBudgetHistory(base);
   if(budget.annual?.years?.length&&budget.indices&&budget.legacy){
     let bytes=0;
-    for(const path of [ANNUAL_PATH,INDEX_PATH,LEGACY_PATH]){
+    for(const path of [ANNUAL_PATH,INDEX_PATH,LEGACY_PATH,...(budget.details.years.length?[DETAIL_PATH]:[])]){
       await mkdir(dirname(join(output,path)),{recursive:true});
       await copyFile(join(base,path),join(output,path));
       bytes+=(await readFile(join(output,path))).length;
