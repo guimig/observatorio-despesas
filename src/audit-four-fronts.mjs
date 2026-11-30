@@ -2,16 +2,22 @@
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {diagnoseCoverage} from './diagnose-coverage.mjs';
+import {diagnoseCoverage,auditBaseline} from './diagnose-coverage.mjs';
 import {buildIntegratedIndex,summarizeIntegratedCoverage} from '../assets/integrated-trajectory.js';
 import {inScopeMonth} from './collection-scope.mjs';
 import {validateBudgetHistory} from './budget-history-store.mjs';
 import {commonReference} from '../assets/budget-history.js';
+import {auditBudgetCrosswalk} from '../assets/budget-crosswalk.js';
 export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,budgetHistory={},now=new Date()}){
  const financial=diagnoseCoverage(months,{now});
- const integration=summarizeIntegratedCoverage(buildIntegratedIndex({
-  months,contracts,notices,atas,arpDetails,tender,cguContracts,totalMonths:months.length
- }));
+ const index=buildIntegratedIndex({months,contracts,notices,atas,arpDetails,tender,cguContracts,totalMonths:months.length});
+ const integration=summarizeIntegratedCoverage(index);
+ const coverageByYear={};
+ for(const m of auditBaseline(financial).months){
+  const year=m.month.slice(0,4),c=coverageByYear[year]??={closedDays:0,completeDays:0,partialDays:0,missingDays:0};
+  c.closedDays+=m.expectedDays;c.completeDays+=m.fullyCoveredDays;c.partialDays+=m.partialDays;c.missingDays+=m.missingDays;
+ }
+ const budgetCrosswalk=auditBudgetCrosswalk({index,annual:budgetHistory.annual,details:budgetHistory.details,coverageByYear});
  const items=tender.procedures.flatMap(p=>p.items);
  return {schemaVersion:1,asOf:financial.asOf,
   financial:{unit:'158459',documents:financial.documents,relations:financial.relations,
@@ -32,7 +38,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
    annualYearsUnderReview:budgetHistory.annual?.years?.filter(r=>r.status==='review_zero').length||0,
    legacyMonths:budgetHistory.legacy?.months?.length||0,
    indexReference:commonReference(budgetHistory.indices?.series),accountingReconciled:false},
-  integration,
+  integration,budgetCrosswalk,
   caveat:'Contagens do acervo examinado; nao representam cobertura total, atribuicao de campus ou saldos homologados.'};
 }
 async function main(){
