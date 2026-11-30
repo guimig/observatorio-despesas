@@ -6,6 +6,8 @@ import {FIRST_YEAR,brazilMonth} from './collection-scope.mjs';
 import {METRICS,DETAIL_DIMENSIONS,DETAIL_LIMIT,budgetQuery,normalizeBudget,fetchBudgetPayload,budgetProbeError,probeBudget} from './probe-siop-budget.mjs';
 import {observedCode} from '../assets/budget-classification.js';
 import {ANNUAL_PATH,readCatalog,validateAnnual} from './budget-history-store.mjs';
+import {reconcileDetail} from './siop-detail-data.mjs';
+export {reconcileDetail} from './siop-detail-data.mjs';
 const METRIC_KEYS=Object.keys(METRICS);
 const MAX_BYTES=512*1024;
 const DETAIL_ERRORS=new Set(['empty_or_truncated_detail','mixed_source_date','invalid_classification','duplicate_group','missing_baseline','invalid_detail_totals']);
@@ -19,12 +21,6 @@ export function codeFor(b,d){
  const raw=binding?.value;
  if(typeof raw!=='string'||observedCode(raw,d)!==raw)throw Error('invalid_classification');
  return raw;
-}
-function safeSum(values){
- if(!values.every(Number.isSafeInteger))throw Error('invalid_detail_totals');
- const n=values.reduce((a,b)=>a+BigInt(b),0n);
- if(n>BigInt(Number.MAX_SAFE_INTEGER)||n< -BigInt(Number.MAX_SAFE_INTEGER))throw Error('invalid_detail_totals');
- return Number(n);
 }
 export function normalizeDetail(payload,year,now=new Date()){
  // Independente da opção histórica do coletor anual.
@@ -46,19 +42,9 @@ export function normalizeDetail(payload,year,now=new Date()){
  const first=normalizeBudget({results:{bindings:[bindings[0]]}},year,now);
  return {schemaVersion:1,source:'SIOP',uo:'26422',year,sourceDate:first.sourceDate,rows};
 }
-export function reconcileDetail(detail,baseline){
- const base={year:detail.year,sourceDate:detail.sourceDate};
- if(!baseline||baseline.year!==detail.year)return {...base,status:'missing_baseline'};
- if(baseline.sourceDate!==detail.sourceDate)return {...base,status:'different_source_date',baselineDate:baseline.sourceDate};
- const items=safeSum(detail.rows.map(r=>r.items));
- const totals=Object.fromEntries(METRIC_KEYS.map(k=>[k,safeSum(detail.rows.map(r=>r.cents[k]))]));
- const mismatchedMetrics=METRIC_KEYS.filter(k=>totals[k]!==baseline.cents?.[k]);
- const deltaCents=Object.fromEntries(mismatchedMetrics.map(k=>[k,safeSum([totals[k],-baseline.cents[k]])]));
- const missingCodes=Object.fromEntries(DETAIL_DIMENSIONS.map(d=>[d,safeSum(detail.rows.filter(r=>r[d]===null).map(r=>r.items))]));
- const dimensions=Object.fromEntries(DETAIL_DIMENSIONS.map(d=>[d,new Set(detail.rows.map(r=>r[d]).filter(v=>v!==null)).size]));
- return {...base,status:items===baseline.items&&!mismatchedMetrics.length?'reconciled_same_source':'totals_mismatch',
-  items,baselineItems:baseline.items,groups:detail.rows.length,dimensions,missingCodes,mismatchedMetrics,deltaCents,
-  estimatedBytes:Buffer.byteLength(JSON.stringify(detail)+'\n')};
+/** Coletor canônico: uma consulta agregada, sem itens brutos. */
+export async function fetchDecimalDetail(year,{fetchFn=fetch,now=new Date()}={}){
+ return normalizeDetail(await fetchBudgetPayload(budgetQuery(year,now,{detail:true,decimal:true}),{fetchFn,maxBytes:MAX_BYTES}),year,now);
 }
 export async function probeDetail(year,baseline,{fetchFn=fetch,now=new Date(),diagnose=false}={}){
  const base={year};

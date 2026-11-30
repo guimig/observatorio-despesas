@@ -22,7 +22,7 @@ export function budgetQuery(year,now=new Date(),options={}){
  const raw=options.items===true,decimal=options.decimal===true;
  if(raw&&decimal)throw Error('outside_scope');
  const detail=options.detail===true||raw;
- assertYear(year,now,detail||decimal?{}:options);
+ assertYear(year,now,detail?{}:options);
  const fields=Object.entries(METRICS);
  const dimensions=detail?DETAIL_DIMENSIONS:[];
  const groups=dimensions.map(d=>'?'+d+'Code');
@@ -102,10 +102,10 @@ export function budgetProbeError(e){
  const msg=e?.message||'';
  return ERRORS.has(msg)||/^http_[1-5]\d\d$/.test(msg)?msg:'network_or_unavailable';
 }
-export async function probeBudget(year,{fetchFn=fetch,now=new Date(),historical=false}={}){
+export async function probeBudget(year,{fetchFn=fetch,now=new Date(),historical=false,decimal=false}={}){
  const base={source:'SIOP',uo:'26422',year};
  try{
-  return normalizeBudget(await fetchBudgetPayload(budgetQuery(year,now,{historical}),{fetchFn}),year,now,{historical});
+  return normalizeBudget(await fetchBudgetPayload(budgetQuery(year,now,{historical,decimal}),{fetchFn}),year,now,{historical});
  }catch(e){return {...base,status:budgetProbeError(e)};}
 }
 async function main(){

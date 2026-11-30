@@ -4,9 +4,11 @@ import {join,dirname} from 'node:path';
 import {assertPublicSafe} from './privacy.mjs';
 import {FIRST_YEAR,brazilMonth} from './collection-scope.mjs';
 import {METRICS} from './probe-siop-budget.mjs';
+import {DECIMAL_METHOD,validateDetailCatalog} from './siop-detail-data.mjs';
 import {HISTORICAL_FIRST_YEAR,LEGACY_FIRST_YEAR,LEGACY_LAST_YEAR,validPeriod,validIndex,commonReference} from '../assets/budget-history.js';
 
 export const ANNUAL_PATH='data/siop/annual.json';
+export const DETAIL_PATH='data/siop/details.json';
 export const INDEX_PATH='data/sidra/indices.json';
 export const LEGACY_PATH='data/historical/araquari-monthly.json';
 const metricKeys=Object.keys(METRICS);
@@ -26,7 +28,8 @@ export function validateAnnual(d,now=new Date()){
  if(!exact(d,['schemaVersion','source','uo','years'])||d.schemaVersion!==1||d.source!=='SIOP'||d.uo!=='26422'||!Array.isArray(d.years))fail();
  let last=HISTORICAL_FIRST_YEAR-1;const current=Number(brazilMonth(now).slice(0,4));
  for(const r of d.years){
-  if(!exact(r,['year','sourceDate','items','cents','status'])||!Number.isInteger(r.year)||r.year<=last||r.year>current||!dateOk(r.sourceDate,now)||
+  if(!(exact(r,['year','sourceDate','items','cents','status'])||
+    exact(r,['year','sourceDate','items','cents','status','method'])&&r.method===DECIMAL_METHOD)||!Number.isInteger(r.year)||r.year<=last||r.year>current||!dateOk(r.sourceDate,now)||
    !Number.isSafeInteger(r.items)||r.items<=0||!exact(r.cents,metricKeys)||
    !metricKeys.every(k=>Number.isSafeInteger(r.cents[k])||(r.year<FIRST_YEAR&&r.cents[k]===null))||
    metricKeys.every(k=>r.cents[k]===null)||r.status!==annualStatus(r.year,r.cents))fail();
@@ -80,9 +83,10 @@ export async function writeChanged(root,path,previous,next,validate){
  return true;
 }
 export async function validateBudgetHistory(root=process.cwd(),now=new Date()){
- const [annual,indices,legacy]=await Promise.all([
+ const [annual,indices,legacy,detail]=await Promise.all([
   readCatalog(root,ANNUAL_PATH,d=>validateAnnual(d,now)),
   readCatalog(root,INDEX_PATH,d=>validateIndices(d,now)),
-  readCatalog(root,LEGACY_PATH,validateLegacy)]);
- return {annual,indices,legacy};
+  readCatalog(root,LEGACY_PATH,validateLegacy),readCatalog(root,DETAIL_PATH,d=>d)]);
+ const details=validateDetailCatalog(detail,annual);
+ return {annual,indices,legacy,details};
 }
