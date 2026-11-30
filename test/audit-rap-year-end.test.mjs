@@ -39,7 +39,7 @@ test('detalhe validado e impacto explicito nao viram saldo; falha nao vira zero'
  const fail=await auditClosingDocument(sample,{now:new Date('2026-11-30'),detail:async()=>raw,impacts:async()=>({ok:false})});
  assert.equal(fail.impacts,'unavailable');assert.equal(fail.fields,undefined);
  const wrong=await auditClosingDocument(sample,{now:new Date('2026-11-30'),detail:async()=>({...raw,codigoUg:'158125'}),impacts:async()=>{throw Error('must not query')}});
- assert.equal(wrong.detail,'unavailable');assert.equal(wrong.impacts,'not_checked');
+ assert.equal(wrong.detail,'unavailable');assert.equal(wrong.detailReason,'identity_mismatch');assert.equal(wrong.impacts,'not_checked');
 });
 
 
@@ -105,4 +105,58 @@ test('transicao do backfill para auditoria e temporaria, segura e sem cron',asyn
  assert.match(workflow,/permissions:\n\s+contents: read/);
  assert.match(workflow,/ref: main\n\s+persist-credentials: false/);
  assert.match(workflow,/steps\.closing_state\.outputs\.changed == 'true'/);
+});
+
+
+test('plano concentra ate oito NS de 2025 e reaproveita vagas para controles com campo pendente',()=>{
+ const docs=[...Array.from({length:11},(_,i)=>({id:ns(2025,300+i),phase:2,date:'2025-12-30',liquidationLinksChecked:true})),
+  ...Array.from({length:15},(_,i)=>({id:ns(2024,400+i),phase:2,date:'2024-12-30',liquidationLinksChecked:true}))];
+ const relations=[{from:docs[0].id,to:ne,impactComponents:{repeatedRows:0,rpInscribedCents:0}},
+  {from:docs[1].id,to:ne,impactComponents:{repeatedRows:0,rpInscribedCents:100}},
+  {from:docs[2].id,to:ne,impactComponents:{repeatedRows:1,rpInscribedCents:100}}];
+ const p=planClosingAudit([{documents:docs,relations}],{comparison:{histories:[]}});
+ assert.equal(p.counts[2025].selectedCalendar,8);
+ assert.equal(p.counts[2024].selectedCalendar,4);
+ assert.deepEqual(p.counts[2025].storedPairEvidence,{with_nonzero_inscription:1,pairs_incomplete_or_absent:9,all_known_pairs_zero:1});
+ assert.equal(p.samples[0].id,docs[1].id);
+ assert.ok(!p.samples.some(s=>s.id===docs[0].id));
+ const small=planClosingAudit([{documents:docs.slice(0,2).concat(docs.slice(11)),relations}],{comparison:{histories:[]}});
+ assert.equal(small.counts[2025].selectedCalendar,2);
+ assert.equal(small.counts[2024].selectedCalendar,10);
+ assert.ok(!JSON.stringify(p.counts).includes(ne));
+});
+test('referencias sem data conhecida recebem no maximo duas vagas e sao consultadas por ultimo',async()=>{
+ const {createCguBudget}=await import('../src/cgu-budget.mjs');
+ const docs=[...Array.from({length:9},(_,i)=>({id:ns(2025,500+i),phase:2,date:'2025-12-30'})),
+  ...Array.from({length:7},(_,i)=>({id:ns(2024,600+i),phase:2,date:'2024-12-30'})),
+  {id:ne,phase:1,date:'2025-12-01'}];
+ const unknown=Array.from({length:20},(_,i)=>ns(2025,700+i));
+ const coverage=[2024,2025].flatMap(y=>Array.from({length:20},(_,i)=>({
+  date:new Date(Date.UTC(y,11,27+i)).toISOString().slice(0,10),phase:2,complete:true,invalid:0,count:0})));
+ const queried=[],state={};
+ const r=await runClosingAudit([{documents:docs,coverage}],{state,comparison:{histories:[{id:ne}]},
+  budget:createCguBudget({requests:48,spacingMs:0}),now:new Date('2026-11-30T15:00:00Z'),
+  request:async(_, {budget})=>{await budget.beforeRequest();budget.observe(200);return unknown.map(documento=>({documento}));},
+  detail:async(id,{budget})=>{await budget.beforeRequest();budget.observe(200);queried.push(id);
+   return {documento:id,codigoUg:'158459',fase:'Liquidação',data:unknown.includes(id)?'01/11/2025':id.slice(11,15)==='2024'?'30/12/2024':'30/12/2025',valor:'0,00'};},
+  impacts:async(_, {budget})=>{await budget.beforeRequest();budget.observe(200);return {ok:true,links:[]};}});
+ assert.equal(r.related.selectedUnknownDate,2);assert.equal(r.related.selectedKnownDate,0);
+ assert.equal(r.documents.length,14);
+ assert.ok(queried.slice(0,12).every(id=>!unknown.includes(id)));
+ assert.ok(queried.slice(12).every(id=>unknown.includes(id)));
+ assert.equal(r.calendarAfter[2025].reviewedCalendar,8);
+ assert.equal(r.calendarAfter[2025].pendingCalendar,1);
+ assert.equal(r.calendarAfter[2024].reviewedCalendar,4);
+ assert.equal(r.campaign.roundsUsed,1);
+ assert.ok(r.budget.requests<=48);
+});
+test('falhas de detalhe usam categorias fechadas, sem divulgar mensagem ou resposta',async()=>{
+ const id=ns(2025,900),sample={id,originYear:2025,source:'closing_calendar'};
+ const conflict=await auditClosingDocument(sample,{detail:async()=>({documento:id,codigoUg:'158459',fase:'Liquidação',
+  data:'31/12/2025',dataEmissao:'30/12/2025',valor:'0,00'}),now:new Date('2026-11-30')});
+ assert.equal(conflict.detailReason,'issue_date_conflict');
+ const err=await auditClosingDocument(sample,{detail:async()=>{throw Object.assign(Error('private text'),{code:'private code'});}});
+ assert.equal(err.detailReason,'other_failure');
+ assert.ok(!JSON.stringify(err).includes('private'));
+ assert.equal(err.impacts,'not_checked');
 });

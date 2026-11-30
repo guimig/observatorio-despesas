@@ -60,10 +60,29 @@ function ownersOf(months){
  }
  return owners;
 }
+/** Prioridade derivada apenas de pares armazenados, nao de saldo ou estoque.
+ * Zero explicito em todos os pares conhecidos nao significa ausencia de RP. */
+function localInscriptionStatus(doc,relations,y){
+ if(doc.liquidationLinksChecked!==true)return 'pairs_incomplete_or_absent';
+ const pairs=(relations.get(doc.id)||[]).filter(l=>NE.test(l.to)&&year(l.to)===y);
+ if(!pairs.length)return 'pairs_incomplete_or_absent';
+ const counts=new Map();
+ for(const l of pairs)counts.set(l.to,(counts.get(l.to)||0)+1);
+ const valid=l=>counts.get(l.to)===1&&l.impactComponents?.repeatedRows===0&&
+  Number.isSafeInteger(l.impactComponents.rpInscribedCents);
+ if(pairs.some(l=>valid(l)&&l.impactComponents.rpInscribedCents!==0))return 'with_nonzero_inscription';
+ return pairs.every(valid)?'all_known_pairs_zero':'pairs_incomplete_or_absent';
+}
 export function planClosingAudit(months,{window=0,state={},comparison=planInscriptionComparison(months,{window})}={}){
  if(!Number.isSafeInteger(window)||window<0)throw Error('Janela invalida');
- const owners=ownersOf(months),notes=[],samples=[],counts={};
- for(const y of YEARS){
+ const owners=ownersOf(months),notes=[],samples=[],counts={},relations=new Map();
+ for(const m of months)for(const l of m.relations||[]){
+  if(!relations.has(l.from))relations.set(l.from,[]);
+  relations.get(l.from).push(l);
+ }
+ // Ate doze NS de calendario; oito vagas prioritarias para 2025,
+ // devolvendo vagas ociosas aos controles de 2024.
+ for(const y of [2025,2024]){
   const candidates=[...owners.values()].filter(ds=>ds.length===1).map(ds=>ds[0]).filter(d=>
    NS.test(d.id)&&d.phase===2&&year(d.id)===Number(d.date?.slice(0,4))&&inClosingWindow(d.date,y));
   const exact=candidates.filter(d=>d.date===y+'-12-31');
@@ -72,14 +91,17 @@ export function planClosingAudit(months,{window=0,state={},comparison=planInscri
    Number(closingText({descricao:a.description})==='inscription_mention')||
    Math.abs(Date.parse(a.date)-Date.parse(y+'-12-31'))-
    Math.abs(Date.parse(b.date)-Date.parse(y+'-12-31'))||a.id.localeCompare(b.id));
-  const quota=y===2025?5:3;
+  const quota=y===2025?8:12-samples.length;
+  const status=new Map(candidates.map(d=>[d.id,localInscriptionStatus(d,relations,y)]));
   const pending=candidates.filter(d=>!closingReviewed(d.id,y,state));
   const available=d=>!closingReviewed(d.id,y,state);
   const first=exact.filter(available).sort((a,b)=>a.id.localeCompare(b.id));
   const rest=preferred.filter(available);
   const hints=rest.filter(d=>closingText({descricao:d.description})==='inscription_mention');
   const regular=rest.filter(d=>!hints.includes(d));
-  const selected=[...first,...rotate(hints,window),...rotate(regular,window)].slice(0,quota);
+  const byEvidence=xs=>['with_nonzero_inscription','pairs_incomplete_or_absent','all_known_pairs_zero']
+   .flatMap(k=>rotate(xs.filter(d=>status.get(d.id)===k),window));
+  const selected=[...first,...rotate(hints,window),...byEvidence(regular)].slice(0,quota);
   samples.push(...selected.map(d=>({id:d.id,originYear:y,source:'closing_calendar'})));
   const chosen=comparison.histories.filter(h=>NE.test(h.id)&&year(h.id)===y&&owners.get(h.id)?.length===1)
    .filter((h,i,a)=>a.findIndex(k=>k.id===h.id)===i).slice(0,y===2025?4:2);
@@ -87,7 +109,9 @@ export function planClosingAudit(months,{window=0,state={},comparison=planInscri
   const days=new Set(months.flatMap(m=>m.coverage||[]).filter(c=>c.phase===2&&c.complete===true&&inClosingWindow(c.date,y)).map(c=>c.date));
   counts[y]={calendarDays:20,completeListingDays:days.size,localCandidates:candidates.length,
    localDecember31:exact.length,reviewedCalendar:candidates.length-pending.length,pendingCalendar:pending.length,
-   selectedCalendar:selected.length,selectedNotes:chosen.length};
+   selectedCalendar:selected.length,selectedNotes:chosen.length,
+   storedPairEvidence:Object.fromEntries(['with_nonzero_inscription','pairs_incomplete_or_absent','all_known_pairs_zero']
+    .map(k=>[k,candidates.filter(d=>status.get(d.id)===k).length]))};
  }
  return {samples,notes,counts};
 }
@@ -106,6 +130,16 @@ export function relatedClosingCandidates(rows,originYear,owners,used,state={}){
  return [...ids].sort((a,b)=>Number(owners.has(b))-Number(owners.has(a))||a.localeCompare(b));
 }
 const amountKeys=['rpInscribedCents','rpCancelledCents','rpPaidCents'];
+const detailReasons=new Set(['invalid_shape','too_large','network','invalid_json','detail_invalid','identity_mismatch',
+ 'phase_unverified','issue_date_unverified','issue_date_conflict','normalization_invalid','normalization_mismatch','CGU_BUDGET_STOP']);
+function closingDetailReason(error){
+ if(detailReasons.has(error?.code))return error.code;
+ const status=Number(error?.status);
+ if(status===404)return 'http_404';
+ if([401,403,429].includes(status))return 'http_'+status;
+ if(status>=500&&status<=599)return 'source_unavailable';
+ return 'other_failure';
+}
 export async function auditClosingDocument(sample,{token,budget,now=new Date(),detail=fetchCguDocumentDetail,impacts=resolveLiquidationLinks,targetNotes=new Set()}={}){
  const out={source:sample.source,originYear:sample.originYear,detail:'unavailable',text:'not_checked',impacts:'not_checked'};
  if(!NS.test(sample.id)||!YEARS.includes(sample.originYear)||![sample.originYear,sample.originYear+1].includes(year(sample.id)))throw Error('Amostra invalida');
@@ -114,7 +148,7 @@ export async function auditClosingDocument(sample,{token,budget,now=new Date(),d
   const doc=normalizeRelatedFinancialDetail(sample.id,raw,{now});
   if(!inClosingWindow(doc.date,sample.originYear)){out.detail='outside_window';return out;}
   out.detail='verified';out.text=closingText(raw);
- }catch{return out;}
+ }catch(error){return {...out,detailReason:closingDetailReason(error)};}
  if(budget?.stopped())return out;
  let r;try{r=await impacts(sample.id,{token,budget,limit:4,includeRapComponents:true});}catch{return {...out,impacts:'unavailable'};}
  if(!r?.ok||!Array.isArray(r.links))return {...out,impacts:'unavailable'};
@@ -138,7 +172,7 @@ export async function runClosingAudit(months,{token,budget=createCguBudget({requ
  const plan=planClosingAudit(months,{window,state,...(comparison?{comparison}:{})}),owners=ownersOf(months);
  const roundsUsed=closingRoundsUsed(state),today=now.toISOString().slice(0,10);
  const report={plan:plan.counts,campaign:{limit:MAX_CLOSING_ROUNDS,roundsUsed,status:'ready'},
-  related:{attempted:0,completed:0,unavailable:0,eligibleReferences:0,selected:0},documents:[]};
+  related:{attempted:0,completed:0,unavailable:0,eligibleReferences:0,selected:0,selectedKnownDate:0,selectedUnknownDate:0},documents:[]};
  const finish=()=>({...report,budget:budget.snapshot()});
  if(validDay(state[stopKey])){report.campaign.status='evidence_found';return finish();}
  if(roundsUsed>=MAX_CLOSING_ROUNDS){report.campaign.status='round_limit';return finish();}
@@ -158,30 +192,46 @@ export async function runClosingAudit(months,{token,budget=createCguBudget({requ
    for(const id of ids)pool.add(id);additional.set(note.originYear,pool);
   }catch{report.related.unavailable++;}
  }
+ let unknownSlots=2;
  for(const y of [2025,2024]){
   const pool=additional.get(y)||new Set();
   report.related.eligibleReferences+=pool.size;
   const available=[...pool].filter(id=>!used.has(id));
   // Referencias com data conhecida na janela antes das ainda nao localizadas.
   const known=available.filter(id=>owners.has(id)),unknown=available.filter(id=>!owners.has(id));
-  for(const id of [...rotate(known,window),...rotate(unknown,window)].slice(0,y===2025?6:2)){
+  // O primeiro lote encontrou seis de seis referencias desconhecidas
+  // fora da janela. Limitar esse estrato a duas vagas no total.
+  const confirmed=rotate(known,window).slice(0,2);
+  const speculative=rotate(unknown,window).slice(0,Math.min(2-confirmed.length,unknownSlots));
+  unknownSlots-=speculative.length;
+  report.related.selectedKnownDate+=confirmed.length;
+  report.related.selectedUnknownDate+=speculative.length;
+  for(const id of [...confirmed,...speculative]){
    extra.push({id,originYear:y,source:'related_commitment'});used.add(id);
   }
  }
  report.related.selected=extra.length;
  // Alternar fontes e exercicios dentro do mesmo teto; uma falha de detalhe
  // ou data fora da janela nao consome todas as vagas dos outros estratos.
- const queues=[extra.filter(s=>s.originYear===2025),plan.samples.filter(s=>s.originYear===2025),
-  extra.filter(s=>s.originYear===2024),plan.samples.filter(s=>s.originYear===2024)];
+ const queues=[plan.samples.filter(s=>s.originYear===2025),plan.samples.filter(s=>s.originYear===2024),
+  extra.filter(s=>owners.has(s.id))];
+ // Primeiro as NS com data verificada no acervo; so depois gastar
+ // o orcamento remanescente com referencias ainda nao localizadas.
+ const speculative=extra.filter(s=>!owners.has(s.id));
+ const examine=async sample=>{
+  const result=await auditClosingDocument(sample,{token,budget,now,detail,impacts,targetNotes});
+  report.documents.push(result);
+  if(result.detail==='outside_window'||result.detail==='verified'&&['complete','empty'].includes(result.impacts))
+   state[docKey(sample.id,sample.originYear)]=today;
+ };
  while(queues.some(q=>q.length)&&!budget.stopped()){
-  for(const q of queues){
-   if(!q.length||budget.stopped())continue;
-   const sample=q.shift(),result=await auditClosingDocument(sample,{token,budget,now,detail,impacts,targetNotes});
-   report.documents.push(result);
-   if(result.detail==='outside_window'||result.detail==='verified'&&['complete','empty'].includes(result.impacts))
-    state[docKey(sample.id,sample.originYear)]=today;
-  }
+  for(const q of queues)if(q.length&&!budget.stopped())await examine(q.shift());
  }
+ for(const sample of speculative)if(!budget.stopped())await examine(sample);
+ const after=planClosingAudit(months,{window,state,...(comparison?{comparison}:{})});
+ report.calendarAfter=Object.fromEntries(YEARS.map(y=>[y,{
+  reviewedCalendar:after.counts[y].reviewedCalendar,pendingCalendar:after.counts[y].pendingCalendar
+ }]));
  const discovered=report.documents.some(d=>d.detail==='verified'&&(d.text==='inscription_mention'||
   (d.fields?.rpInscribedCents?.positive||0)+(d.fields?.rpInscribedCents?.negative||0)>0));
  if(discovered)state[stopKey]=today;
