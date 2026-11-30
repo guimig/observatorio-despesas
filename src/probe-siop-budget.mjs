@@ -3,7 +3,7 @@
  */
 import {pathToFileURL} from 'node:url';
 import {FIRST_YEAR,brazilMonth} from './collection-scope.mjs';
-import {HISTORICAL_FIRST_YEAR} from '../assets/budget-history.js';
+import {HISTORICAL_FIRST_YEAR,SIOP_DETAIL_DIMENSIONS} from '../assets/budget-history.js';
 import {SIOP_URL,SIOP_CLASSIFICATION_PREDICATES} from './siop-dictionary.mjs';
 
 export const METRICS=Object.freeze({
@@ -11,7 +11,7 @@ export const METRICS=Object.freeze({
  committed:'valorEmpenhado',liquidated:'valorLiquidado',paid:'valorPago'
 });
 const MAX_BYTES=64*1024;
-export const DETAIL_DIMENSIONS=Object.freeze(['action','program','group']);
+export const DETAIL_DIMENSIONS=SIOP_DETAIL_DIMENSIONS;
 export const DETAIL_LIMIT=512;
 export const ITEM_PROBE_LIMIT=2000;
 function assertYear(year,now,{historical=false}={}){

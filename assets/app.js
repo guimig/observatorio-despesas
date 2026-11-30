@@ -171,7 +171,7 @@ function showView(route, focus = false) {
 }
 let budgetPanelPromise=null;
 function loadBudgetPanel(){
- if(!budgetPanelPromise)budgetPanelPromise=import('./budget-panel.js').then(m=>m.initBudgetPanel()).catch(()=>{
+ if(!budgetPanelPromise)budgetPanelPromise=import('./budget-panel.js').then(m=>m.initBudgetPanel({loadDictionary:loadSiopReference})).catch(()=>{
    budgetPanelPromise=null;
    const status=$('budget-history-status');
    status.textContent='Não foi possível carregar a seção Orçamento. Tente novamente.';
@@ -565,7 +565,11 @@ function renderSiopReference(){
  }
  if(rows.length>100)host.append(element('p','small-muted','100 primeiros resultados; refine a busca.'));
 }
-async function loadSiopReference(){
+let siopReferencePromise=null;
+function loadSiopReference(){
+ if(siopCatalog)return Promise.resolve(siopCatalog);
+ if(siopReferencePromise)return siopReferencePromise;
+ siopReferencePromise=(async()=>{
  try{
   const response=await fetch('./data/siop/dictionaries.json',{cache:'no-store'});
   if(!response.ok)throw Error('SIOP não publicado');
@@ -576,6 +580,9 @@ async function loadSiopReference(){
   $('siop-year').replaceChildren(...data.dictionaries.slice().reverse().map(d=>new Option(String(d.year),String(d.year))));
  }catch{siopCatalog=null;}
  renderSiopReference();if(state.data)renderTable();
+ return siopCatalog;
+ })().finally(()=>{siopReferencePromise=null;});
+ return siopReferencePromise;
 }
 function renderTable() {
   const base=filteredDocuments({ignoreBudget:true});

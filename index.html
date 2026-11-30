@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="description" content="Observatório de Despesas Públicas do IFC: documentos da CGU com consulta, filtros e rastreabilidade.">
   <title>Observatório de Despesas · IFC Araquari</title>
-  <link rel="stylesheet" href="./assets/style.css?v=6">
+  <link rel="stylesheet" href="./assets/style.css?v=7">
 </head>
 <body>
   <a class="skip-link" href="#conteudo">Ir para o conteúdo</a>
@@ -235,12 +235,30 @@
         <section class="panel budget-history-panel" id="budget-institutional-summary" aria-labelledby="budget-institutional-title">
           <div class="section-heading"><div><h2 id="budget-institutional-title">Orçamento institucional por exercício</h2><p id="budget-institutional-date"></p></div></div>
           <label class="filter budget-year-select"><span>Exercício</span><select id="budget-institutional-year"></select></label>
+          <p id="budget-detail-status" class="helper" role="status"></p>
+          <div id="budget-detail-filters" class="filter-block" hidden>
+            <h3>Filtros combinados</h3>
+            <p class="filter-hint">Selecione uma ou várias classificações. As escolhas dentro da mesma dimensão são alternativas; entre dimensões, são cumulativas.</p>
+            <div id="budget-detail-facets" class="budget-detail-facets"></div>
+            <div class="filter-actions"><span id="budget-detail-selection" class="filter-feedback-text" role="status"></span><button type="button" id="budget-detail-reset" class="button button-secondary">Limpar filtros</button></div>
+          </div>
           <div id="budget-institutional-metrics" class="budget-history-metrics"></div>
+          <div id="budget-detail-results" hidden>
+            <div class="section-heading budget-detail-heading"><div><h2>Distribuição dos valores</h2><p class="helper">Agrupamentos alternativos das mesmas despesas; não somar dimensões entre si.</p></div></div>
+            <div class="filter-grid budget-detail-controls">
+              <label class="filter"><span>Agrupar por</span><select id="budget-detail-group"><option value="group">GND</option><option value="action">Ação orçamentária</option><option value="program">Programa</option><option value="combination">Combinação ação / programa / GND</option></select></label>
+              <label class="filter"><span>Ordenar e destacar</span><select id="budget-detail-metric"><option value="committed">Empenhado</option><option value="initial">Dotação inicial</option><option value="updated">Dotação atualizada</option><option value="liquidated">Liquidado</option><option value="paid">Pago</option></select></label>
+            </div>
+            <p id="budget-detail-note" class="helper"></p>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="Distribuição orçamentária institucional">
+              <table class="budget-detail-table"><thead><tr><th scope="col">Classificação</th><th scope="col" class="align-right">Dotação inicial</th><th scope="col" class="align-right">Dotação atualizada</th><th scope="col" class="align-right">Empenhado</th><th scope="col" class="align-right">Liquidado</th><th scope="col" class="align-right">Pago</th></tr></thead><tbody id="budget-detail-rows"></tbody></table>
+            </div>
+          </div>
           <p class="helper">Valores anuais nominais do SIOP. Não representam créditos provisionados ou disponibilidade do Campus Araquari. Não somar as cinco métricas entre si.</p>
         </section>
         <section class="panel budget-history-panel">
           <h2>Escopo e metodologia</h2>
-          <p class="helper">Dados públicos agregados consultados nas fontes oficiais, com reprodução dos valores do experimento histórico, mas sem conciliação contábil independente. A UO institucional e a UG local são universos diferentes. O ano de 2009 permanece em revisão devido à baixa cobertura observada.</p>
+          <p class="helper">Dados públicos agregados consultados nas fontes oficiais. A série SIOP foi revisada para precisão decimal em centavos; o detalhamento a partir de 2024 confere com os totais anuais da mesma fonte, sem conciliação contábil independente. A UO institucional e a UG local são universos diferentes. O ano de 2009 permanece em revisão devido à baixa cobertura observada.</p>
           <p class="helper">Araquari: totais mensais de movimentos de empenho recuperados no experimento anterior (2014–2023); a série não é concatenada com a execução documental posterior enquanto a equivalência metodológica não for demonstrada. Consulte a base atual de 2024 em diante em <a href="#despesas">Despesas</a>.</p>
           <div class="source-links"><a href="https://orcamento.dados.gov.br/" target="_blank" rel="noopener noreferrer">SIOP</a><a href="https://sidra.ibge.gov.br/tabela/1737" target="_blank" rel="noopener noreferrer">IPCA · IBGE</a><a href="https://sidra.ibge.gov.br/tabela/1736" target="_blank" rel="noopener noreferrer">INPC · IBGE</a><a href="https://portaldatransparencia.gov.br/" target="_blank" rel="noopener noreferrer">CGU</a><a href="#cobertura-fontes">Cobertura e fontes</a></div>
         </section>
@@ -529,7 +547,7 @@
   <footer class="site-footer">
     <div class="container"><span>Observatório de Despesas · Projeto público experimental</span><span>Fonte oficial CGU · Dados minimizados · Sem integração com Tesouro Gerencial</span></div>
   </footer>
-  <script type="module" src="./assets/app.js?v=5"></script>
+  <script type="module" src="./assets/app.js?v=6"></script>
   <script type="module" src="./assets/coverage-panel.js"></script>
 </body>
 </html>

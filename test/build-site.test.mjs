@@ -52,6 +52,7 @@ test('artefato Pages publica somente a allowlist, nunca arquivos privados', asyn
     assert.deepEqual(JSON.parse(await readFile(join(root,'dist','data','siop','dictionaries.json'),'utf8')),dict);
     await assert.rejects(stat(join(root,'dist','data','siop','raw.json')));
     await assert.rejects(stat(join(root,'dist','data','siop','annual.json')));
+    await assert.rejects(stat(join(root,'dist','data','siop','details.json')));
     await assert.rejects(stat(join(root,'dist','data','sidra','indices.json')));
     await assert.rejects(stat(join(root,'dist','data','historical','araquari-monthly.json')));
     assert.deepEqual(result, { months: 0, documents: 0 });
@@ -86,6 +87,17 @@ test('artefato Pages publica somente a allowlist, nunca arquivos privados', asyn
     await assert.rejects(stat(join(root,'dist','data','historical','raw.json')));
     await stat(join(root,'dist','assets','budget-panel.js'));
     await stat(join(root,'dist','assets','budget-history.js'));
+    // Só publicar detalhe que fecha exatamente com a referência decimal anual.
+    const migrated={...annual,years:annual.years.map(r=>({...r,method:'sparql_decimal'}))};
+    const detail={schemaVersion:1,source:'SIOP',uo:'26422',method:'sparql_decimal',years:[{year:2024,sourceDate:'2024-12-31',rows:[{action:'20RL',program:'5112',group:'3',items:2,cents:annual.years[0].cents}]}]};
+    await writeFile(join(root,'data','siop','annual.json'),JSON.stringify(migrated));
+    await writeFile(join(root,'data','siop','details.json'),JSON.stringify(detail));
+    await buildSite(root);
+    assert.deepEqual(JSON.parse(await readFile(join(root,'dist','data','siop','details.json'),'utf8')),detail);
+    const invalid=structuredClone(detail);invalid.years[0].rows[0].cents.paid++;
+    await writeFile(join(root,'data','siop','details.json'),JSON.stringify(invalid));
+    await assert.rejects(buildSite(root));
+    await writeFile(join(root,'data','siop','details.json'),JSON.stringify(detail));
     await writeFile(join(root,'data','sidra','indices.json'),JSON.stringify({...indices,source:'invalid'}));
     await assert.rejects(buildSite(root));
   } finally {

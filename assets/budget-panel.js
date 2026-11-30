@@ -1,5 +1,5 @@
 /** Interface carregada sob demanda; nenhum acesso direto a API ou duplicacao documental. */
-import {BUDGET_METRIC_LABELS,buildHistoricalRows,commonReference} from './budget-history.js';
+import {BUDGET_METRIC_LABELS,buildHistoricalRows,commonReference,SIOP_DETAIL_DIMENSIONS,detailMatchesAnnual,filterDetailRows,detailFacets,groupDetailRows,summarizeDetailRows} from './budget-history.js';
 const $=id=>document.getElementById(id);
 const money=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'});
 const format=v=>Number.isSafeInteger(v)?money.format(v/100):'Indisponível';
@@ -13,7 +13,9 @@ async function json(path){
  if(!r.ok)throw Error('catalog_unavailable');
  return r.json();
 }
-let catalogs=null,pending=null,bound=false;
+let catalogs=null,pending=null,bound=false,dictionaryLoader=async()=>null;
+let detailFilters={},facetYear=null,facetControls=new Map();
+const dimensionLabels={action:'Ação orçamentária',program:'Programa',group:'GND'};
 function drawChart(rows,deflator){
  const mount=$('budget-history-chart');mount.replaceChildren();
  const series=[{cls:'history-nominal',label:'Nominal',get:r=>r.nominal}];
@@ -45,17 +47,94 @@ function drawChart(rows,deflator){
  }
  mount.append(svg);
 }
+function selected(d,code){return !Object.hasOwn(detailFilters,d)||detailFilters[d].includes(code);}
+function setDimension(d,codes,all){
+ if(codes.length===all.length&&all.every(v=>codes.includes(v)))delete detailFilters[d];
+ else detailFilters[d]=codes;
+ renderInstitutional();
+}
+function buildFacets(detail){
+ const mount=$('budget-detail-facets');mount.replaceChildren();facetControls=new Map();
+ for(const d of SIOP_DETAIL_DIMENSIONS){
+  const options=detailFacets(detail.rows,{},d,catalogs.dictionary,detail.year),all=options.map(o=>o.code);
+  const box=node('details',undefined,'budget-detail-facet'),heading=node('summary',dimensionLabels[d]);
+  const actions=node('div',undefined,'budget-detail-facet-actions');
+  const selectAll=node('button','Selecionar todos','button button-secondary'),clear=node('button','Desmarcar todos','button button-secondary');
+  selectAll.type=clear.type='button';
+  selectAll.addEventListener('click',()=>setDimension(d,all,all));clear.addEventListener('click',()=>setDimension(d,[],all));
+  actions.append(selectAll,clear);
+  const items=node('div',undefined,'budget-detail-options'),controls=new Map();
+  for(const o of options){
+   const label=node('label',undefined,'budget-detail-option'),input=node('input'),description=node('span'),count=node('small');
+   input.type='checkbox';input.checked=selected(d,o.code);
+   description.append(document.createTextNode(o.label+' '),count);
+   input.addEventListener('change',()=>{
+    const current=all.filter(code=>code===o.code?input.checked:selected(d,code));
+    setDimension(d,current,all);
+   });
+   label.append(input,description);items.append(label);controls.set(o.code,{input,count});
+  }
+  box.append(heading,actions,items);mount.append(box);facetControls.set(d,{heading,controls});
+ }
+ facetYear=detail.year;
+}
+function refreshFacets(detail){
+ if(facetYear!==detail.year)buildFacets(detail);
+ for(const d of SIOP_DETAIL_DIMENSIONS){
+  const options=detailFacets(detail.rows,detailFilters,d,catalogs.dictionary,detail.year);
+  const {heading,controls}=facetControls.get(d);
+  const n=options.filter(o=>selected(d,o.code)).length;
+  heading.textContent=dimensionLabels[d]+' · '+n+'/'+options.length;
+  for(const o of options){const c=controls.get(o.code);c.input.checked=selected(d,o.code);c.count.textContent='('+o.compatible+' compat.)';}
+ }
+}
+function renderDistribution(detail,rows){
+ const metric=$('budget-detail-metric').value,dimension=$('budget-detail-group').value;
+ const groups=groupDetailRows(rows,dimension,catalogs.dictionary,detail.year,metric);
+ const tbody=$('budget-detail-rows');tbody.replaceChildren();
+ const peak=Math.max(0,...groups.map(g=>Math.abs(g.cents[metric])));
+ for(const g of groups){
+  const tr=node('tr'),th=node('th',g.label);th.scope='row';tr.append(th);
+  for(const key of Object.keys(BUDGET_METRIC_LABELS)){
+   const td=node('td',format(g.cents[key]),'align-right');
+   if(key===metric){
+    td.classList.add('budget-detail-highlight');
+    const bar=node('span',undefined,'budget-detail-bar'),fill=node('i');
+    bar.setAttribute('aria-hidden','true');
+    fill.style.width=(peak?100*Math.abs(g.cents[key])/peak:0)+'%';bar.append(fill);td.append(bar);
+   }
+   tr.append(td);
+  }
+  tbody.append(tr);
+ }
+ if(!groups.length){const tr=node('tr'),td=node('td','Nenhuma combinação corresponde aos filtros.');td.colSpan=6;tr.append(td);tbody.append(tr);}
+ $('budget-detail-note').textContent=groups.length?groups.length+' grupos · ordenados por '+BUDGET_METRIC_LABELS[metric].toLowerCase()+'. Barras proporcionais à magnitude do maior valor exibido.':'Nenhum valor selecionado; não interpretar como ausência de despesa.';
+}
 function renderInstitutional(){
  const section=$('budget-institutional-summary'),select=$('budget-institutional-year');
- const rows=catalogs.annual?.years?.filter(r=>r.status!=='review_zero')||[];
- section.hidden=!rows.length;if(!rows.length)return;
- if(!select.options.length)for(const r of [...rows].reverse()){const o=node('option',String(r.year));o.value=String(r.year);select.append(o);}
- const row=rows.find(r=>String(r.year)===select.value)||rows.at(-1);
- $('budget-institutional-date').textContent='UO 26422 · atualização do SIOP '+date(row.sourceDate)+(row.year===yearNow()?' · exercício em andamento':' · exercício encerrado');
+ const annualRows=catalogs.annual?.years?.filter(r=>r.status!=='review_zero')||[];
+ section.hidden=!annualRows.length;if(!annualRows.length)return;
+ if(!select.options.length)for(const r of [...annualRows].reverse()){const o=node('option',String(r.year));o.value=String(r.year);select.append(o);}
+ const row=annualRows.find(r=>String(r.year)===select.value)||annualRows.at(-1);
+ if(facetYear!==row.year){detailFilters={};facetYear=null;}
+ const detail=catalogs.details?.years?.find(d=>d.year===row.year);
+ const available=detailMatchesAnnual(detail,row);
+ const filtered=available?filterDetailRows(detail.rows,detailFilters):[];
+ const active=available&&Object.keys(detailFilters).length>0;
+ $('budget-detail-filters').hidden=!available;$('budget-detail-results').hidden=!available;
+ $('budget-institutional-date').textContent='UO 26422 · atualização do SIOP '+date(row.sourceDate)+(row.year===yearNow()?' · exercício em andamento':' · exercício encerrado')+(row.method==='sparql_decimal'?' · agregação decimal':'');
+ $('budget-detail-status').textContent=available?(active?'Totais nominais do recorte selecionado':'Totais nominais do exercício')+' · detalhe conferido com a mesma fonte.':row.year<2024?'Série exclusivamente agregada antes de 2024.':'Detalhamento indisponível ou incompatível com a referência anual. Totais anuais preservados.';
+ if(available){
+  refreshFacets(detail);
+  const items=filtered.length?summarizeDetailRows(filtered).items:0;
+  $('budget-detail-selection').textContent=filtered.length+' de '+detail.rows.length+' combinações · '+items.toLocaleString('pt-BR')+' de '+row.items.toLocaleString('pt-BR')+' itens orçamentários';
+  renderDistribution(detail,filtered);
+ }
+ const values=active?(filtered.length?summarizeDetailRows(filtered).cents:null):row.cents;
  const metrics=$('budget-institutional-metrics');metrics.replaceChildren();
  for(const [key,label] of Object.entries(BUDGET_METRIC_LABELS)){
   const card=node('div',undefined,'quality-metric');
-  card.append(node('span',label),node('strong',format(row.cents?.[key])));metrics.append(card);
+  card.append(node('span',label),node('strong',format(values?.[key])));metrics.append(card);
  }
 }
 function render(){
@@ -80,7 +159,8 @@ function render(){
  }
  renderInstitutional();
 }
-export async function initBudgetPanel({reload=false}={}){
+export async function initBudgetPanel({reload=false,loadDictionary=dictionaryLoader}={}){
+ dictionaryLoader=loadDictionary;
  if(pending)return pending;
  if(catalogs&&!reload){render();return;}
  const status=$('budget-history-status'),retry=$('budget-history-retry');
@@ -88,23 +168,30 @@ export async function initBudgetPanel({reload=false}={}){
  pending=(async()=>{
   try{
    const names=['annual','indices','legacy'],paths=['data/siop/annual.json','data/sidra/indices.json','data/historical/araquari-monthly.json'];
-   const results=await Promise.allSettled(paths.map(json));
+   const results=await Promise.allSettled([...paths.map(json),json('data/siop/details.json'),dictionaryLoader()]);
    const data=Object.fromEntries(names.map((n,i)=>[n,results[i].status==='fulfilled'?results[i].value:null]));
    if(!Array.isArray(data.annual?.years)||data.annual.uo!=='26422'||data.annual.source!=='SIOP')data.annual=null;
    if(!Array.isArray(data.legacy?.months)||data.legacy.unit!=='158459'||data.legacy.source!=='CGU_DOWNLOAD')data.legacy=null;
    if(data.indices?.source!=='SIDRA_IBGE'||!commonReference(data.indices.series))data.indices=null;
    if(!data.annual&&!data.legacy)throw Error('no_history');
-   catalogs=data;$('budget-history-content').hidden=false;
+   const detail=results[3].status==='fulfilled'?results[3].value:null;
+   data.details=detail?.schemaVersion===1&&detail.source==='SIOP'&&detail.uo==='26422'&&detail.method==='sparql_decimal'&&Array.isArray(detail.years)?detail:null;
+   data.dictionary=results[4].status==='fulfilled'?results[4].value:null;
+   catalogs=data;facetYear=null;detailFilters={};$('budget-institutional-year').replaceChildren();$('budget-history-content').hidden=false;
    if(!bound){for(const id of ['budget-history-unit','budget-history-metric','budget-history-deflator'])$(id).addEventListener('change',render);
-    $('budget-institutional-year').addEventListener('change',renderInstitutional);bound=true;}
+    $('budget-institutional-year').addEventListener('change',renderInstitutional);
+    for(const id of ['budget-detail-group','budget-detail-metric'])$(id).addEventListener('change',renderInstitutional);
+    $('budget-detail-reset').addEventListener('click',()=>{detailFilters={};renderInstitutional();});bound=true;}
    $('budget-history-unit').options[0].disabled=!data.annual;$('budget-history-unit').options[1].disabled=!data.legacy;
    if(!data.annual)$('budget-history-unit').value='campus';else if(!data.legacy)$('budget-history-unit').value='institution';
    for(const o of $('budget-history-deflator').options)o.disabled=o.value!=='none'&&!data.indices;
    if(!data.indices)$('budget-history-deflator').value='none';
    const complete=names.every(n=>!!data[n]);
+   const detailAvailable=!!data.details&&!!data.dictionary;
    status.className=complete?'notice':'notice warning';
    status.textContent=complete?'Séries públicas verificadas tecnicamente. Valores informativos, sem conciliação contábil independente.':'Cobertura parcial: alguns catálogos estão indisponíveis. Valores ausentes não são zero.';
-   retry.hidden=complete;render();
+   if(complete&&!detailAvailable)status.textContent+=' Detalhamento ou dicionário indisponível; consulte os totais anuais e tente novamente.';
+   retry.hidden=complete&&detailAvailable;render();
   }catch{
    catalogs=null;$('budget-history-content').hidden=true;status.className='notice warning';status.textContent='Séries históricas indisponíveis. Tente novamente.';retry.hidden=false;
   }finally{pending=null;}
