@@ -41,8 +41,8 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
   integration,budgetCrosswalk,
   caveat:'Contagens do acervo examinado; nao representam cobertura total, atribuicao de campus ou saldos homologados.'};
 }
-async function main(){
- const read=path=>readFile(join(process.cwd(),'data',path),'utf8').then(JSON.parse);
+export async function readFourFrontsAudit(root=process.cwd(),now=new Date()){
+ const read=path=>readFile(join(root,'data',path),'utf8').then(JSON.parse);
  const manifest=await read('manifest.json');
  if(!Array.isArray(manifest.months)||new Set(manifest.months).size!==manifest.months.length||
   !manifest.months.every(inScopeMonth))throw Error('Manifesto invalido');
@@ -51,10 +51,12 @@ async function main(){
   read('procurement/contracts.json'),read('procurement/notices.json'),
   read('procurement/atas.json'),read('procurement/ata-participants.json'),
   read('procurement/tender-items.json'),read('procurement/cgu-contract-links.json'),
-  read('siop/dictionaries.json'),validateBudgetHistory(process.cwd())]);
- const result=auditFourFronts({months,contracts:contracts.contracts,notices:notices.notices,
-  atas:atas.atas,arpDetails:arp.details,tender,cguContracts:cgu.contracts,dictionaries:siop.dictionaries,budgetHistory});
- console.log(JSON.stringify(result,null,2));
+  read('siop/dictionaries.json'),validateBudgetHistory(root,now)]);
+ return auditFourFronts({months,contracts:contracts.contracts,notices:notices.notices,
+  atas:atas.atas,arpDetails:arp.details,tender,cguContracts:cgu.contracts,dictionaries:siop.dictionaries,budgetHistory,now});
+}
+async function main(){
+ console.log(JSON.stringify(await readFourFrontsAudit(),null,2));
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
  main().catch(()=>{console.error('Auditoria das quatro frentes indisponivel.');process.exitCode=1;});
