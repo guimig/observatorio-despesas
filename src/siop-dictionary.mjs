@@ -9,7 +9,7 @@ import {containsRawCpf} from './privacy.mjs';
 
 export const SIOP_URL='https://www1.siop.planejamento.gov.br/sparql/';
 const UO='26422', LIMIT=2500, MAX_BYTES=2*1024*1024;
-const GENERIC=Object.freeze({
+export const SIOP_CLASSIFICATION_PREDICATES=Object.freeze({
  sphere:'temEsfera',function:'temFuncao',subfunction:'temSubfuncao',
  program:'temPrograma',action:'temAcao',fundingSource:'temFonteRecursos',
  economicCategory:'temCategoriaEconomica',group:'temGND',
@@ -26,7 +26,7 @@ function assertYear(year,now=new Date()){
 export function dictionaryQuery(year,now=new Date()){
  assertYear(year,now);
  // Consulta tabular conforme o exemplo oficial SIOP, sem VALUES, BIND ou predicado variavel.
- const dimensions=Object.entries({...GENERIC,...CONTEXTUAL});
+ const dimensions=Object.entries({...SIOP_CLASSIFICATION_PREDICATES,...CONTEXTUAL});
  return [
  'PREFIX loa: <http://vocab.e.gov.br/2013/09/loa#>',
  'PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>',
@@ -51,7 +51,7 @@ function validRow(row){
   Object.keys(row).some(k=>!['kind','code','label','action'].includes(k)))return false;
  if(!code.test(row.code||'')||!safeLabel(row.label))return false;
  if(Object.hasOwn(CONTEXTUAL,row.kind))return actionCode.test(row.action||'');
- return Object.hasOwn(GENERIC,row.kind)&&row.action===undefined;
+ return Object.hasOwn(SIOP_CLASSIFICATION_PREDICATES,row.kind)&&row.action===undefined;
 }
 function rowKey(row){return JSON.stringify([row.kind,row.action||'',row.code]);}
 export function normalizeDictionary(payload,year,now=new Date()){
@@ -64,7 +64,7 @@ export function normalizeDictionary(payload,year,now=new Date()){
  if(bindings[0]?.kind===undefined){
   const unique=new Map();
   for(const b of bindings){
-   for(const kind of Object.keys({...GENERIC,...CONTEXTUAL})){
+   for(const kind of Object.keys({...SIOP_CLASSIFICATION_PREDICATES,...CONTEXTUAL})){
     const c=b?.[kind+'Code']?.value,label=b?.[kind+'Label']?.value;
     if(c===undefined||label===undefined)continue; // rotulo nao fornecido: nao inventar
     const action=Object.hasOwn(CONTEXTUAL,kind)?b?.actionCode?.value:'';
