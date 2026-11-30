@@ -1,0 +1,114 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {buildIntegratedIndex} from '../assets/integrated-trajectory.js';
+import {makeBudgetCrosswalk,classifyBudgetDocument,resolveBudgetOrigin,auditBudgetCrosswalk} from '../assets/budget-crosswalk.js';
+const metrics=['initial','updated','committed','liquidated','paid'];
+const money=n=>Object.fromEntries(metrics.map(k=>[k,n]));
+const row=(action,program,group)=>({action,program,group,items:1,cents:money(100)});
+const groups=[row('20RL','5112','3'),row('20RG','5112','4'),row('20RL','0032','1')];
+const detail=year=>({year,sourceDate:'2026-11-29',rows:groups});
+const annual={source:'SIOP',uo:'26422',years:[2024,2025,2026].map(year=>({year,sourceDate:'2026-11-29',method:'sparql_decimal',items:3,cents:money(300)}))};
+const details={source:'SIOP',uo:'26422',method:'sparql_decimal',years:[2024,2025,2026].map(detail)};
+const crosswalk=makeBudgetCrosswalk(annual,details);
+const id=(year,type,n)=>'15845900001'+year+type+String(n).padStart(6,'0');
+const nature=(action='20RL',program='5112',group='3')=>({action:action+' - Descrição',program:program+' - Programa',group:group+' - Grupo'});
+const doc=(year,type,n,phase,extra={})=>({id:id(year,type,n),phase,date:year+'-04-01',cents:100,nature:nature(),...extra});
+const ne=doc(2026,'NE',1,1),ne2=doc(2026,'NE',2,1),other=doc(2026,'NE',3,1,{nature:nature('20RG','5112','4')});
+const prior=doc(2025,'NE',1,1);
+const ns=doc(2026,'NS',1,2,{liquidationLinksChecked:true});
+const ob=doc(2026,'OB',1,3,{paymentLinksChecked:true});
+const edge=(from,to,cents=100)=>({from:from.id,to:typeof to==='string'?to:to.id,cents});
+function graph(documents,relations=[]){
+ const months=new Map();
+ for(const d of documents){
+  const month=d.date.slice(0,7);
+  if(!months.has(month))months.set(month,{month,unit:'158459',documents:[],relations:[]});
+  months.get(month).documents.push(d);
+ }
+ for(const r of relations){
+  const source=documents.find(d=>d.id===r.from);
+  months.get(source.date.slice(0,7)).relations.push(r);
+ }
+ return buildIntegratedIndex({months:[...months.values()]});
+}
+test('chave usa combinação efetivamente observada, não produto cartesiano nem rótulo',()=>{
+ assert.equal(crosswalk.size,3);
+ assert.equal(classifyBudgetDocument(ne,2026,crosswalk).status,'matched');
+ const impossible={...ne,nature:nature('20RG','0032','3')};
+ assert.equal(classifyBudgetDocument(impossible,2026,crosswalk).status,'combination_not_in_catalog');
+ assert.equal(classifyBudgetDocument({...ne,nature:nature('00PI')},2026,crosswalk).status,'code_not_in_catalog');
+ assert.equal(classifyBudgetDocument({...ne,nature:{...ne.nature,group:'-14 - Múltiplo'}},2026,crosswalk).status,'multiple');
+ assert.equal(classifyBudgetDocument({...ne,nature:{}},2026,crosswalk).status,'missing');
+ assert.equal(classifyBudgetDocument({...ne,nature:{...ne.nature,group:'INVALID'}},2026,crosswalk).status,'invalid_code');
+ assert.equal(classifyBudgetDocument(ne,2023,crosswalk).status,'catalog_unavailable');
+ const broken=structuredClone(details);broken.years[0].rows[0].cents.paid++;
+ assert.equal(makeBudgetCrosswalk(annual,broken).has(2024),false);
+});
+test('NE usa o ano da identidade mesmo se listada em exercício posterior',()=>{
+ const late={...prior,date:'2026-04-01'};
+ const i=graph([late]);
+ const r=resolveBudgetOrigin(late,i,crosswalk);
+ assert.equal(r.origin.year,2025);assert.equal(r.status,'matched');assert.equal(r.evidence,'own_ne');
+ const report=auditBudgetCrosswalk({index:i,annual,details});
+ assert.equal(report.years.find(y=>y.year===2026).phases[1].documentYearDifferentFromDate,1);
+});
+test('origem de NS/OB é própria NE explícita, inclusive de exercício anterior; não rateia',()=>{
+ const i=graph([ne,ne2,prior,ns,ob],[edge(ns,ne),edge(ns,ne2),edge(ob,prior)]);
+ const a=resolveBudgetOrigin(ns,i,crosswalk),b=resolveBudgetOrigin(ob,i,crosswalk);
+ assert.equal(a.status,'matched');assert.equal(a.origins,2);assert.equal(a.origin.year,2026);
+ assert.equal(a.classificationAgreement,'same_codes');
+ assert.equal(b.status,'matched');assert.equal(b.origin.year,2025);assert.equal(b.temporal,'prior_exercise');
+ assert.equal(b.origin.cents,undefined);
+ const multi=graph([ns,ne,other],[edge(ns,ne),edge(ns,other)]);
+ assert.equal(resolveBudgetOrigin(ns,multi,crosswalk).status,'multiple_origin_classifications');
+ const mixed=graph([ns,ne,prior],[edge(ns,ne),edge(ns,prior)]);
+ assert.equal(resolveBudgetOrigin(ns,mixed,crosswalk).temporal,'mixed_exercises');
+ assert.equal(resolveBudgetOrigin(ns,mixed,crosswalk).status,'multiple_origin_classifications');
+});
+test('sem impactos completos não atribui classificação única; separa ausência de origem e fora de recorte',()=>{
+ const pending={...ns,liquidationLinksChecked:false};
+ assert.equal(resolveBudgetOrigin(pending,graph([pending,ne],[edge(pending,ne)]),crosswalk).status,'impacts_pending');
+ assert.equal(resolveBudgetOrigin(ns,graph([ns]),crosswalk).status,'checked_no_origin');
+ const only={...ns,relatedIds:[ne.id]};
+ assert.equal(resolveBudgetOrigin(only,graph([only,ne]),crosswalk).status,'related_only');
+ const partial={...ns,relatedIds:[ne2.id]};
+ assert.equal(resolveBudgetOrigin(partial,graph([partial,ne,ne2],[edge(partial,ne)]),crosswalk).status,'related_and_impacts');
+ const missing=resolveBudgetOrigin(ns,graph([ns],[edge(ns,ne.id)]),crosswalk);
+ assert.equal(missing.status,'origin_not_collected');assert.equal(missing.missingOrigins,1);
+ const older=resolveBudgetOrigin(ns,graph([ns],[edge(ns,id(2023,'NE',1))]),crosswalk);
+ assert.equal(older.status,'origin_before_cutoff');assert.equal(older.beforeCutoff,true);
+ const future=resolveBudgetOrigin(ns,graph([ns],[edge(ns,id(2027,'NE',1))]),crosswalk);
+ assert.equal(future.status,'future_or_invalid_origin');
+});
+test('classificação direta conflitante ou incompleta não é sobrescrita pela origem',()=>{
+ const different={...ns,nature:nature('20RG','5112','4')};
+ const a=resolveBudgetOrigin(different,graph([different,ne],[edge(different,ne)]),crosswalk);
+ assert.equal(a.status,'matched');assert.equal(a.classificationAgreement,'conflicting_code');
+ const absent={...ns,nature:{}};
+ const b=resolveBudgetOrigin(absent,graph([absent,ne],[edge(absent,ne)]),crosswalk);
+ assert.equal(b.status,'matched');assert.equal(b.classificationAgreement,'direct_incomplete');
+ const incomplete={...ne,nature:{}};
+ assert.equal(resolveBudgetOrigin(ns,graph([ns,incomplete],[edge(ns,incomplete)]),crosswalk).status,'origin_missing');
+});
+test('documentos e arestas conflitantes não se tornam atribuições por classificação',()=>{
+ const duplicated={...ne,date:'2026-05-01'};
+ const i=graph([ne,duplicated,ns],[edge(ns,ne)]);
+ assert.equal(resolveBudgetOrigin(i.docs.get(ne.id),i,crosswalk).status,'ambiguous_document');
+ assert.notEqual(resolveBudgetOrigin(ns,i,crosswalk).status,'matched');
+ const conflict=graph([ne,ns],[edge(ns,ne,100),edge(ns,ne,200)]);
+ assert.equal(resolveBudgetOrigin(ns,conflict,crosswalk).status,'ambiguous_evidence');
+});
+test('relatório em contagens, com cada documento uma vez por fase e cobertura independente',()=>{
+ const i=graph([{...ne,partyRef:'PRIVATE_MARKER'},ne2,ns,ob],[edge(ns,ne),edge(ns,ne2),edge(ob,prior)]);
+ const coverage={2026:{closedDays:330,completeDays:300,partialDays:20,missingDays:10},2024:{closedDays:366,completeDays:0,partialDays:0,missingDays:366}};
+ const r=auditBudgetCrosswalk({index:i,annual,details,coverageByYear:coverage});
+ assert.equal(r.monetaryComparisonAuthorized,false);assert.equal(r.catalogYears.length,3);
+ const y=r.years.find(y=>y.year===2026);
+ assert.equal(y.coverage.completeDays,300);assert.equal(y.phases[1].documents,2);assert.equal(y.phases[2].origin.matched,1);
+ assert.equal(y.phases[2].multipleOrigins,1);assert.equal(y.phases[3].origin.origin_not_collected,1);
+ for(const p of Object.values(y.phases))for(const counts of [p.direct,p.origin,p.originEvidence,p.originTemporal,p.agreement,...Object.values(p.dimensions)])
+  assert.equal(Object.values(counts).reduce((a,b)=>a+b,0),p.documents);
+ const output=JSON.stringify(r);
+ for(const forbidden of [ne.id,ns.id,'PRIVATE_MARKER','cents','Descrição'])assert.ok(!output.includes(forbidden));
+ assert.equal(r.years.find(y=>y.year===2024).coverage.missingDays,366);
+});
