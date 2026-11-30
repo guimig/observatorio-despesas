@@ -100,7 +100,12 @@ export function resolveBudgetOrigin(doc,index,crosswalk){
  const classified=records.map(r=>classifyBudgetDocument(r.entry.document,documentYear(r.entry.id),crosswalk));
  if(classified.some(c=>c.status!=='matched')){
   const statuses=[...new Set(classified.filter(c=>c.status!=='matched').map(c=>c.status))];
-  return {...result,status:statuses.length===1?'origin_'+statuses[0]:'origin_classification_incomplete'};
+  // Somente uma classificação completa, convergente e efetivamente observada.
+  // Não mudar o status original nem transformar isso em atribuição à UO.
+  const candidates=classified.every(c=>['code_not_in_catalog','combination_not_in_catalog'].includes(c.status))&&
+   new Set(classified.map(c=>JSON.stringify([c.year,detailGroupKey(c.codes)]))).size===1?classified[0]:null;
+  return {...result,status:statuses.length===1?'origin_'+statuses[0]:'origin_classification_incomplete',
+   ...(candidates?{unmatchedOrigin:candidates}:{})};
  }
  const keys=new Set(classified.map(c=>JSON.stringify([c.year,detailGroupKey(c.codes)])));
  if(keys.size!==1)return {...result,status:'multiple_origin_classifications'};
@@ -114,7 +119,7 @@ export function resolveBudgetOrigin(doc,index,crosswalk){
 // Diagnostic only: canonical classification codes and counts, never document IDs or amounts.
 const UNMATCHED_LIMIT=20;
 function unmatchedAudit(crosswalk,dictionaries,index){
- const buckets=new Map();
+ const buckets=new Map(),originTargets=new Map();
  const dictionariesByYear=new Map();
  for(const d of dictionaries||[]){
   if(d?.source!=='SIOP'||d.uo!=='26422'||!Number.isInteger(d.year)||!Array.isArray(d.rows))continue;
@@ -140,6 +145,13 @@ function unmatchedAudit(crosswalk,dictionaries,index){
    b.tuples.set(tuple,row);
   }
   row.documents++;
+  const candidate=origin.evidence==='own_ne'?origin.origin:origin.unmatchedOrigin;
+  if(candidate&&['code_not_in_catalog','combination_not_in_catalog'].includes(candidate.status)){
+   const k=JSON.stringify([candidate.year,detailGroupKey(candidate.codes)]);
+   const t=originTargets.get(k)||{year:candidate.year,codes:{...candidate.codes},documents:0,phases:{},originStatuses:{},originTemporal:{}};
+   t.documents++;increment(t.phases,doc.phase);increment(t.originStatuses,origin.status);increment(t.originTemporal,origin.temporal);
+   originTargets.set(k,t);
+  }
   increment(row.originStatuses,origin.status);
   increment(row.originTemporal,origin.temporal);
   if(listedYear!==direct.year)row.listingYearDiffers++;
@@ -151,7 +163,11 @@ function unmatchedAudit(crosswalk,dictionaries,index){
   }
  }
  function report(){
+  const candidates=[...originTargets.entries()].sort((a,b)=>b[1].documents-a[1].documents||a[0].localeCompare(b[0]));
+  const selected=candidates.slice(0,UNMATCHED_LIMIT);
   return {scope:'direct_document_identity_year',limitPerBucket:UNMATCHED_LIMIT,
+   originCandidates:{scope:'verified_ne_identity_year',rows:selected.map(([,t])=>t),omittedTargets:candidates.length-selected.length,
+    omittedDocuments:candidates.slice(UNMATCHED_LIMIT).reduce((n,[,t])=>n+t.documents,0)},
    buckets:[...buckets.values()].sort((a,b)=>a.year-b.year||a.phase-b.phase||a.status.localeCompare(b.status)).map(b=>{
     const sorted=[...b.tuples.entries()].sort((a,c)=>c[1].documents-a[1].documents||a[0].localeCompare(c[0]));
     const rows=sorted.slice(0,UNMATCHED_LIMIT).map(([,row])=>row);
