@@ -52,3 +52,17 @@ test('resposta real simulada por ano usa o transporte comum sem persistir',async
  assert.equal(r.complete,true);assert.equal(calls,2);assert.equal(r.monetaryComparisonAuthorized,false);
  assert.equal(r.results[0].targets[0].uoCandidates[0],'26101');
 });
+
+test('modo prioritario consulta apenas classificacoes comprovadas de NE no exercicio de origem',async()=>{
+ const candidate={year:2025,codes:other,documents:2,phases:{1:1,3:1},originStatuses:{code_not_in_catalog:1,origin_code_not_in_catalog:1},originTemporal:{self:1,prior_exercise:1}};
+ const a={budgetCrosswalk:{unmatchedDiagnostics:{...audit.budgetCrosswalk.unmatchedDiagnostics,originCandidates:{scope:'verified_ne_identity_year',rows:[candidate],omittedTargets:0,omittedDocuments:0}}}};
+ const p=await runOriginProbe({audit:a,now,priority:true,dryRun:true});
+ assert.equal(p.maxCalls,1);assert.deepEqual(p.targets,[candidate]);
+ assert.throws(()=>planOriginProbe(audit,now,{priority:true}));
+ const r=await runOriginProbe({audit:a,now,priority:true,fetchFn:async(_,{body})=>{
+  assert.match(body.get('query'),/\/2025\//);
+  assert.doesNotMatch(body.get('query'),/20RL/);
+  return new Response(JSON.stringify(payload([[other,'26101']])));
+ }});
+ assert.equal(r.complete,true);assert.equal(r.attributionAuthorized,false);
+});
