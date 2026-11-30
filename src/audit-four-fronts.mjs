@@ -17,7 +17,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
   const year=m.month.slice(0,4),c=coverageByYear[year]??={closedDays:0,completeDays:0,partialDays:0,missingDays:0};
   c.closedDays+=m.expectedDays;c.completeDays+=m.fullyCoveredDays;c.partialDays+=m.partialDays;c.missingDays+=m.missingDays;
  }
- const budgetCrosswalk=auditBudgetCrosswalk({index,annual:budgetHistory.annual,details:budgetHistory.details,coverageByYear});
+ const budgetCrosswalk=auditBudgetCrosswalk({index,annual:budgetHistory.annual,details:budgetHistory.details,coverageByYear,diagnoseUnmatched:true,dictionaries});
  const items=tender.procedures.flatMap(p=>p.items);
  return {schemaVersion:1,asOf:financial.asOf,
   financial:{unit:'158459',documents:financial.documents,relations:financial.relations,
