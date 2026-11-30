@@ -105,6 +105,8 @@ jobs:
           BACKFILL_INTENSIVE: ${{ (github.event_name != 'workflow_dispatch' || inputs.intensive) && 'true' || 'false' }}
           BACKFILL_ADAPTIVE: ${{ (github.event_name != 'workflow_dispatch' || inputs.intensive) && 'true' || 'false' }}
           # Lacunas documentadas na issue #88 e valores pendentes de novembro. Somente se incompletas.
+          # Reserva temporaria, limitada a quatro datas das viradas 2024/2025.
+          BACKFILL_RAP_CLOSING: 'true'
           BACKFILL_PRIORITY_DATES: '2026-10-14,2026-10-15,2026-10-16,2026-11-10,2026-11-11'
           BACKFILL_START_DAY: ${{ inputs.start_day || '1' }}
           BACKFILL_RECHECK: ${{ inputs.recheck || 'false' }}

@@ -38,6 +38,7 @@ jobs:
           BACKFILL_ADAPTIVE: 'true'
           BACKFILL_INTENSIVE: 'true'
           BACKFILL_PRIORITY_REFERENCES: 'true'
+          BACKFILL_RAP_CLOSING: 'true'
         run: npm run backfill:plan
       - name: Validar planejamento de conciliacao e enriquecimento
         env:
