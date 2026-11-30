@@ -16,6 +16,8 @@ on:
       - 'src/collect-budget-history.mjs'
       - 'src/probe-siop-budget.mjs'
       - 'src/budget-history-store.mjs'
+      - 'src/siop-detail-data.mjs'
+      - 'src/probe-siop-detail.mjs'
       - '.github/workflows/coletar-historico-orcamentario.yml'
 permissions:
   contents: read
@@ -25,7 +27,9 @@ concurrency:
 jobs:
   coleta:
     runs-on: ubuntu-22.04
-    timeout-minutes: 8
+    timeout-minutes: 10
+    outputs:
+      changed: ${{ steps.versionar.outputs.changed }}
     permissions:
       contents: write
     steps:
@@ -48,24 +52,36 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -o pipefail
-          if [ "$INDICES_ONLY" = "true" ] || { [ "$EVENT_NAME" = "push" ] && [ -f data/siop/annual.json ]; }; then
+          if [ "$INDICES_ONLY" = "true" ]; then
             npm run collect:budget-history -- --indices-only | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            npm run collect:budget-history -- --migration-only | tee -a "$GITHUB_STEP_SUMMARY"
           elif [ "$REFRESH" = "true" ]; then
             npm run collect:budget-history -- --refresh | tee -a "$GITHUB_STEP_SUMMARY"
           else
             npm run collect:budget-history | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Validar acervo e build - historico ainda fora de Pages
+      - name: Validar acervo, conciliacao e build
         run: |
           npm run check:data
           npm run build:site
       - name: Versionar somente catalogos alterados
+        id: versionar
         run: |
-          for f in data/siop/annual.json data/sidra/indices.json; do
+          for f in data/siop/annual.json data/siop/details.json data/sidra/indices.json; do
             if [ -f "$f" ]; then git add -- "$f"; fi
           done
-          if git diff --cached --quiet; then exit 0; fi
+          if git diff --cached --quiet; then echo 'changed=false' >> "$GITHUB_OUTPUT"; exit 0; fi
           git config user.name 'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
-          git commit -m 'data: atualizar historico orcamentario em homologacao'
+          git commit -m 'data: atualizar agregados orcamentarios decimais conciliados'
           bash scripts/push-validated-data.sh
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+  publicar:
+    needs: coleta
+    if: needs.coleta.outputs.changed == 'true'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/publicar-pages.yml

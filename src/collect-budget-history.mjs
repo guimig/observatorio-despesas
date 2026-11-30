@@ -1,9 +1,11 @@
-/** Campanha agregada de homologacao, sem novos documentos ou publicacao Pages. */
+/** Coleta canônica: totais anuais e detalhe conciliado, sem itens brutos. */
 import {pathToFileURL} from 'node:url';
-import {brazilMonth} from './collection-scope.mjs';
-import {probeBudget} from './probe-siop-budget.mjs';
+import {FIRST_YEAR,brazilMonth} from './collection-scope.mjs';
+import {probeBudget,budgetProbeError} from './probe-siop-budget.mjs';
+import {fetchDecimalDetail} from './probe-siop-detail.mjs';
+import {DECIMAL_METHOD,emptyDetails,validateDetailCatalog,reconcileDetail} from './siop-detail-data.mjs';
 import {HISTORICAL_FIRST_YEAR,validPeriod,canonicalIndex,commonReference} from '../assets/budget-history.js';
-import {ANNUAL_PATH,INDEX_PATH,emptyAnnual,annualStatus,validateAnnual,validateIndices,validateIndexSeries,readCatalog,writeChanged} from './budget-history-store.mjs';
+import {ANNUAL_PATH,DETAIL_PATH,INDEX_PATH,emptyAnnual,annualStatus,validateAnnual,validateIndices,validateIndexSeries,validateBudgetHistory,writeChanged} from './budget-history-store.mjs';
 
 const INDEX_SPEC=Object.freeze({IPCA:{table:1737,variable:2266},INPC:{table:1736,variable:2289}});
 export const SIDRA=Object.freeze(Object.fromEntries(Object.entries(INDEX_SPEC).map(([name,{table,variable}])=>
@@ -105,61 +107,100 @@ export async function fetchIndices(name,{fetchFn=fetch,now=new Date(),report=()=
  }
  throw Error(last);
 }
-export function plannedYears(annual,now=new Date(),{refresh=false}={}){
- const current=Number(brazilMonth(now).slice(0,4)),known=new Set(annual.years.map(r=>r.year));
+export function plannedYears(annual,now=new Date(),{refresh=false,migrationOnly=false}={}){
+ const current=Number(brazilMonth(now).slice(0,4)),byYear=new Map(annual.years.map(r=>[r.year,r]));
  const years=Array.from({length:current-HISTORICAL_FIRST_YEAR+1},(_,i)=>current-i);
- // Recentes e lacunas primeiro. Reconsulta integral antiga sob comando explicito.
- return years.filter(y=>refresh||y>=current-2||!known.has(y)).slice(0,18);
+ // Uma única migração de cada exercício. A marca de método evita reconsultar
+ // anos encerrados já convertidos quando outra alteração é publicada.
+ return years.filter(y=>byYear.get(y)?.method!==DECIMAL_METHOD||!migrationOnly&&(refresh||y>=current-2)).slice(0,18);
 }
-export async function collectBudgetHistory({root=process.cwd(),now=new Date(),query=probeBudget,getIndices=fetchIndices,clock=Date.now,refresh=false,dryRun=false,indicesOnly=false}={}){
- const previous=await readCatalog(root,ANNUAL_PATH,d=>validateAnnual(d,now))||emptyAnnual();
- const oldIndices=await readCatalog(root,INDEX_PATH,d=>validateIndices(d,now));
- const years=indicesOnly?[]:plannedYears(previous,now,{refresh});
- if(dryRun)return {years,indices:Object.keys(SIDRA),changed:false};
- const started=clock(),byYear=new Map(previous.years.map(r=>[r.year,r])),statuses=[];
+const restricted=status=>/^http_(401|403|429)$/.test(status||'');
+const temporary=status=>status==='network_or_unavailable'||/^http_5\d\d$/.test(status||'');
+export async function collectBudgetHistory({root=process.cwd(),now=new Date(),query=probeBudget,getDetail=fetchDecimalDetail,getIndices=fetchIndices,clock=Date.now,refresh=false,dryRun=false,indicesOnly=false,migrationOnly=false}={}){
+ const stored=await validateBudgetHistory(root,now);
+ const previous=stored.annual||emptyAnnual(),oldDetails=stored.details||emptyDetails(),oldIndices=stored.indices;
+ const years=indicesOnly?[]:plannedYears(previous,now,{refresh,migrationOnly});
+ const collectIndices=!migrationOnly||!oldIndices||indicesOnly;
+ if(dryRun)return {years,detailYears:years.filter(y=>y>=FIRST_YEAR),maxSiopCalls:years.length+years.filter(y=>y>=FIRST_YEAR).length,indices:collectIndices?Object.keys(SIDRA):[],changed:false};
+ const started=clock(),byYear=new Map(previous.years.map(r=>[r.year,r])),byDetail=new Map(oldDetails.years.map(r=>[r.year,r])),statuses=[];
  let unstable=0;
  for(const year of years){
   if(clock()-started>=4*60*1000||unstable>=2)break;
   let r;
-  try{r=await query(year,{now,historical:true});}catch{r={status:'network_or_unavailable'};}
+  try{r=await query(year,{now,historical:true,decimal:true});}catch{r={status:'network_or_unavailable'};}
   if(r?.status!=='observed_not_homologated'||r.year!==year||r.uo!=='26422'||r.source!=='SIOP'){
-   statuses.push({year,status:byYear.has(year)?'previous_preserved':'unavailable'});
-   if(/^http_(401|403|429)$/.test(r?.status||''))break;
-   if(r?.status==='network_or_unavailable'||/^http_5\d\d$/.test(r?.status||''))unstable++;else unstable=0;
+   statuses.push({year,status:byYear.has(year)?'previous_preserved':'unavailable',reason:budgetProbeError(Error(r?.status||''))});
+   if(restricted(r?.status))break;
+   unstable=temporary(r?.status)?unstable+1:0;
    continue;
   }
-  unstable=0;
-  const next={year,sourceDate:r.sourceDate,items:r.items,cents:r.cents,status:annualStatus(year,r.cents)};
+  const next={year,sourceDate:r.sourceDate,items:r.items,cents:r.cents,status:annualStatus(year,r.cents),method:DECIMAL_METHOD};
   try{validateAnnual({...emptyAnnual(),years:[next]},now);}catch{statuses.push({year,status:'invalid_observation'});continue;}
   const prior=byYear.get(year);
-  if(prior&&(next.sourceDate<prior.sourceDate||Object.keys(prior.cents).some(k=>prior.cents[k]!==null&&next.cents[k]===null))){
-   statuses.push({year,status:'previous_preserved'});continue;
+  if(prior&&(next.sourceDate<prior.sourceDate||Object.keys(prior.cents).some(k=>prior.cents[k]!==null&&next.cents[k]===null)||
+    prior.method!==DECIMAL_METHOD&&next.sourceDate===prior.sourceDate&&next.items!==prior.items)){
+   statuses.push({year,status:'previous_preserved',reason:'reference_regression_or_item_change'});continue;
   }
-  byYear.set(year,next);statuses.push({year,status:next.status,items:next.items});
+  // Anos detalhados: não substituir o total se a nova consulta por grupos
+  // falhar, tiver outra data-base ou divergir por um único centavo.
+  let candidateDetail=null;
+  if(year>=FIRST_YEAR){
+   try{
+    const detail=await getDetail(year,{now});
+    if(detail?.year!==year||detail.source!=='SIOP'||detail.uo!=='26422')throw Error('invalid_detail_identity');
+    const audit=reconcileDetail(detail,next);
+    if(audit.status!=='reconciled_same_source'){
+     statuses.push({year,status:'previous_preserved',reason:audit.status,deltaCents:audit.deltaCents||{},items:audit.items,baselineItems:audit.baselineItems});
+     unstable=0;continue;
+    }
+    candidateDetail={year,sourceDate:detail.sourceDate,rows:detail.rows};
+    validateDetailCatalog({...emptyDetails(),years:[candidateDetail]},{...emptyAnnual(),years:[next]});
+   }catch(e){
+    const status=budgetProbeError(e);
+    statuses.push({year,status:prior?'previous_preserved':'unavailable',reason:status});
+    if(restricted(status))break;
+    unstable=temporary(status)?unstable+1:0;continue;
+   }
+  }
+  unstable=0;
+  byYear.set(year,next);if(candidateDetail)byDetail.set(year,candidateDetail);
+  const migration=prior?.method!==DECIMAL_METHOD;
+  const changedMetrics=prior?Object.keys(next.cents).filter(k=>prior.cents[k]!==next.cents[k]):[];
+  const deltaCents=Object.fromEntries(changedMetrics.filter(k=>Number.isSafeInteger(next.cents[k])&&Number.isSafeInteger(prior.cents[k])&&Number.isSafeInteger(next.cents[k]-prior.cents[k])).map(k=>[k,next.cents[k]-prior.cents[k]]));
+  statuses.push({year,status:next.status,method:DECIMAL_METHOD,items:next.items,migration,groups:candidateDetail?.rows.length||0,deltaCents});
  }
  const annual={...emptyAnnual(),years:[...byYear.values()].sort((a,b)=>a.year-b.year)};
+ const details={...emptyDetails(),years:[...byDetail.values()].sort((a,b)=>a.year-b.year)};
+ validateAnnual(annual,now);validateDetailCatalog(details,annual);
  let indices=oldIndices;const indexStatus={},series={},indexDiagnostics=[];
- for(const name of Object.keys(SIDRA)){
-  try{
-   const fresh=validateIndexSeries(await getIndices(name,{now,report:event=>indexDiagnostics.push(event)}),now);
-   const old=oldIndices?.series?.[name];
-   if(old&&Object.keys(old).some(p=>!Object.hasOwn(fresh,p)))throw Error('sidra_regression');
-   series[name]=fresh;indexStatus[name]='observed';
-  }catch(e){if(oldIndices?.series?.[name])series[name]=oldIndices.series[name];indexStatus[name]=series[name]?'previous_preserved':'unavailable';
-   indexDiagnostics.push({name,status:indexStatus[name],reason:safeReason(e)});}
- }
- if(series.IPCA&&series.INPC){const candidate={schemaVersion:1,source:'SIDRA_IBGE',series};validateIndices(candidate,now);indices=candidate;}
+ if(collectIndices){
+  for(const name of Object.keys(SIDRA)){
+   try{
+    const fresh=validateIndexSeries(await getIndices(name,{now,report:event=>indexDiagnostics.push(event)}),now);
+    const old=oldIndices?.series?.[name];
+    if(old&&Object.keys(old).some(p=>!Object.hasOwn(fresh,p)))throw Error('sidra_regression');
+    series[name]=fresh;indexStatus[name]='observed';
+   }catch(e){if(oldIndices?.series?.[name])series[name]=oldIndices.series[name];indexStatus[name]=series[name]?'previous_preserved':'unavailable';
+    indexDiagnostics.push({name,status:indexStatus[name],reason:safeReason(e)});}
+  }
+  if(series.IPCA&&series.INPC){const candidate={schemaVersion:1,source:'SIDRA_IBGE',series};validateIndices(candidate,now);indices=candidate;}
+ }else for(const name of Object.keys(SIDRA))indexStatus[name]='not_requested';
+ // Validar o par antes de escrever; o workflow versiona ambos no mesmo commit.
  const changedAnnual=!indicesOnly&&annual.years.length>0&&await writeChanged(root,ANNUAL_PATH,previous,annual,d=>validateAnnual(d,now));
+ const changedDetail=!indicesOnly&&details.years.length>0&&await writeChanged(root,DETAIL_PATH,oldDetails,details,d=>validateDetailCatalog(d,annual));
  const changedIndices=!!indices&&await writeChanged(root,INDEX_PATH,oldIndices,indices,d=>validateIndices(d,now));
- return {yearsAttempted:statuses.length,yearsStored:annual.years.length,statuses,indexStatus,indexDiagnostics,
-  reference:commonReference(indices?.series),changedAnnual,changedIndices,changed:changedAnnual||changedIndices};
+ const current=Number(brazilMonth(now).slice(0,4)),decimalYears=annual.years.filter(r=>r.method===DECIMAL_METHOD).length;
+ return {yearsAttempted:statuses.length,yearsStored:annual.years.length,decimalYears,remainingMigration:Math.max(0,current-HISTORICAL_FIRST_YEAR+1-decimalYears),
+  detailYears:details.years.length,detailGroups:details.years.reduce((n,y)=>n+y.rows.length,0),statuses,indexStatus,indexDiagnostics,
+  reference:commonReference(indices?.series),changedAnnual,changedDetail,changedIndices,changed:changedAnnual||changedDetail||changedIndices};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
   const indicesOnly=process.argv.includes('--indices-only');
-  const r=await collectBudgetHistory({dryRun:process.argv.includes('--dry-run'),refresh:process.argv.includes('--refresh'),indicesOnly});
-  console.log('Historico orcamentario (sem homologacao): '+JSON.stringify(r));
+  const r=await collectBudgetHistory({dryRun:process.argv.includes('--dry-run'),refresh:process.argv.includes('--refresh'),indicesOnly,migrationOnly:process.argv.includes('--migration-only')});
+  console.log('Historico orcamentario (validacao tecnica, sem conciliacao independente): '+JSON.stringify(r));
   if(!process.argv.includes('--dry-run')){
+   if(r.remainingMigration&&!indicesOnly)console.log('::warning::Migracao decimal parcial; exercicios anteriores preservados.');
    if(!r.reference)console.log('::warning::Indices IBGE indisponiveis; nenhuma correcao monetaria autorizada.');
    if((indicesOnly&&!r.reference)||(!r.yearsStored&&!r.reference))process.exitCode=1;
   }

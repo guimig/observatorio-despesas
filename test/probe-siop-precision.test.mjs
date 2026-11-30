@@ -40,7 +40,9 @@ test('consultas de precisao reaproveitam recorte e predicados, com sentinela e c
  const r=budgetQuery(2026,now,{items:true});
  assert.match(r,/SELECT \?i \?data \?actionCode \?programCode \?groupCode/);
  assert.match(r,/LIMIT 2001$/);assert.doesNotMatch(r,/GROUP BY|DISTINCT|SUM\(/);
- for(const opts of [{items:true},{decimal:true},{detail:true,decimal:true}]){
+ assert.match(budgetQuery(2009,now,{historical:true,decimal:true}),/SUM\(xsd:decimal\(\?paid\)\)/);
+ assert.throws(()=>budgetQuery(2023,now,{decimal:true}),/outside_scope/);
+ for(const opts of [{items:true},{detail:true,decimal:true}]){
   assert.throws(()=>budgetQuery(2023,now,{...opts,historical:true}),/outside_scope/);
   assert.throws(()=>budgetQuery(2027,now,opts),/outside_scope/);
  }
