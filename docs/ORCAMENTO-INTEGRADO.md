@@ -26,3 +26,9 @@ Reutilizar assets/budget-classification.js, quality.js e integrated-trajectory.j
 ## C5 — operação e critérios de aceite
 
 Depois da sondagem, definir frequência e unificar chamadas SIOP/SIDRA quando vantajoso, preservando rotinas existentes. Cada PR exige: fonte canônica única por informação, cálculo compartilhado, sem duplicação documental, sem métricas redundantes, crescimento de JSON e artefato medido, índices derivados só com benefício comprovado, testes de recorte, falhas, privacidade, idempotência e CI/Pages. Reverter o incremento e seus catálogos específicos se necessário, sem apagar acervo original.
+
+## Registro de homologação C1 — 30/11/2026
+
+A [campanha 46485171003](https://github.com/guimig/observatorio-despesas/actions/runs/46485171003) gravou as cinco métricas de todos os 18 exercícios SIOP (2009–2026), 3.777 bytes. Valores empenhados e contagem de itens dos 17 exercícios encerrados coincidem com o experimento EmailBackupHub; 2026 atualizado, 2009 segue review_zero (dois itens). Isto comprova reprodução da mesma fonte, não conciliação independente. O legado local tem 120 competências e 6.159 bytes. IPCA e INPC ficaram indisponíveis; nenhum catálogo de índices foi gravado. A CI e o deploy anteriores passaram, mas a situação parcial não autoriza publicar série real.
+
+Correção C2: diagnosticar as falhas por interface e HTTP/formato/cobertura sem payload; tentar no máximo uma alternativa oficial IBGE Agregados v3 para a mesma tabela/variável Brasil quando aplicável, sem inventar índices nem manter duas séries. As duas interfaces convergem no catálogo canônico; validar identidade, continuidade e regressão. Em push com catálogo SIOP já presente, executar somente recuperação de índices; por acionamento manual pode-se escolher campanha completa. Não criar cron novo. A próxima entrega de UI exige conferir os índices reais, referência e amostras corrigidas; 2009 não apresentar como ausência de despesa.
