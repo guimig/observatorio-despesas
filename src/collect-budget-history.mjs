@@ -2,7 +2,7 @@
 import {pathToFileURL} from 'node:url';
 import {brazilMonth} from './collection-scope.mjs';
 import {probeBudget} from './probe-siop-budget.mjs';
-import {HISTORICAL_FIRST_YEAR,validPeriod,validIndex,commonReference} from '../assets/budget-history.js';
+import {HISTORICAL_FIRST_YEAR,validPeriod,canonicalIndex,commonReference} from '../assets/budget-history.js';
 import {ANNUAL_PATH,INDEX_PATH,emptyAnnual,annualStatus,validateAnnual,validateIndices,validateIndexSeries,readCatalog,writeChanged} from './budget-history-store.mjs';
 
 const INDEX_SPEC=Object.freeze({IPCA:{table:1737,variable:2266},INPC:{table:1736,variable:2289}});
@@ -11,20 +11,39 @@ export const SIDRA=Object.freeze(Object.fromEntries(Object.entries(INDEX_SPEC).m
 const AGGREGATES=Object.freeze(Object.fromEntries(Object.entries(INDEX_SPEC).map(([name,{table,variable}])=>
  [name,'https://servicodados.ibge.gov.br/api/v3/agregados/'+table+'/periodos/all/variaveis/'+variable+'?localidades=N1%5B1%5D'])));
 const SAFE_ERRORS=new Set(['invalid_sidra','divergent_sidra','sidra_body','sidra_size','sidra_json',
- 'sidra_network','sidra_timeout','sidra_identity','sidra_incomplete','sidra_regression']);
+ 'sidra_network','sidra_timeout','sidra_identity','sidra_incomplete','sidra_regression','sidra_precision','sidra_value_format','sidra_missing_period']);
 function safeReason(e){
  const m=e?.message||'';
  return SAFE_ERRORS.has(m)||/^sidra_http_[1-5]\d\d$/.test(m)?m:'sidra_incomplete';
 }
+function indexError(reason,p,scale){
+ const e=Error(reason);e.period=p;if(Number.isInteger(scale))e.scale=scale;return e;
+}
 function complete(values,now){
- try{return validateIndexSeries(Object.fromEntries(Object.entries(values).sort(([a],[b])=>a.localeCompare(b))),now);}
+ const entries=Object.entries(values).sort(([a],[b])=>a.localeCompare(b));
+ // Sinal de indisponibilidade no final da serie nao e valor zero. Lacunas
+ // internas continuam impeditivas, inclusive quando explicitadas pelo IBGE.
+ const last=entries.filter(([,v])=>v!==null).at(-1)?.[0];
+ if(!last)throw Error('sidra_incomplete');
+ const internal=entries.find(([p,v])=>p<=last&&v===null);
+ if(internal)throw indexError('sidra_missing_period',internal[0]);
+ try{return validateIndexSeries(Object.fromEntries(entries.filter(([p])=>p<=last)),now);}
  catch{throw Error('sidra_incomplete');}
 }
 function addIndex(values,p,raw,now){
  if(!validPeriod(p)||p<'200912'||p>brazilMonth(now).replace('-',''))return;
- const value=String(raw??'').replace(',','.');
- if(!validIndex(value))throw Error('invalid_sidra');
- if(Object.hasOwn(values,p)&&values[p]!==value)throw Error('divergent_sidra');
+ // SIDRA pode devolver marcadores de dado ausente; nunca converter em zero.
+ const text=typeof raw==='string'?raw.trim().replace(',','.'):null;
+ let value=null;
+ if(!['...','..','-','X','x'].includes(text)){
+  value=canonicalIndex(text);
+  if(value===null){
+   const decimal=typeof text==='string'&&/^\d{1,9}\.\d+$/.test(text);
+   const scale=decimal?text.split('.')[1].length:null;
+   throw indexError(decimal&&scale>18?'sidra_precision':'sidra_value_format',p,scale);
+  }
+ }
+ if(Object.hasOwn(values,p)&&values[p]!==value)throw indexError('divergent_sidra',p);
  values[p]=value;
 }
 export function parseIndices(payload,now=new Date(),name){
@@ -78,9 +97,10 @@ export async function fetchIndices(name,{fetchFn=fetch,now=new Date(),report=()=
    report({name,api,status:'observed',months:Object.keys(values).length,last:Object.keys(values).at(-1)});
    return values;
   }catch(e){
-   last=safeReason(e);report({name,api,status:'unavailable',reason:last});
+   last=safeReason(e);report({name,api,status:'unavailable',reason:last,
+    ...(validPeriod(e?.period)?{period:e.period}:{}),...(Number.isInteger(e?.scale)?{scale:e.scale}:{})});
    // Nao contornar limitacao explicita de acesso ou excesso de chamadas.
-   if(['sidra_http_401','sidra_http_429'].includes(last))break;
+   if(['sidra_http_401','sidra_http_403','sidra_http_429'].includes(last))break;
   }
  }
  throw Error(last);

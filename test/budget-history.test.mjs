@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {correctedCents,commonReference,historicalAnnual} from '../assets/budget-history.js';
+import {correctedCents,commonReference,historicalAnnual,canonicalIndex} from '../assets/budget-history.js';
 import {validateLegacy,validateAnnual,validateIndices,ANNUAL_PATH,INDEX_PATH,LEGACY_PATH,emptyAnnual} from '../src/budget-history-store.mjs';
 import {plannedYears,parseIndices,parseAggregateIndices,fetchIndices,collectBudgetHistory} from '../src/collect-budget-history.mjs';
 import {FIRST_YEAR} from '../src/collection-scope.mjs';
@@ -11,6 +11,7 @@ const now=new Date('2026-11-30T15:00:00Z');
 const values={initial:100,updated:200,committed:150,liquidated:120,paid:90};
 const sample=year=>({source:'SIOP',uo:'26422',year,sourceDate:'2026-11-29',items:2,cents:values,status:'observed_not_homologated'});
 const indexes={'200912':'100.25','201001':'200.50'};
+const canonical=series=>Object.fromEntries(Object.entries(series).map(([p,v])=>[p,canonicalIndex(v)]));
 test('correcao em centavos sem persistir derivados; arredondamento simetrico',()=>{
  assert.equal(correctedCents(100,'100.25','200.50'),200);
  assert.equal(correctedCents(-1,'2','3'),-2);
@@ -41,7 +42,7 @@ test('planejamento anual nao altera recorte documental; valida catalogos separad
 test('SIDRA rejeita lacunas e duplicidade divergente',()=>{
  const row=(p,v)=>({D3C:p,V:v});
  const rows=[{},row('200912','100.0'),row('201001','100.5')];
- assert.deepEqual(parseIndices(rows,now),{'200912':'100.0','201001':'100.5'});
+ assert.deepEqual(parseIndices(rows,now),canonical({'200912':'100.0','201001':'100.5'}));
  assert.throws(()=>parseIndices([{},row('200912','100'),row('201002','101')],now));
  assert.throws(()=>parseIndices([...rows,row('201001','200')],now),/divergent_sidra/);
 });
@@ -69,12 +70,12 @@ test('coleta idempotente; preserva ultimo dado valido em falha ou regressao',asy
 
 const aggregate=(id='2266',local='1',series=indexes)=>[{id,resultados:[{classificacoes:[],series:[{localidade:{id:local,nivel:{id:'N1'}},serie:series}]}]}];
 test('fallback IBGE exige a mesma variavel, Brasil e serie mensal sem lacunas',()=>{
- assert.deepEqual(parseAggregateIndices(aggregate(),'IPCA',now),indexes);
+ assert.deepEqual(parseAggregateIndices(aggregate(),'IPCA',now),canonical(indexes));
  assert.throws(()=>parseAggregateIndices(aggregate('2289'),'IPCA',now),/sidra_identity/);
  assert.throws(()=>parseAggregateIndices(aggregate('2266','2'),'IPCA',now),/sidra_identity/);
  assert.throws(()=>parseAggregateIndices(aggregate('2266','1',{'200912':'1','201002':'2'}),'IPCA',now),/sidra_incomplete/);
  const rows=[{},...Object.entries(indexes).map(([p,V])=>({D1C:'1',D1N:'Brasil',D2C:'2266',D3C:p,V}))];
- assert.deepEqual(parseIndices(rows,now,'IPCA'),indexes);
+ assert.deepEqual(parseIndices(rows,now,'IPCA'),canonical(indexes));
  assert.throws(()=>parseIndices(rows,now,'INPC'),/sidra_identity/);
 });
 test('alternativa oficial limitada, diagnósticos seguros e sem contornar HTTP 429',async()=>{
@@ -82,7 +83,7 @@ test('alternativa oficial limitada, diagnósticos seguros e sem contornar HTTP 4
  const result=await fetchIndices('IPCA',{now,report:e=>events.push(e),fetchFn:async url=>{
   calls.push(url);return calls.length===1?new Response('not logged',{status:503}):new Response(JSON.stringify(aggregate()));
  }});
- assert.deepEqual(result,indexes);assert.equal(calls.length,2);
+ assert.deepEqual(result,canonical(indexes));assert.equal(calls.length,2);
  assert.match(calls[1],/servicodados\.ibge\.gov\.br\/api\/v3\/agregados\/1737\/periodos\/all\/variaveis\/2266/);
  assert.equal(events[0].reason,'sidra_http_503');assert.equal(events[1].api,'agregados_v3');
  assert.ok(!JSON.stringify(events).includes('not logged'));
@@ -101,4 +102,36 @@ test('campanha indices-only nao reconsulta nem sobrescreve catalogo SIOP',async(
   assert.equal(result.changedIndices,true);assert.equal(result.reference,'201001');
   assert.equal(await readFile(join(root,ANNUAL_PATH),'utf8'),annual);
  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('numeros-indices com 13 casas decimais preservam a precisao no calculo e na validacao',()=>{
+ const series={'200912':'100.0000000000000','201001':'100.0000000000100'};
+ const exact=canonical(series);
+ assert.deepEqual(parseAggregateIndices(aggregate('2266','1',series),'IPCA',now),exact);
+ assert.equal(correctedCents(10000000000000,series['200912'],series['201001']),10000000000001);
+ assert.equal(correctedCents(-10000000000000,series['200912'],series['201001']),-10000000000001);
+ // Forma decimal canonica: zeros finais nao mudam o valor nem acionam
+ // falsos positivos do filtro de CPF para uma fracao de 11 digitos.
+ const a=canonicalIndex('1234.12345678901');
+ assert.equal(a,'1234.123456789010000000');
+ assert.doesNotThrow(()=>validateIndices({schemaVersion:1,source:'SIDRA_IBGE',series:{IPCA:{'200912':a},INPC:{'200912':a}}},now));
+ assert.equal(canonicalIndex('0'),null);
+ assert.equal(canonicalIndex('1.1234567890123456789'),null);
+});
+test('marcadores finais nao viram zero e lacuna interna bloqueia a serie',()=>{
+ const last={...indexes,'201002':'...','201003':'..'};
+ assert.deepEqual(parseAggregateIndices(aggregate('2266','1',last),'IPCA',now),canonical(indexes));
+ assert.throws(()=>parseAggregateIndices(aggregate('2266','1',{...last,'201004':'201'}),'IPCA',now),/sidra_missing_period/);
+ assert.throws(()=>parseAggregateIndices(aggregate('2266','1',{...indexes,'201002':'0'}),'IPCA',now),/sidra_value_format/);
+ const rows=[{}, {D3C:'200912',V:'100.0'},{D3C:'200912',V:'100.0000000000000'},{D3C:'201001',V:'101'}];
+ assert.deepEqual(parseIndices(rows,now),canonical({'200912':'100','201001':'101'}));
+});
+test('diagnostico de precisao inclui somente competencia e escala, nunca valor bruto',async()=>{
+ const events=[];
+ await assert.rejects(fetchIndices('IPCA',{now,report:e=>events.push(e),fetchFn:async url=>new Response(JSON.stringify(
+  url.includes('agregados')?aggregate('2266','1',{'200912':'123.1234567890123456789'}):[{}, {D1C:'1',D1N:'Brasil',D2C:'2266',D3C:'200912',V:'123.1234567890123456789'}]
+ ))}),/sidra_precision/);
+ assert.equal(events.length,2);
+ assert.ok(events.every(e=>e.reason==='sidra_precision'&&e.period==='200912'&&e.scale===19));
+ assert.ok(!JSON.stringify(events).includes('123.1234567890123456789'));
 });
