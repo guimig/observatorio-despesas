@@ -3,7 +3,7 @@
  */
 import {pathToFileURL} from 'node:url';
 import {FIRST_YEAR,brazilMonth} from './collection-scope.mjs';
-import {METRICS,DETAIL_DIMENSIONS,DETAIL_LIMIT,budgetQuery,normalizeBudget,fetchBudgetPayload,budgetProbeError} from './probe-siop-budget.mjs';
+import {METRICS,DETAIL_DIMENSIONS,DETAIL_LIMIT,budgetQuery,normalizeBudget,fetchBudgetPayload,budgetProbeError,probeBudget} from './probe-siop-budget.mjs';
 import {observedCode} from '../assets/budget-classification.js';
 import {ANNUAL_PATH,readCatalog,validateAnnual} from './budget-history-store.mjs';
 const METRIC_KEYS=Object.keys(METRICS);
@@ -53,19 +53,35 @@ export function reconcileDetail(detail,baseline){
  const items=safeSum(detail.rows.map(r=>r.items));
  const totals=Object.fromEntries(METRIC_KEYS.map(k=>[k,safeSum(detail.rows.map(r=>r.cents[k]))]));
  const mismatchedMetrics=METRIC_KEYS.filter(k=>totals[k]!==baseline.cents?.[k]);
+ const deltaCents=Object.fromEntries(mismatchedMetrics.map(k=>[k,safeSum([totals[k],-baseline.cents[k]])]));
  const missingCodes=Object.fromEntries(DETAIL_DIMENSIONS.map(d=>[d,safeSum(detail.rows.filter(r=>r[d]===null).map(r=>r.items))]));
  const dimensions=Object.fromEntries(DETAIL_DIMENSIONS.map(d=>[d,new Set(detail.rows.map(r=>r[d]).filter(v=>v!==null)).size]));
  return {...base,status:items===baseline.items&&!mismatchedMetrics.length?'reconciled_same_source':'totals_mismatch',
-  items,baselineItems:baseline.items,groups:detail.rows.length,dimensions,missingCodes,mismatchedMetrics,
+  items,baselineItems:baseline.items,groups:detail.rows.length,dimensions,missingCodes,mismatchedMetrics,deltaCents,
   estimatedBytes:Buffer.byteLength(JSON.stringify(detail)+'\n')};
 }
-export async function probeDetail(year,baseline,{fetchFn=fetch,now=new Date()}={}){
+export async function probeDetail(year,baseline,{fetchFn=fetch,now=new Date(),diagnose=false}={}){
  const base={year};
  try{
   const query=detailQuery(year,now);
   if(!baseline||baseline.year!==year)return {...base,status:'missing_baseline'};
   const payload=await fetchBudgetPayload(query,{fetchFn,maxBytes:MAX_BYTES});
-  return reconcileDetail(normalizeDetail(payload,year,now),baseline);
+  const detail=normalizeDetail(payload,year,now);
+  const result=reconcileDetail(detail,baseline);
+  if(!diagnose||!['totals_mismatch','different_source_date'].includes(result.status))return result;
+  // Apenas em divergência: uma segunda consulta oficial sem GROUP BY de classificação.
+  // Nenhuma atualização automática do catálogo de referência.
+  const fresh=await probeBudget(year,{fetchFn,now});
+  if(fresh.status!=='observed_not_homologated')return {...result,diagnostic:{status:'fresh_total_unavailable',reason:fresh.status}};
+  const comparison=reconcileDetail(detail,fresh);
+  const state=comparison.status==='reconciled_same_source'?'fresh_total_matches_groups':
+   comparison.status==='totals_mismatch'?'fresh_total_confirms_grouping_mismatch':'fresh_total_changed_date';
+  return {...result,diagnostic:{status:state,sourceDate:fresh.sourceDate,
+   ...(comparison.deltaCents?{deltaCents:comparison.deltaCents,items:comparison.items,baselineItems:comparison.baselineItems}:{}),
+   // Identifica diferenças na própria consulta anual, inclusive com data-base igual.
+   annualChangedMetrics:METRIC_KEYS.filter(k=>fresh.cents[k]!==baseline.cents[k]),
+   annualChangedItems:fresh.items!==baseline.items}};
+
  }catch(e){return {...base,status:DETAIL_ERRORS.has(e?.message)?e.message:budgetProbeError(e)};}
 }
 export function plannedDetailYears(now=new Date()){
@@ -76,11 +92,11 @@ export function plannedDetailYears(now=new Date()){
 export async function runDetailProbe({root=process.cwd(),now=new Date(),fetchFn=fetch,dryRun=false}={}){
  const annual=await readCatalog(root,ANNUAL_PATH,d=>validateAnnual(d,now));
  const years=plannedDetailYears(now);
- if(dryRun)return {years,baselineYears:years.filter(y=>annual?.years.some(r=>r.year===y)),maxCalls:years.length};
+ if(dryRun)return {years,baselineYears:years.filter(y=>annual?.years.some(r=>r.year===y)),maxCalls:years.length*2};
  const results=[];
  for(const year of years){
-  const r=await probeDetail(year,annual?.years.find(y=>y.year===year),{fetchFn,now});results.push(r);
-  if(/^http_(401|403|429)$/.test(r.status))break;
+  const r=await probeDetail(year,annual?.years.find(y=>y.year===year),{fetchFn,now,diagnose:true});results.push(r);
+  if(/^http_(401|403|429)$/.test(r.status)||/^http_(401|403|429)$/.test(r.diagnostic?.reason||''))break;
   if(results.slice(-2).length===2&&results.slice(-2).every(x=>x.status==='network_or_unavailable'||/^http_5\d\d$/.test(x.status)))break;
  }
  return {planned:years.length,results,confirmed:results.filter(r=>r.status==='reconciled_same_source').length};
