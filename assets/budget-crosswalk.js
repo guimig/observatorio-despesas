@@ -111,6 +111,56 @@ export function resolveBudgetOrigin(doc,index,crosswalk){
  return {...result,status:'matched',origin,classificationAgreement:agreement};
 }
 
+// Diagnostic only: canonical classification codes and counts, never document IDs or amounts.
+const UNMATCHED_LIMIT=20;
+function unmatchedAudit(crosswalk,dictionaries,index){
+ const buckets=new Map();
+ const dictionariesByYear=new Map();
+ for(const d of dictionaries||[]){
+  if(d?.source!=='SIOP'||d.uo!=='26422'||!Number.isInteger(d.year)||!Array.isArray(d.rows))continue;
+  if(dictionariesByYear.has(d.year)){dictionariesByYear.set(d.year,null);continue;}
+  dictionariesByYear.set(d.year,Object.fromEntries(DIMENSIONS.map(k=>[k,new Set(d.rows.filter(r=>r?.kind===k).map(r=>r.code))])));
+ }
+ function observe(doc,listedYear,direct,origin){
+  if(direct.year<FIRST||!crosswalk.has(direct.year)||
+   !['code_not_in_catalog','combination_not_in_catalog'].includes(direct.status))return;
+  const key=JSON.stringify([direct.year,doc.phase,direct.status]);
+  let b=buckets.get(key);
+  if(!b){b={year:direct.year,phase:doc.phase,status:direct.status,documents:0,tuples:new Map()};buckets.set(key,b);}
+  b.documents++;
+  const tuple=detailGroupKey(direct.codes);
+  let row=b.tuples.get(tuple);
+  if(!row){
+   const missingDimensions=DIMENSIONS.filter(d=>direct.dimensions[d]==='code_not_in_catalog');
+   const dictionary=dictionariesByYear.get(direct.year);
+   row={codes:{...direct.codes},missingDimensions,
+    dictionaryEvidence:Object.fromEntries(missingDimensions.map(d=>[d,!dictionary?'unavailable':dictionary[d].has(direct.codes[d])?'observed':'not_observed'])),
+    otherCatalogYears:[...crosswalk].filter(([year,ref])=>year!==direct.year&&ref.tuples.has(tuple)).map(([year])=>year).sort((a,b)=>a-b),
+    documents:0,listingYearDiffers:0,ambiguousDocuments:0,originMatched:0,priorExerciseOriginMatched:0,originConflictingCodes:0};
+   b.tuples.set(tuple,row);
+  }
+  row.documents++;
+  if(listedYear!==direct.year)row.listingYearDiffers++;
+  if(!uniqueOwner(index,doc.id))row.ambiguousDocuments++;
+  if(origin.status==='matched'){
+   row.originMatched++;
+   if(origin.temporal==='prior_exercise')row.priorExerciseOriginMatched++;
+   if(origin.classificationAgreement==='conflicting_code')row.originConflictingCodes++;
+  }
+ }
+ function report(){
+  return {scope:'direct_document_identity_year',limitPerBucket:UNMATCHED_LIMIT,
+   buckets:[...buckets.values()].sort((a,b)=>a.year-b.year||a.phase-b.phase||a.status.localeCompare(b.status)).map(b=>{
+    const sorted=[...b.tuples.entries()].sort((a,c)=>c[1].documents-a[1].documents||a[0].localeCompare(c[0]));
+    const rows=sorted.slice(0,UNMATCHED_LIMIT).map(([,row])=>row);
+    return {year:b.year,phase:b.phase,status:b.status,documents:b.documents,distinctTuples:sorted.length,
+     omittedTuples:sorted.length-rows.length,omittedDocuments:b.documents-rows.reduce((n,r)=>n+r.documents,0),rows};
+   }),
+   caution:'Ausencia no detalhe ou dicionario da UO nao prova erro, UO de origem, descentralizacao ou saldo. Outro exercicio e apenas evidencia contextual.'};
+ }
+ return {observe,report};
+}
+
 function newPhase(){
  return {documents:0,documentYearDifferentFromDate:0,direct:{},dimensions:Object.fromEntries(DIMENSIONS.map(d=>[d,{}])),
   origin:{},originEvidence:{},originTemporal:{},agreement:{},multipleOrigins:0,missingOriginDocuments:0,
@@ -121,10 +171,11 @@ function newYear(year,coverage){
 }
 /** Relatório exclusivamente agregado, por ano da data documental e fase.
  * Contagens em subconjuntos não medem participação financeira ou cobertura SIAFI. */
-export function auditBudgetCrosswalk({index,annual,details,coverageByYear={}}){
+export function auditBudgetCrosswalk({index,annual,details,coverageByYear={},diagnoseUnmatched=false,dictionaries=[]}){
  const crosswalk=makeBudgetCrosswalk(annual,details),byYear=new Map();
  for(const year of [...new Set([...crosswalk.keys(),...Object.keys(coverageByYear).map(Number)])].sort((a,b)=>a-b))
   if(Number.isInteger(year)&&year>=FIRST)byYear.set(year,newYear(year,coverageByYear));
+ const unmatched=diagnoseUnmatched?unmatchedAudit(crosswalk,dictionaries,index):null;
  let excluded=0;
  for(const doc of index.docs.values()){
   const listedYear=dateYear(doc.date),ownYear=documentYear(doc.id);
@@ -136,6 +187,7 @@ export function auditBudgetCrosswalk({index,annual,details,coverageByYear={}}){
   increment(p.direct,direct.status);
   for(const d of DIMENSIONS)increment(p.dimensions[d],direct.dimensions[d]);
   const origin=resolveBudgetOrigin(doc,index,crosswalk);
+  unmatched?.observe(doc,listedYear,direct,origin);
   increment(p.origin,origin.status);increment(p.originEvidence,origin.evidence);
   increment(p.originTemporal,origin.temporal);increment(p.agreement,origin.classificationAgreement);
   if(origin.origins>1)p.multipleOrigins++;
@@ -145,6 +197,7 @@ export function auditBudgetCrosswalk({index,annual,details,coverageByYear={}}){
  return {schemaVersion:1,unit:'158459',uo:'26422',
   catalogYears:[...crosswalk].map(([year,c])=>({year,sourceDate:c.sourceDate,groups:c.groups,completeTuples:c.tuples.size})),
   excluded,years:[...byYear.values()].sort((a,b)=>a.year-b.year),
+  ...(unmatched?{unmatchedDiagnostics:unmatched.report()}:{}),
   monetaryComparisonAuthorized:false,
   caution:'Correspondencia classificatoria do acervo observado, nao atribuicao monetaria, RP inscrito, saldo local ou conciliacao contabil.'};
 }
