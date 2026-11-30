@@ -133,7 +133,7 @@ jobs:
           ENRICH_LIQUIDATIONS: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && '40' || inputs.liquidations || '12' }}
           ENRICH_PAYMENTS: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && '50' || inputs.payments || '15' }}
           ENRICH_ITEMS: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && '20' || inputs.items || '7' }}
-          ENRICH_HISTORY_ITEMS: ${{ (github.event_name != 'workflow_dispatch' || inputs.intensive) && '30' || '10' }}
+          ENRICH_HISTORY_ITEMS: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery || inputs.intensive) && '30' || '10' }}
           ENRICH_DIVERGENCE_CADENCE: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && 'daily' || 'always' }}
           CGU_HISTORY_STATE_PATH: ${{ runner.temp }}/observatorio-history-state.json
         run: |

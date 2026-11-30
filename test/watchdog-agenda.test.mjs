@@ -30,3 +30,18 @@ test('metadados inacessiveis falham fechado',async()=>{
 test('fallback de contratos recupera lacunas historicas sem repetir apenas o mes corrente',()=>{
  assert.equal(WATCHED.find(t=>t.file==='coleta-contratos.yml').inputs.historical,'true');
 });
+
+test('piloto externo consulta e despacha apenas enriquecimento com modo automatico',async()=>{
+ const requests=[];
+ const fetcher=async(url,options)=>{
+  requests.push({url,method:options.method,body:options.body});
+  assert.match(url,/\/workflows\/enriquecer-cgu\.yml\/(runs\?|dispatches$)/);
+  return options.method==='POST'?{status:204}:{ok:true,json:async()=>({total_count:0,workflow_runs:[]})};
+ };
+ const r=await monitorAgenda({token:'test',now,fetcher,scope:'enrichment'});
+ assert.equal(r.checked,1);assert.equal(r.dispatched,1);assert.equal(requests.length,2);
+ assert.equal(JSON.parse(requests[1].body).inputs.scheduled_recovery,'true');
+ const dry=await monitorAgenda({token:'test',now,fetcher,scope:'enrichment',dryRun:true});
+ assert.equal(dry.dispatched,0);
+ await assert.rejects(monitorAgenda({token:'test',now,fetcher,scope:'invalid'}));
+});
