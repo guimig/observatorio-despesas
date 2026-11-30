@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="description" content="Observatório de Despesas Públicas do IFC: documentos da CGU com consulta, filtros e rastreabilidade.">
   <title>Observatório de Despesas · IFC Araquari</title>
-  <link rel="stylesheet" href="./assets/style.css?v=7">
+  <link rel="stylesheet" href="./assets/style.css?v=8">
 </head>
 <body>
   <a class="skip-link" href="#conteudo">Ir para o conteúdo</a>
@@ -45,6 +45,10 @@
       <div data-view="documents">
         <div id="status" role="status" class="notice">Carregando o acervo público da CGU…</div>
     <section id="dashboard" hidden aria-labelledby="explorer-title">
+      <div class="notice document-budget-bridge" id="document-budget-bridge" hidden>
+        <div><strong>Recorte importado de Orçamento</strong><p id="document-budget-bridge-description" class="helper"></p></div>
+        <div class="filter-actions"><button type="button" id="document-budget-bridge-clear" class="button button-secondary">Remover recorte</button><a href="#orcamento">Voltar a Orçamento</a></div>
+      </div>
       <div class="panel explorer document-explorer" aria-labelledby="explorer-title">
         <h2 id="explorer-title" tabindex="-1">Encontrar um documento</h2>
         <div class="query-fields document-query">
@@ -250,6 +254,8 @@
               <label class="filter"><span>Ordenar e destacar</span><select id="budget-detail-metric"><option value="committed">Empenhado</option><option value="initial">Dotação inicial</option><option value="updated">Dotação atualizada</option><option value="liquidated">Liquidado</option><option value="paid">Pago</option></select></label>
             </div>
             <p id="budget-detail-note" class="helper"></p>
+            <div class="budget-bridge-actions"><button type="button" id="budget-open-documents" class="button button-secondary" disabled>Consultar documentos de Araquari</button><a href="#cobertura-fontes">Ver cobertura dos cruzamentos</a></div>
+            <p id="budget-bridge-note" class="helper" role="status"></p>
             <div class="table-scroll" tabindex="0" role="region" aria-label="Distribuição orçamentária institucional">
               <table class="budget-detail-table"><thead><tr><th scope="col">Classificação</th><th scope="col" class="align-right">Dotação inicial</th><th scope="col" class="align-right">Dotação atualizada</th><th scope="col" class="align-right">Empenhado</th><th scope="col" class="align-right">Liquidado</th><th scope="col" class="align-right">Pago</th></tr></thead><tbody id="budget-detail-rows"></tbody></table>
             </div>
@@ -547,7 +553,7 @@
   <footer class="site-footer">
     <div class="container"><span>Observatório de Despesas · Projeto público experimental</span><span>Fonte oficial CGU · Dados minimizados · Sem integração com Tesouro Gerencial</span></div>
   </footer>
-  <script type="module" src="./assets/app.js?v=6"></script>
+  <script type="module" src="./assets/app.js?v=7"></script>
   <script type="module" src="./assets/coverage-panel.js"></script>
 </body>
 </html>

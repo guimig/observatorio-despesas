@@ -2,7 +2,7 @@
  * Consome o grafo documental existente, sem copiar documentos ou criar arestas.
  * As chaves e identificadores usados em memória não saem no relatório de contagens. */
 import {budgetBucket} from './budget-classification.js';
-import {SIOP_DETAIL_DIMENSIONS as DIMENSIONS,detailGroupKey,detailMatchesAnnual} from './budget-history.js';
+import {SIOP_DETAIL_DIMENSIONS as DIMENSIONS,detailGroupKey,detailMatchesAnnual,filterDetailRows} from './budget-history.js';
 
 const FIRST=2024;
 const DOC=/^158459\d{5}(20\d{2})([A-Z]{2})\d{6}$/;
@@ -147,4 +147,20 @@ export function auditBudgetCrosswalk({index,annual,details,coverageByYear={}}){
   excluded,years:[...byYear.values()].sort((a,b)=>a.year-b.year),
   monetaryComparisonAuthorized:false,
   caution:'Correspondencia classificatoria do acervo observado, nao atribuicao monetaria, RP inscrito, saldo local ou conciliacao contabil.'};
+}
+
+/** Recorte exato exportado pelo painel institucional, sem produto cartesiano.
+ * Usa classificação direta e exercício do ID; não usa valores nem infere origem. */
+export function prepareDocumentBudgetScope(detail,annual,filters={}){
+ if(!detailMatchesAnnual(detail,annual))return null;
+ const selected=filterDetailRows(detail.rows,filters);
+ const complete=selected.filter(r=>DIMENSIONS.every(d=>r[d]!==null));
+ if(!complete.length)return null;
+ const reference={tuples:new Set(complete.map(detailGroupKey)),codes:Object.fromEntries(DIMENSIONS.map(d=>[d,new Set(complete.map(r=>r[d]))]))};
+ return {year:detail.year,groups:reference.tuples.size,excludedIncomplete:selected.length-complete.length,
+  codes:Object.fromEntries(DIMENSIONS.map(d=>[d,[...reference.codes[d]].sort()])),crosswalk:new Map([[detail.year,reference]])};
+}
+export function matchesDocumentBudgetScope(doc,scope){
+ return !!scope&&documentYear(doc?.id)===scope.year&&
+  classifyBudgetDocument(doc,scope.year,scope.crosswalk).status==='matched';
 }
