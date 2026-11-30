@@ -1,0 +1,150 @@
+/** C4: correspondência de classificação, nunca identidade financeira ou rateio.
+ * Consome o grafo documental existente, sem copiar documentos ou criar arestas.
+ * As chaves e identificadores usados em memória não saem no relatório de contagens. */
+import {budgetBucket} from './budget-classification.js';
+import {SIOP_DETAIL_DIMENSIONS as DIMENSIONS,detailGroupKey,detailMatchesAnnual} from './budget-history.js';
+
+const FIRST=2024;
+const DOC=/^158459\d{5}(20\d{2})([A-Z]{2})\d{6}$/;
+const NE=/^158459\d{5}(20\d{2})NE\d{6}$/;
+const documentYear=id=>Number(DOC.exec(id||'')?.[1])||null;
+const dateYear=date=>typeof date==='string'&&/^20\d{2}-\d{2}-\d{2}$/.test(date)?Number(date.slice(0,4)):null;
+const increment=(o,key)=>{o[key]=(o[key]||0)+1;};
+const issue=(entry,from)=>entry?.issues?.some(i=>i.type==='document_conflict'||i.type==='relation_conflict'&&i.id===from+'>'+entry.id);
+const uniqueOwner=(index,id)=>index.owners.get(id)?.length===1;
+
+/** Indexar apenas as combinações efetivamente conciliadas, sem produto cartesiano. */
+export function makeBudgetCrosswalk(annual,details){
+ const years=new Map();
+ if(details?.source!=='SIOP'||details.uo!=='26422'||details.method!=='sparql_decimal'||
+  !Array.isArray(details.years)||annual?.source!=='SIOP'||annual.uo!=='26422'||!Array.isArray(annual.years))return years;
+ for(const detail of details.years){
+  const baseline=annual.years.find(r=>r.year===detail.year);
+  if(detailMatchesAnnual(detail,baseline)){
+   const tuples=new Set(detail.rows.filter(r=>DIMENSIONS.every(d=>r[d]!==null)).map(detailGroupKey));
+   const codes=Object.fromEntries(DIMENSIONS.map(d=>[d,new Set(detail.rows.map(r=>r[d]).filter(v=>v!==null))]));
+   years.set(detail.year,{tuples,codes,groups:detail.rows.length,sourceDate:detail.sourceDate});
+  }
+ }
+ return years;
+}
+/** O exercício vem da identidade SIAFI, não da data de recuperação/listagem.
+ * O bucket compartilhado trata códigos, ausência e múltiplos; rótulos nunca são chaves. */
+export function classifyBudgetDocument(doc,year,crosswalk){
+ const reference=crosswalk.get(year);
+ const codes={},dimensions={};
+ for(const d of DIMENSIONS){
+  const b=budgetBucket(doc,d);
+  if(b.kind==='multiple')dimensions[d]='multiple';
+  else if(b.kind==='missing')dimensions[d]='missing';
+  else if(!b.code)dimensions[d]='invalid_code';
+  else{
+   codes[d]=b.code;
+   dimensions[d]=!reference?'catalog_unavailable':reference.codes[d].has(b.code)?'present':'code_not_in_catalog';
+  }
+ }
+ const states=Object.values(dimensions);
+ const status=states.includes('multiple')?'multiple':states.includes('missing')?'missing':
+  states.includes('invalid_code')?'invalid_code':!reference?'catalog_unavailable':
+  states.includes('code_not_in_catalog')?'code_not_in_catalog':
+  reference.tuples.has(detailGroupKey(codes))?'matched':'combination_not_in_catalog';
+ return {year,codes,dimensions,status};
+}
+function temporalRelation(years,ownYear){
+ if(!years.length)return 'unknown';
+ if(years.some(y=>!y||y>ownYear))return 'future_or_invalid';
+ if(years.length>1)return 'mixed_exercises';
+ return years[0]===ownYear?'same_exercise':'prior_exercise';
+}
+/** As arestas de identidade (relatedIds) são evidência distinta de impactos.
+ * Sem consulta de impactos concluída ou com aresta apenas declarada, não
+ * atribuir o documento inteiro ao recorte. Mesmo quando há correspondência,
+ * o resultado é somente classificação, não confirmação de valor ou RAP. */
+export function resolveBudgetOrigin(doc,index,crosswalk){
+ const ownYear=documentYear(doc?.id),listedYear=dateYear(doc?.date);
+ const empty={status:'invalid_document',temporal:'unknown',evidence:'unavailable',
+  origins:0,missingOrigins:0,beforeCutoff:false,classificationAgreement:'not_comparable'};
+ if(!ownYear||!listedYear||listedYear<FIRST||![1,2,3].includes(doc?.phase))return empty;
+ if(ownYear<FIRST)return {...empty,status:'document_before_cutoff'};
+ const result={...empty};
+ if(!uniqueOwner(index,doc.id))return {...result,status:'ambiguous_document'};
+ if(doc.phase===1){
+  if(!NE.test(doc.id))return {...result,status:'phase1_not_ne'};
+  const origin=classifyBudgetDocument(doc,ownYear,crosswalk);
+  return {...result,status:origin.status,temporal:'self',evidence:'own_ne',origins:1,origin,
+   classificationAgreement:'self'};
+ }
+ const links=index.originsByDoc.get(doc.id)||[];
+ const byNe=new Map(links.map(r=>[r.entry.id,r]));
+ const records=[...byNe.values()];
+ const ids=records.map(r=>r.entry.id);
+ const years=[...new Set(ids.map(documentYear))];
+ result.origins=ids.length;
+ result.missingOrigins=records.filter(r=>!r.entry.document).length;
+ result.beforeCutoff=years.some(y=>y!==null&&y<FIRST);
+ result.temporal=temporalRelation(years,ownYear);
+ const checked=doc.phase===2?doc.liquidationLinksChecked===true:doc.paymentLinksChecked===true;
+ const impactCount=records.filter(r=>Number.isSafeInteger(r.link.cents)).length;
+ result.evidence=!checked?'impacts_pending':!records.length?'checked_no_origin':
+  impactCount===0?'related_only':impactCount<records.length?'related_and_impacts':'impacts_checked';
+ if(!checked)return {...result,status:'impacts_pending'};
+ if(!records.length)return {...result,status:'checked_no_origin'};
+ if(records.some(r=>r.link.phase!==doc.phase||issue(r.entry,doc.id))||records.length!==links.length)
+  return {...result,status:'ambiguous_evidence'};
+ if(result.evidence!=='impacts_checked')return {...result,status:result.evidence};
+ if(result.temporal==='future_or_invalid')return {...result,status:'future_or_invalid_origin'};
+ if(result.beforeCutoff)return {...result,status:'origin_before_cutoff'};
+ if(result.missingOrigins)return {...result,status:'origin_not_collected'};
+ if(records.some(r=>!uniqueOwner(index,r.entry.id)||r.entry.document.phase!==1||!NE.test(r.entry.id)))
+  return {...result,status:'ambiguous_origin'};
+ const classified=records.map(r=>classifyBudgetDocument(r.entry.document,documentYear(r.entry.id),crosswalk));
+ if(classified.some(c=>c.status!=='matched')){
+  const statuses=[...new Set(classified.filter(c=>c.status!=='matched').map(c=>c.status))];
+  return {...result,status:statuses.length===1?'origin_'+statuses[0]:'origin_classification_incomplete'};
+ }
+ const keys=new Set(classified.map(c=>JSON.stringify([c.year,detailGroupKey(c.codes)])));
+ if(keys.size!==1)return {...result,status:'multiple_origin_classifications'};
+ const origin=classified[0];
+ const direct=classifyBudgetDocument(doc,origin.year,crosswalk);
+ const agreement=DIMENSIONS.some(d=>direct.codes[d]&&direct.codes[d]!==origin.codes[d])?'conflicting_code':
+  DIMENSIONS.every(d=>direct.codes[d]===origin.codes[d])?'same_codes':'direct_incomplete';
+ return {...result,status:'matched',origin,classificationAgreement:agreement};
+}
+
+function newPhase(){
+ return {documents:0,documentYearDifferentFromDate:0,direct:{},dimensions:Object.fromEntries(DIMENSIONS.map(d=>[d,{}])),
+  origin:{},originEvidence:{},originTemporal:{},agreement:{},multipleOrigins:0,missingOriginDocuments:0,
+  referencesBeforeCutoff:0};
+}
+function newYear(year,coverage){
+ return {year,coverage:coverage?.[year]||null,phases:{1:newPhase(),2:newPhase(),3:newPhase()}};
+}
+/** Relatório exclusivamente agregado, por ano da data documental e fase.
+ * Contagens em subconjuntos não medem participação financeira ou cobertura SIAFI. */
+export function auditBudgetCrosswalk({index,annual,details,coverageByYear={}}){
+ const crosswalk=makeBudgetCrosswalk(annual,details),byYear=new Map();
+ for(const year of [...new Set([...crosswalk.keys(),...Object.keys(coverageByYear).map(Number)])].sort((a,b)=>a-b))
+  if(Number.isInteger(year)&&year>=FIRST)byYear.set(year,newYear(year,coverageByYear));
+ let excluded=0;
+ for(const doc of index.docs.values()){
+  const listedYear=dateYear(doc.date),ownYear=documentYear(doc.id);
+  if(!listedYear||listedYear<FIRST||![1,2,3].includes(doc.phase)){excluded++;continue;}
+  if(!byYear.has(listedYear))byYear.set(listedYear,newYear(listedYear,coverageByYear));
+  const p=byYear.get(listedYear).phases[doc.phase];p.documents++;
+  if(ownYear!==listedYear)p.documentYearDifferentFromDate++;
+  const direct=classifyBudgetDocument(doc,ownYear,crosswalk);
+  increment(p.direct,direct.status);
+  for(const d of DIMENSIONS)increment(p.dimensions[d],direct.dimensions[d]);
+  const origin=resolveBudgetOrigin(doc,index,crosswalk);
+  increment(p.origin,origin.status);increment(p.originEvidence,origin.evidence);
+  increment(p.originTemporal,origin.temporal);increment(p.agreement,origin.classificationAgreement);
+  if(origin.origins>1)p.multipleOrigins++;
+  if(origin.missingOrigins)p.missingOriginDocuments++;
+  if(origin.beforeCutoff)p.referencesBeforeCutoff++;
+ }
+ return {schemaVersion:1,unit:'158459',uo:'26422',
+  catalogYears:[...crosswalk].map(([year,c])=>({year,sourceDate:c.sourceDate,groups:c.groups,completeTuples:c.tuples.size})),
+  excluded,years:[...byYear.values()].sort((a,b)=>a.year-b.year),
+  monetaryComparisonAuthorized:false,
+  caution:'Correspondencia classificatoria do acervo observado, nao atribuicao monetaria, RP inscrito, saldo local ou conciliacao contabil.'};
+}
