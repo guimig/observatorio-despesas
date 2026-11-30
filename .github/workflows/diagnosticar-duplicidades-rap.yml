@@ -38,9 +38,17 @@ jobs:
           node --check src/audit-rap-year-end.mjs
           node --test test/audit-rap-targeted.test.mjs test/audit-rap-year-end.test.mjs
           npm run check:data
+      - uses: actions/cache/restore@v5
+        if: github.event_name != 'workflow_dispatch' || inputs.mode == 'year-end'
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/rap-closing-state.json
+          key: cgu-rap-closing-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: cgu-rap-closing-v2-
       - name: Sondagem autenticada efêmera
         env:
           CGU_API_KEY: ${{ secrets.CGU_API_KEY }}
+          RAP_CLOSING_STATE_PATH: ${{ runner.temp }}/rap-closing-state.json
           RAP_AUDIT_MODE: ${{ inputs.mode || 'year-end' }}
         run: |
           set -o pipefail
@@ -50,3 +58,18 @@ jobs:
             discovery) node src/audit-rap-targeted.mjs --discovery ;;
             *) exit 1 ;;
           esac | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verificar estado operacional da auditoria
+        id: closing_state
+        if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.mode == 'year-end') }}
+        env:
+          STATE_PATH: ${{ runner.temp }}/rap-closing-state.json
+        run: |
+          if [ -f "$STATE_PATH" ]; then
+            echo 'exists=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/cache/save@v5
+        if: ${{ !cancelled() && steps.closing_state.outputs.exists == 'true' }}
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/rap-closing-state.json
+          key: cgu-rap-closing-v2-${{ github.run_id }}-${{ github.run_attempt }}

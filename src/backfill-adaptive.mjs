@@ -7,9 +7,34 @@ import {canResumeLiquidations,MAX_VALUES_PER_DATE} from './recover-liquidation-v
 const MAX_EXTRA_PARTIAL_DAYS=3;
 const brazilianDate=date=>`${date.slice(8,10)}/${date.slice(5,7)}/${date.slice(0,4)}`;
 
+/** Reserva temporaria: fechamento de 2024/2025, fase 2 sem listagem completa.
+ * Valores invalidos continuam na fila geral; nao confundimos listagem com saldo. */
+export async function closingPriorityDates({months,loadExisting,today,slot,maxDays,excluded=[]}){
+ const limit=Math.min(4,Math.floor(maxDays/12)),pools=[];
+ for(const y of [2025,2024]){
+  const pending=[];
+  for(const month of [y+'-12',(y+1)+'-01']){
+   if(!months.includes(month))continue;
+   const existing=await loadExisting(month);
+   const start=month.endsWith('-12')?27:1,end=month.endsWith('-12')?31:15;
+   for(let day=start;day<=end;day++){
+    const date=month+'-'+String(day).padStart(2,'0');
+    if(date>=today||excluded.includes(date))continue;
+    if(!existing?.coverage?.some(c=>c.date===date&&c.phase===2&&c.complete===true))pending.push(date);
+   }
+  }
+  const offset=slot%Math.max(1,pending.length);pools.push(pending.slice(offset).concat(pending.slice(0,offset)));
+ }
+ const eligible=pools.reduce((n,p)=>n+p.length,0),selected=[];
+ while(selected.length<limit&&pools.some(p=>p.length))for(const pool of pools){
+  if(selected.length<limit&&pool.length)selected.push(pool.shift());
+ }
+ return {eligible,selected};
+}
+
 export async function planAdaptiveBackfill({now=new Date(),earliestMonth=FIRST_MONTH,
  loadExisting=async()=>null,priorityYears=[],prioritize=false,slot=Math.floor(now.getTime()/14400000),
- maxDays=BACKFILL_LIMITS.days,priorityDates=[],prioritizeCurrent=false}={}){
+ maxDays=BACKFILL_LIMITS.days,priorityDates=[],prioritizeCurrent=false,prioritizeRapClosing=false}={}){
  assertScopeMonth(earliestMonth);
  if(!Number.isSafeInteger(slot)||slot<0||!Number.isSafeInteger(maxDays)||maxDays<1||maxDays>HISTORICAL_INTENSIVE_LIMITS.days)
   throw Error('Plano adaptativo invalido');
@@ -17,7 +42,8 @@ export async function planAdaptiveBackfill({now=new Date(),earliestMonth=FIRST_M
  const offset=slot%Math.max(1,months.length),ordered=months.slice(offset).concat(months.slice(0,offset));
  const candidates=[],targeted=[],partialDays=[],nearCompleteDays=[],valueReadyDays=[],missingMonths=[];
  const today=currentDateInBrazil(now);
- for(const date of [...new Set(priorityDates)]){
+ const closing=prioritizeRapClosing?await closingPriorityDates({months,loadExisting,today,slot,maxDays,excluded:priorityDates}):{eligible:0,selected:[]};
+ for(const date of [...new Set([...priorityDates,...closing.selected])]){
   const month=date.slice(0,7),day=Number(date.slice(8,10));
   if(!months.includes(month)||!/^20\d{2}-\d{2}-\d{2}$/.test(date)||date>=today||day<1||day>31)continue;
   const existing=await loadExisting(month);
@@ -105,6 +131,6 @@ export async function planAdaptiveBackfill({now=new Date(),earliestMonth=FIRST_M
   const next=(tasks.length%2===0?a.shift()||b.shift():b.shift()||a.shift());
   tasks.push(next);
  }
- return {tasks,eligibleMonths:candidates.length,nearCompleteEligibleMonths:nearCompleteDays.length,nearCompleteReserved,
+ return {tasks,closingEligibleDates:closing.eligible,closingReserved:tasks.filter(t=>closing.selected.includes(t.date.split('/').reverse().join('-'))).length,eligibleMonths:candidates.length,nearCompleteEligibleMonths:nearCompleteDays.length,nearCompleteReserved,
   nearCompleteValueEligibleMonths:new Set(valueReadyDays.map(t=>t.month)).size,nearCompleteValueReserved};
 }

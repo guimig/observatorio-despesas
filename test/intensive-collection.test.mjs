@@ -165,3 +165,26 @@ test('reserva de menor passivo exige listagem concluida e contagem exata e nao d
  ]);
  assert.equal(new Set(p.tasks.map(x=>x.date)).size,p.tasks.length);
 });
+
+
+test('reserva temporaria de encerramento distribui quatro datas, sai apos listagem e preserva lote',async()=>{
+ const now=new Date('2026-11-30T15:00:00Z'),data=new Map();
+ const dates=(y)=>Array.from({length:20},(_,i)=>new Date(Date.UTC(y,11,27+i)).toISOString().slice(0,10));
+ const pending=new Set(['2025-01-02','2025-01-04','2026-01-01','2026-01-02','2026-01-09']);
+ for(const y of [2024,2025])for(const date of dates(y)){
+  const month=date.slice(0,7),m=data.get(month)||{month,documents:[],coverage:[]};
+  if(!pending.has(date))m.coverage.push({date,phase:2,complete:true,invalid:0,count:0});
+  data.set(month,m);
+ }
+ const args={now,slot:0,maxDays:63,loadExisting:async m=>data.get(m)||null,prioritizeRapClosing:true};
+ const first=await planAdaptiveBackfill(args);
+ assert.equal(first.closingEligibleDates,5);assert.equal(first.closingReserved,4);
+ assert.ok(first.tasks.length<=63);assert.equal(new Set(first.tasks.map(t=>t.date)).size,first.tasks.length);
+ assert.ok(first.tasks.slice(0,8).some(t=>t.date==='02/01/2025'));
+ assert.ok(first.tasks.slice(0,8).some(t=>t.date==='01/01/2026'));
+ for(const date of pending)data.get(date.slice(0,7)).coverage.push({date,phase:2,complete:true,invalid:1,count:1});
+ const next=await planAdaptiveBackfill(args);
+ assert.equal(next.closingEligibleDates,0);assert.equal(next.closingReserved,0);
+ const small=await planAdaptiveBackfill({...args,maxDays:3});
+ assert.equal(small.closingReserved,0);
+});
