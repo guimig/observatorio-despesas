@@ -35,3 +35,28 @@ test('classificacao identica registra reconferencia no cache sem alterar JSON',(
  assert.deepEqual(planClassificationReview([first],{now,state}),[]);
  assert.equal(applyClassificationPatch(first,patch({...doc,nature:{...doc.nature,function:'12'}}),{now,state}).changed,true);
 });
+
+test('revisao ND recupera bloco completo sem alterar cobertura ou valor',()=>{
+ const partial={...doc,nature:{...doc.nature,group:'3',element:'39'}};
+ const m=mergeMonth(emptyMonth('2024-05'),'2024-05',[patch(partial)],now).data;
+ const result=applyClassificationPatch(m,patch({...partial,nature:{...partial.nature,economicCategory:'3',applicationMode:'90'}}),{now});
+ assert.equal(result.ndRecovered,1);assert.equal(result.ndConflicts,0);
+ assert.equal(result.data.documents[0].nature.applicationMode,'90');
+ assert.deepEqual(result.data.coverage,m.coverage);assert.equal(result.data.documents[0].cents,100);
+ const conflict=applyClassificationPatch(result.data,patch({...partial,nature:{...partial.nature,group:'4',economicCategory:'4',applicationMode:'90'}}),{now});
+ assert.equal(conflict.ndConflicts,1);assert.equal(conflict.data.documents[0].nature.group,'3');
+});
+test('lote reserva espaco a NEs com itens e a revisao geral, sem repetir datas',()=>{
+ const a={...doc,itemsDetailVersion:2},b={...doc,id:'158459264222024NE000124',date:'2024-05-04'};
+ const month={month:'2024-05',documents:[a,b],itemsByDocument:{[a.id]:[{seq:1,sub:'01'}]}};
+ const plan=planClassificationReview([month],{now,batch:2});
+ assert.deepEqual(plan,[{date:day,phase:1},{date:b.date,phase:1}]);
+ assert.deepEqual(planClassificationReview([month],{now,batch:2,exclude:[day+'/1']}),[{date:b.date,phase:1}]);
+});
+test('coleta ordinaria nao compoe ND de fragmentos de consultas diferentes',()=>{
+ const a={...doc,nature:{group:'3',element:'39'}};
+ const m=mergeMonth(emptyMonth('2024-05'),'2024-05',[patch(a)],now).data;
+ const next=mergeMonth(m,'2024-05',[patch({...a,nature:{economicCategory:'3',applicationMode:'90'}})],now).data;
+ assert.equal(next.documents[0].nature.group,'3');
+ assert.equal(next.documents[0].nature.applicationMode,undefined);
+});
