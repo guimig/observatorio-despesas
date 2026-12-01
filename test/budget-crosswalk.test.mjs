@@ -265,13 +265,13 @@ test('diagnostico ND6 distingue outra referencia anual e origem confirmada sem i
  const r=auditBudgetCrosswalk({index:graph([old,otherNd,confirmed,pending,incomplete,matched,zero],[edge(confirmed,old),edge(incomplete,otherNd)]),annual:a,details,diagnoseUnmatched:true});
  const diagnosis=r.nd6MismatchDiagnostics;
  assert.equal(diagnosis.documents,3);assert.equal(diagnosis.buckets.length,1);
- const bucket=diagnosis.buckets[0],row=bucket.rows[0];
+ const bucket=diagnosis.buckets[0],finding=bucket.rows[0];
  assert.equal(bucket.year,2026);assert.equal(bucket.phase,3);assert.equal(bucket.status,'combination_not_in_catalog');
  assert.equal(bucket.distinctTuples,1);assert.equal(bucket.omittedDocuments,0);
- assert.deepEqual(row.codes,{action:'20RL',program:'5112',group:'3',nd4:'3390',nd6:'339039'});
- assert.deepEqual(row.otherCatalogYears,[2025]);
- assert.deepEqual(row.originNd6,{same_nd6:1,origin_not_confirmed:1,different_nd6:1});
- assert.equal(row.originTemporal.prior_exercise,1);
+ assert.deepEqual(finding.codes,{action:'20RL',program:'5112',group:'3',nd4:'3390',nd6:'339039'});
+ assert.deepEqual(finding.otherCatalogYears,[2025]);
+ assert.deepEqual(finding.originNd6,{same_nd6:1,origin_not_confirmed:1,different_nd6:1});
+ assert.equal(finding.originTemporal.prior_exercise,1);
  assert.equal(r.years.find(y=>y.year===2026).phases[3].natureDirect.nd6.combination_not_in_catalog,3);
  assert.equal(diagnosis.monetaryComparisonAuthorized,false);
  assert.ok(!JSON.stringify(diagnosis).includes(confirmed.id));
