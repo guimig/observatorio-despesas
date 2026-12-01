@@ -30,12 +30,13 @@ export const ND_COMPONENTS=Object.freeze(['economicCategory','group','applicatio
 
 export function documentNature(doc){
  const components={},states={};
+ const hasYear=!!yearOf(doc);
  for(const dimension of ND_COMPONENTS){
-  const bucket=budgetBucket(doc,dimension);
-  const state=bucket.kind==='multiple'?'multiple':bucket.kind==='missing'?'missing':
-   bucket.code?'observed':'invalid';
+  const raw=hasYear?doc?.nature?.[dimension]:undefined;
+  const marker=sentinel(raw),code=marker?null:observedCode(raw,dimension);
+  const state=marker||(code?'observed':'invalid');
   states[dimension]=state;
-  if(state==='observed')components[dimension]=bucket.code;
+  if(state==='observed')components[dimension]=code;
  }
  const values=Object.values(states);
  const status=values.includes('multiple')?'multiple':values.includes('invalid')?'invalid':
