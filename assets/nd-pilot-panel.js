@@ -1,5 +1,5 @@
 /** Interface do piloto ND; nenhuma consulta externa e nenhum dado persistido. */
-import {formatNdCents} from './nd-pilot.js';
+import {formatNdCents,selectNdMovementScope} from './nd-pilot.js';
 const count=n=>n.toLocaleString('pt-BR');
 const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const money=formatNdCents;
@@ -38,6 +38,49 @@ function description(g){
  const labels=[...new Set(g.members.map(m=>m.doc.nature?.element?.replace(/^\s*\d{2}\s*[-–—]\s*/,'').trim()).filter(v=>v&&v!==g.code.slice(-2)))];
  return labels.length===1?labels[0]:'';
 }
+function scopeSelect(label){
+ const field=node('label',undefined,'filter'),select=node('select');
+ field.append(node('span',label),select);return {field,select};
+}
+function setScopeOptions(select,options,preferred='all'){
+ select.replaceChildren(...options.map(([value,label])=>{
+  const option=node('option',label);option.value=value;return option;
+ }));
+ select.value=options.some(([value])=>value===preferred)?preferred:'all';
+}
+function renderMovementScope(host,result){
+ const controls=node('div',undefined,'advanced-fields budget-filters');
+ const year=scopeSelect('Exercício da NE'),code=scopeSelect('Natureza da despesa (ND6)');
+ controls.append(year.field,code.field);
+ setScopeOptions(year.select,[['all','Todos os exercícios'],...[...new Set(result.groups.map(g=>g.year))].sort().map(y=>[y,y])]);
+ const note=node('p',undefined,'small-muted');note.setAttribute('role','status');note.setAttribute('aria-live','polite');
+ const content=node('div');
+ function updateCodes(){
+  const candidates=result.groups.filter(g=>year.select.value==='all'||g.year===year.select.value);
+  const options=[...new Set(candidates.map(g=>g.code))].sort().map(c=>{
+   const labels=[...new Set(candidates.filter(g=>g.code===c).map(description).filter(Boolean))];
+   return [c,c+(labels.length===1?' — '+labels[0]:'')];
+  });
+  setScopeOptions(code.select,[['all','Todas as naturezas'],...options],code.select.value);
+ }
+ function render(){
+  const scope=selectNdMovementScope(result,{year:year.select.value,code:code.select.value});
+  content.replaceChildren();
+  if(scope.status!=='available'){
+   note.textContent='Nenhuma movimentação elegível neste recorte. Ausência de evidência não equivale a zero.';return;
+  }
+  note.textContent=count(scope.commitments)+' NEs · '+count(scope.groups)+' grupos ND/exercício · '+count(scope.months.length)+' meses com movimentos observados';
+  const {scroll,body}=tableFor(['Mês',...fields.map(([,label])=>label),'Fluxo líquido observado'],'Movimentações mensais do recorte ND/exercício');
+  for(const m of scope.months){
+   const tr=node('tr');const th=node('th',m.month.slice(5)+'/'+m.month.slice(0,4));th.scope='row';tr.append(th);
+   for(const [key] of fields)moneyCell(tr,m[key]);moneyCell(tr,m.netMovement);body.append(tr);
+  }
+  content.append(scroll);
+ }
+ year.select.addEventListener('change',()=>{updateCodes();render();});
+ code.select.addEventListener('change',render);
+ host.append(controls,note,content);updateCodes();render();
+}
 export function renderNdPilotView(host,result,{openDocument=()=>{}}={}){
  host.replaceChildren();
  if(result.status!=='available'){
@@ -61,7 +104,7 @@ export function renderNdPilotView(host,result,{openDocument=()=>{}}={}){
   host.append(coverage);
  }
  if(result.status!=='available')return;
- const groups=result.groups,months=result.months;
+ const groups=result.groups;
  const totals=node('div',undefined,'nd-pilot-totals');
  for(const [key,label] of [...fields,['issueYearNet','Líquido nos exercícios de emissão'],['updated','Valor atualizado reconstruído']]){
   const block=node('div',undefined,'quality-metric');
@@ -93,11 +136,6 @@ export function renderNdPilotView(host,result,{openDocument=()=>{}}={}){
   });bars.append(group);
  }
  host.append(bars,node('h3','Movimentações por mês efetivo — histórico das NEs selecionadas'));
- host.append(node('p','A série inclui os movimentos de todo o histórico reconstruído dessas NEs, inclusive fora da janela de listagem usada na consulta. Não representa a execução integral de cada mês. Meses sem movimento observado não são preenchidos com zero.','helper'));
- const {scroll,body}=tableFor(['Mês',...fields.map(([,label])=>label),'Fluxo líquido observado'],'Movimentações mensais das NEs elegíveis');
- for(const m of months){
-  const tr=node('tr');const th=node('th',m.month.slice(5)+'/'+m.month.slice(0,4));th.scope='row';tr.append(th);
-  for(const [key] of fields)moneyCell(tr,m[key]);moneyCell(tr,m.netMovement);body.append(tr);
- }
- host.append(scroll);
+ host.append(node('p','Os filtros abaixo atuam somente nesta série. Exercício refere-se à identidade da NE; mês refere-se à data efetiva de cada movimento, inclusive fora da janela de listagem usada na consulta. Os indicadores e a distribuição acima permanecem no recorte documental original. A série não representa a execução integral de cada mês; meses sem movimento observado não são preenchidos com zero.','helper'));
+ renderMovementScope(host,result);
 }
