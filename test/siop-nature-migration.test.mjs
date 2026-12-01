@@ -87,7 +87,7 @@ test('data-base diferente ou grupo divergente preserva a referencia anterior',as
    getNatureDetail:async y=>source(detail(y,y===2026?newDate:oldDate)),
    getDetail:async y=>source(coarse(y,oldDate)),getIndices:async()=>{throw Error('must not call');}});
   assert.equal(result.natureDetailYears,2);assert.equal(result.statuses[0].reason,'coarse_reference_not_comparable');
-  assert.deepEqual((await read(root,ANNUAL_PATH)).years[2],a.years[2]);
+  assert.deepEqual((await read(root,ANNUAL_PATH)).years.find(y=>y.year===2026),a.years.find(y=>y.year===2026));
   assert.deepEqual((await read(root,DETAIL_PATH)).years[2],d.years[2]);
   const failed=await collectBudgetHistory({root,now,natureDetail:true,
    query:async y=>source(annual(y,newDate)),getNatureDetail:async y=>source(detail(y,newDate)),
