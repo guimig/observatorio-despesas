@@ -59,8 +59,17 @@ test('catálogos reais conferem e permitem filtros nas três dimensões',async()
    assert.deepEqual(summarizeDetailRows(groupDetailRows(y.rows,dimension,dict,y.year)),{items:baseline.items,cents:baseline.cents});
   }
   const selected=filterDetailRows(y.rows,{action:['20RL'],program:['5112'],group:['3']});
-  assert.equal(selected.length,1);
+  assert.ok(selected.length>0);
+  const groups=groupDetailRows(selected,'combination',dict,y.year);
+  assert.equal(groups.length,1);
+  assert.deepEqual(summarizeDetailRows(groups),summarizeDetailRows(selected));
   assert.ok(summarizeDetailRows(selected).cents.committed>0);
+  if(y.granularity==='nd6'){
+   assert.deepEqual(summarizeDetailRows(groupDetailRows(y.rows,'nd4',dict,y.year)),{items:baseline.items,cents:baseline.cents});
+   const execution=groupDetailRows(y.rows,'nd6',dict,y.year);
+   for(const k of ['committed','liquidated','paid'])assert.equal(safeBudgetSum(execution.map(r=>r.cents[k])),baseline.cents[k]);
+   assert.ok(execution.every(r=>r.cents.initial===null&&r.cents.updated===null));
+  }
   assert.ok(detailLabel(dict,y.year,'action','20RL').includes('Funcionamento'));
  }
 });
