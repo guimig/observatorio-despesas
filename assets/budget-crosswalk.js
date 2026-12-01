@@ -1,8 +1,8 @@
 /** C4: correspondência de classificação, nunca identidade financeira ou rateio.
  * Consome o grafo documental existente, sem copiar documentos ou criar arestas.
  * As chaves e identificadores usados em memória não saem no relatório de contagens. */
-import {budgetBucket} from './budget-classification.js';
-import {SIOP_DETAIL_DIMENSIONS as DIMENSIONS,detailGroupKey,detailMatchesAnnual,filterDetailRows} from './budget-history.js';
+import {budgetBucket,documentNature,ND_COMPONENTS} from './budget-classification.js';
+import {SIOP_DETAIL_DIMENSIONS as DIMENSIONS,detailGroupKey,detailMatchesAnnual,filterDetailRows,detailNatureCode,detailFilterDimensions,SIOP_NATURE_GRANULARITY} from './budget-history.js';
 
 const FIRST=2024;
 const DOC=/^158459\d{5}(20\d{2})([A-Z]{2})\d{6}$/;
@@ -13,6 +13,19 @@ const increment=(o,key)=>{o[key]=(o[key]||0)+1;};
 const issue=(entry,from)=>entry?.issues?.some(i=>i.type==='document_conflict'||i.type==='relation_conflict'&&i.id===from+'>'+entry.id);
 const uniqueOwner=(index,id)=>index.owners.get(id)?.length===1;
 
+const NATURE_DIMENSIONS=Object.freeze(['nd4','nd6']);
+const natureTupleKey=(row,code)=>JSON.stringify([...DIMENSIONS.map(d=>row[d]),code]);
+/** ND6 elemento 00 não identifica um elemento de execução detalhado. */
+function natureReference(rows,dimension){
+ const tuples=new Set(),codes=new Set(),excluded=new Set(),unspecified=new Set();
+ for(const row of rows){
+  const code=detailNatureCode(row,dimension),key=natureTupleKey(row,code);
+  if(DIMENSIONS.some(d=>row[d]===null)||code===null){excluded.add(key);continue;}
+  if(dimension==='nd6'&&code.endsWith('00')){unspecified.add(key);continue;}
+  tuples.add(key);codes.add(code);
+ }
+ return {tuples,codes,excludedIncomplete:excluded.size,excludedElement00:unspecified.size};
+}
 /** Indexar apenas as combinações efetivamente conciliadas, sem produto cartesiano. */
 export function makeBudgetCrosswalk(annual,details){
  const years=new Map();
@@ -23,7 +36,8 @@ export function makeBudgetCrosswalk(annual,details){
   if(detailMatchesAnnual(detail,baseline)){
    const tuples=new Set(detail.rows.filter(r=>DIMENSIONS.every(d=>r[d]!==null)).map(detailGroupKey));
    const codes=Object.fromEntries(DIMENSIONS.map(d=>[d,new Set(detail.rows.map(r=>r[d]).filter(v=>v!==null))]));
-   years.set(detail.year,{tuples,codes,groups:new Set(detail.rows.map(detailGroupKey)).size,sourceDate:detail.sourceDate});
+   years.set(detail.year,{tuples,codes,groups:new Set(detail.rows.map(detailGroupKey)).size,sourceDate:detail.sourceDate,
+    ...(detail.granularity===SIOP_NATURE_GRANULARITY?{nature:Object.fromEntries(NATURE_DIMENSIONS.map(d=>[d,natureReference(detail.rows,d)]))}:{})});
   }
  }
  return years;
@@ -49,6 +63,23 @@ export function classifyBudgetDocument(doc,year,crosswalk){
   states.includes('code_not_in_catalog')?'code_not_in_catalog':
   reference.tuples.has(detailGroupKey(codes))?'matched':'combination_not_in_catalog';
  return {year,codes,dimensions,status};
+}
+/** Classificação adicional da própria fase. Não substituir a classificação
+ * original nem usar a natureza da NE de origem para NL/NP. */
+export function classifyNatureDocument(doc,year,crosswalk,dimension,{direct=classifyBudgetDocument(doc,year,crosswalk)}={}){
+ const ref=crosswalk.get(year)?.nature?.[dimension];
+ if(!ref)return {status:'catalog_unavailable',code:null};
+ if(documentYear(doc?.id)!==year||year<FIRST||![1,2,3].includes(doc?.phase))return {status:'outside_scope',code:null};
+ const nd=documentNature(doc),fields=dimension==='nd4'?ND_COMPONENTS.slice(0,3):ND_COMPONENTS;
+ const states=fields.map(d=>nd.states[d]);
+ if(states.includes('multiple'))return {status:'multiple',code:null};
+ if(states.includes('invalid'))return {status:'invalid_code',code:null};
+ if(!states.every(v=>v==='observed'))return {status:states.every(v=>v==='missing')?'missing':'partial',code:null};
+ const code=fields.map(d=>nd.components[d]).join('');
+ if(dimension==='nd6'&&code.endsWith('00'))return {status:'element_unspecified',code};
+ if(direct.status!=='matched')return {status:'base_'+direct.status,code};
+ return {code,status:!ref.codes.has(code)?'code_not_in_catalog':
+  ref.tuples.has(natureTupleKey(direct.codes,code))?'matched':'combination_not_in_catalog'};
 }
 function temporalRelation(years,ownYear){
  if(!years.length)return 'unknown';
@@ -181,6 +212,7 @@ function unmatchedAudit(crosswalk,dictionaries,index){
 
 function newPhase(){
  return {documents:0,documentYearDifferentFromDate:0,direct:{},dimensions:Object.fromEntries(DIMENSIONS.map(d=>[d,{}])),
+  natureDirect:{nd4:{},nd6:{}},
   origin:{},originEvidence:{},originTemporal:{},agreement:{},multipleOrigins:0,missingOriginDocuments:0,
   referencesBeforeCutoff:0};
 }
@@ -205,6 +237,10 @@ export function auditBudgetCrosswalk({index,annual,details,coverageByYear={},dia
   const direct=classifyBudgetDocument(doc,ownYear,crosswalk);
   increment(p.direct,direct.status);
   for(const d of DIMENSIONS)increment(p.dimensions[d],direct.dimensions[d]);
+  for(const d of NATURE_DIMENSIONS){
+   const status=uniqueOwner(index,doc.id)?classifyNatureDocument(doc,ownYear,crosswalk,d,{direct}).status:'ambiguous_document';
+   increment(p.natureDirect[d],status);
+  }
   const origin=resolveBudgetOrigin(doc,index,crosswalk);
   unmatched?.observe(doc,listedYear,direct,origin);
   observer?.observe({doc,listedYear,ownYear,direct,origin});
@@ -216,6 +252,9 @@ export function auditBudgetCrosswalk({index,annual,details,coverageByYear={},dia
  }
  return {schemaVersion:1,unit:'158459',uo:'26422',
   catalogYears:[...crosswalk].map(([year,c])=>({year,sourceDate:c.sourceDate,groups:c.groups,completeTuples:c.tuples.size})),
+  natureCatalogYears:[...crosswalk].filter(([,r])=>r.nature).map(([year,r])=>({year,
+   ...Object.fromEntries(NATURE_DIMENSIONS.map(d=>[d,{completeTuples:r.nature[d].tuples.size,distinctCodes:r.nature[d].codes.size,
+    excludedIncomplete:r.nature[d].excludedIncomplete,excludedElement00:r.nature[d].excludedElement00}]))})),
   excluded,years:[...byYear.values()].sort((a,b)=>a.year-b.year),
   ...(unmatched?{unmatchedDiagnostics:unmatched.report()}:{}),
   ...(observer?{comparisonPreflight:observer.report()}:{}),
@@ -226,15 +265,28 @@ export function auditBudgetCrosswalk({index,annual,details,coverageByYear={},dia
 /** Recorte exato exportado pelo painel institucional, sem produto cartesiano.
  * Usa classificação direta e exercício do ID; não usa valores nem infere origem. */
 export function prepareDocumentBudgetScope(detail,annual,filters={}){
- if(!detailMatchesAnnual(detail,annual)||Object.keys(filters).some(d=>!DIMENSIONS.includes(d)))return null;
+ if(!detailMatchesAnnual(detail,annual)||Object.keys(filters).some(d=>!detailFilterDimensions(detail).includes(d)))return null;
+ const dimension=Object.hasOwn(filters,'nd6')?'nd6':Object.hasOwn(filters,'nd4')?'nd4':null;
  const selected=filterDetailRows(detail.rows,filters);
  const complete=selected.filter(r=>DIMENSIONS.every(d=>r[d]!==null));
  if(!complete.length)return null;
  const reference={tuples:new Set(complete.map(detailGroupKey)),codes:Object.fromEntries(DIMENSIONS.map(d=>[d,new Set(complete.map(r=>r[d]))]))};
- return {year:detail.year,groups:reference.tuples.size,excludedIncomplete:new Set(selected.map(detailGroupKey)).size-reference.tuples.size,
-  codes:Object.fromEntries(DIMENSIONS.map(d=>[d,[...reference.codes[d]].sort()])),crosswalk:new Map([[detail.year,reference]])};
+ const codes=Object.fromEntries(DIMENSIONS.map(d=>[d,[...reference.codes[d]].sort()]));
+ const scope={year:detail.year,groups:reference.tuples.size,excludedIncomplete:new Set(selected.map(detailGroupKey)).size-reference.tuples.size,
+  codes,crosswalk:new Map([[detail.year,reference]])};
+ if(dimension){
+  const nature=natureReference(selected,dimension);
+  if(!nature.tuples.size)return null;
+  reference.nature={[dimension]:nature};
+  scope.natureDimension=dimension;scope.groups=nature.tuples.size;
+  scope.excludedIncomplete=nature.excludedIncomplete;scope.excludedElement00=nature.excludedElement00;
+  scope.codes[dimension]=[...nature.codes].sort();
+ }
+ return scope;
 }
 export function matchesDocumentBudgetScope(doc,scope){
- return !!scope&&documentYear(doc?.id)===scope.year&&
-  classifyBudgetDocument(doc,scope.year,scope.crosswalk).status==='matched';
+ if(!scope||documentYear(doc?.id)!==scope.year)return false;
+ if(scope.natureDimension)return dateYear(doc.date)===scope.year&&
+  classifyNatureDocument(doc,scope.year,scope.crosswalk,scope.natureDimension).status==='matched';
+ return classifyBudgetDocument(doc,scope.year,scope.crosswalk).status==='matched';
 }
