@@ -1,5 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {ANNUAL_PATH,emptyAnnual} from '../src/budget-history-store.mjs';
 import {METRICS,budgetQuery,ITEM_PROBE_LIMIT} from '../src/probe-siop-budget.mjs';
 import {rawMoney,normalizeItemDetail,probePrecision,runPrecisionProbe} from '../src/probe-siop-precision.mjs';
 const now=new Date('2026-11-30T18:00:00Z');
@@ -115,6 +119,12 @@ test('resposta por item incompleta ou data divergente bloqueia conciliacao',asyn
  assert.equal((await probePrecision(2026,baseline,{now,fetchFn:g.fetchFn})).status,'precision_unresolved');
 });
 test('planejamento limitado sem API',async()=>{
- const plan=await runPrecisionProbe({now,dryRun:true,fetchFn:async()=>{throw Error('must not call');}});
+ const root=await mkdtemp(join(tmpdir(),'siop-plan-'));
+ try{
+  await mkdir(join(root,'data','siop'),{recursive:true});
+  await writeFile(join(root,ANNUAL_PATH),JSON.stringify({...emptyAnnual(),years:[{year:2026,sourceDate:'2026-11-29',items:1,cents:{initial:100,updated:100,committed:100,liquidated:100,paid:100},method:'sparql_decimal',status:'observed_not_homologated'}]}));
+  const plan=await runPrecisionProbe({root,now,dryRun:true,fetchFn:async()=>{throw Error('must not call');}});
+  assert.deepEqual(plan.baselineYears,[2026]);
  assert.deepEqual(plan.years,[2024,2025,2026]);assert.equal(plan.maxCalls,9);assert.equal(plan.maxRawItems,2000);
+ }finally{await rm(root,{recursive:true,force:true});}
 });

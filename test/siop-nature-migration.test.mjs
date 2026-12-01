@@ -46,7 +46,9 @@ test('ND4 conserva dotacao e execucao; ND6 nao exibe dotacao por elemento',()=>{
  assert.equal(institutionalDotationComparable('group',{nd6:['339030']}),false);
  assert.equal(filterDetailRows(d.rows,{nd4:['3390'],nd6:['339030']}).length,1);
  assert.equal(detailFacets(d.rows,{nd6:['339030']},'nd4',null,2026)[0].compatible,1);
- assert.equal(prepareDocumentBudgetScope(d,a,{nd6:['339030']}),null);
+ const scope=prepareDocumentBudgetScope(d,a,{nd6:['339030']});
+ assert.equal(scope.natureDimension,'nd6');assert.equal(scope.groups,1);assert.deepEqual(scope.codes.nd6,['339030']);
+ assert.equal(prepareDocumentBudgetScope(d,a,{nd6:['339000']}),null);
  assert.equal(prepareDocumentBudgetScope(d,a,{action:['20RL']}).groups,1);
  const invalid=structuredClone(d);invalid.rows[1].element='00';
  assert.equal(detailMatchesAnnual(invalid,a),false);
