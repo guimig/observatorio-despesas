@@ -549,7 +549,7 @@ function renderBudgetPanel(base){
  for(const g of visible){
   const label=element('label','facet-option'),check=element('input');check.type='checkbox';check.checked=selected.includes(g.key);check.dataset.budgetKey=g.key;
   check.addEventListener('change',()=>toggleBudgetSelection(dimension,g.key));
-  const caption=element('span','',g.label);const count=element('span','facet-count',fmtCount(g.compatible)+(itemDimension?' NE · '+fmtCount(g.compatibleItems||0)+' itens':''));
+  const caption=element('span','',g.label);const count=element('span',itemDimension?'facet-count facet-count-items':'facet-count',fmtCount(g.compatible)+(itemDimension?' NE · '+fmtCount(g.compatibleItems||0)+' itens':''));
   count.title=itemDimension?'NEs distintas e itens compatíveis; uma NE pode aparecer em mais de um grupo':'Documentos compatíveis com os outros filtros; total antes desses filtros: '+fmtCount(g.count);
   label.append(check,caption,count);hostOptions.append(label);
   if(focusKey===g.key)check.focus({preventScroll:true});
@@ -585,8 +585,7 @@ function renderBudgetPanel(base){
   (state.budgetDimension==='pi'?' · somente identidade SIAFI integral declarada no PNCP':'');
  if(itemDimension){
   const c=itemNatureCoverage(contextual,dimension,state.budgetSelections);
-  $('budget-coverage').textContent=fmtCount(c.documents)+' NEs distintas compatíveis · '+fmtCount(c.withCode)+' com código observado'+
-   (dimension==='ndd'?' (NDD candidata)':'')+' · '+fmtCount(c.withoutCode)+' sem código · '+fmtCount(c.withPartial)+' com cobertura parcial · '+
+  $('budget-coverage').textContent=fmtCount(c.documents)+' NEs distintas compatíveis · '+fmtCount(c.withCode)+(dimension==='ndd'?' com NDD candidata':' com subelemento observado')+' · '+fmtCount(c.withoutCode)+' sem código · '+fmtCount(c.withPartial)+' com cobertura parcial · '+
    fmtCount(c.notApplicable)+' documentos fora da dimensão · somente competências carregadas. Grupos podem compartilhar NEs; contagens não são aditivas. Sem totais financeiros.';
  }
  const host=$('budget-bars');host.replaceChildren();
@@ -1382,7 +1381,11 @@ function renderSiafiItems(target,items,doc=null,{markMatches=false,ambiguousIden
  const bySeq=new Map(natureRows.filter(r=>r.seq!==null).map(r=>[r.seq,r]));
  const highlight=markMatches&&itemNatureFiltersActive();
  const matched=highlight?new Set(matchingItemNatureRows(doc,state.budgetSelections,opts).filter(r=>r.seq!==null).map(r=>r.seq)):null;
- if(natureRows.length)target.append(element('p','small-muted','NDD candidata = ND estrutural da NE + subelemento observado. Não é classificação contábil homologada.'+(highlight?' Todos os itens da NE são exibidos; os correspondentes ao filtro estão identificados.':'')));
+ if(natureRows.length){
+  const catalog=itemNatureCatalogStatus(doc,items,opts);
+  const note=catalog==='observed_catalog'?'NDD candidata = ND estrutural da NE + subelemento observado. Não é classificação contábil homologada.':ITEM_NATURE_STATUS_LABELS[catalog]+'; classificação detalhada não atribuída.';
+  target.append(element('p','small-muted',note+(highlight&&matched.size?' Todos os itens da NE são exibidos; os correspondentes ao filtro estão identificados.':'')));
+ }
  const groups=new Map();
  for(const item of items||[]){
    const key=(item.sub||'sem-codigo')+'|'+(item.subdesc||'');
