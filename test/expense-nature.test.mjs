@@ -138,3 +138,21 @@ test('coerencia de descricoes NDD limita diagnostico a vinte codigos e preserva 
  const empty=r.years.find(y=>y.year===2024).ndd.descriptionEvidence;
  assert.equal(empty.codes,0);assert.equal(empty.items,0);assert.deepEqual(empty.reviewCodes,[]);
 });
+
+test('plano de referencia NDD deduplica codigos entre exercicios, preserva contagens e exclui pai 00',()=>{
+ const docs=Array.from({length:9},(_,i)=>doc(100+i));
+ docs.push(doc(120,1,{id:'158459000012025NE000120',date:'2025-01-02'}));
+ docs.push(doc(121,1,{nature:{...nature,element:'00'}}));
+ const items=docs.map((d,i)=>[historyItem(1,i===9?'01':i===10?'99':String(i+1).padStart(2,'0'))]);
+ items[9][0].movements=[{date:'2025-01-02',type:'original',cents:100}];
+ const index={docs:new Map(docs.map(d=>[d.id,d])),owners:new Map(docs.map(d=>[d.id,['a']])),
+  byNe:new Map(docs.map((d,i)=>[d.id,{items:items[i]}])),observations:new Map()};
+ const p=auditExpenseNature({index,today:auditToday}).referenceProbePlan;
+ assert.equal(p.distinctCodes,9);assert.equal(p.items,10);assert.equal(p.selected.length,6);
+ assert.equal(p.selected[0].code,'33903901');assert.deepEqual(p.selected[0].years.map(y=>y.year),[2025,2026]);
+ assert.equal(p.excludedParent00.items,1);assert.equal(p.omittedCodes,3);
+ assert.equal(p.selected.reduce((n,r)=>n+r.items,0)+p.omittedItems,p.items);
+ assert.equal(p.selected.reduce((n,r)=>n+r.technicalItems,0)+p.omittedTechnicalItems,p.technicalItems);
+ assert.equal(p.independentReferenceValidated,false);assert.equal(p.monetaryAggregationAuthorized,false);
+ for(const d of docs)assert.ok(!JSON.stringify(p).includes(d.id));
+});
