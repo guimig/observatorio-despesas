@@ -214,7 +214,7 @@ export async function collectBudgetHistory({root=process.cwd(),now=new Date(),qu
  const changedIndices=!!indices&&await writeChanged(root,INDEX_PATH,oldIndices,indices,d=>validateIndices(d,now));
  const current=Number(brazilMonth(now).slice(0,4)),decimalYears=annual.years.filter(r=>r.method===DECIMAL_METHOD).length;
  return {yearsAttempted:statuses.length,yearsStored:annual.years.length,decimalYears,remainingMigration:Math.max(0,current-HISTORICAL_FIRST_YEAR+1-decimalYears),
-  detailYears:details.years.length,detailGroups:details.years.reduce((n,y)=>n+y.rows.length,0),natureDetailYears:details.years.filter(y=>y.granularity===SIOP_NATURE_GRANULARITY).length,statuses,indexStatus,indexDiagnostics,
+  detailYears:details.years.length,detailGroups:details.years.reduce((n,y)=>n+y.rows.length,0),natureDetailYears:details.years.filter(y=>y.granularity===SIOP_NATURE_GRANULARITY).length,remainingNatureMigration:details.years.filter(y=>y.granularity!==SIOP_NATURE_GRANULARITY).length,statuses,indexStatus,indexDiagnostics,
   reference:commonReference(indices?.series),changedAnnual,changedDetail,changedIndices,changed:changedAnnual||changedDetail||changedIndices};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
@@ -223,6 +223,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const r=await collectBudgetHistory({dryRun:process.argv.includes('--dry-run'),refresh:process.argv.includes('--refresh'),indicesOnly,migrationOnly:process.argv.includes('--migration-only'),natureDetail:process.argv.includes('--nature-detail')});
   console.log('Historico orcamentario (validacao tecnica, sem conciliacao independente): '+JSON.stringify(r));
   if(!process.argv.includes('--dry-run')){
+   if(process.argv.includes('--nature-detail')&&r.remainingNatureMigration)console.log('::warning::Migracao ND parcial; catalogos anteriores preservados.');
    if(r.remainingMigration&&!indicesOnly)console.log('::warning::Migracao decimal parcial; exercicios anteriores preservados.');
    if(!r.reference)console.log('::warning::Indices IBGE indisponiveis; nenhuma correcao monetaria autorizada.');
    if((indicesOnly&&!r.reference)||(!r.yearsStored&&!r.reference))process.exitCode=1;
