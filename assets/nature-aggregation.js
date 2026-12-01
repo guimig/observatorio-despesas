@@ -36,6 +36,15 @@ function addRow(map,k,v){
 function sumRows(map){
  const total=empty();for(const v of map.values())add(total,v);return total;
 }
+function movementRows(map){
+ return [...map].sort(([a],[b])=>a.localeCompare(b)).map(([month,v])=>({month,...v,netMovement:measures(v).updated}));
+}
+/** Combina somente movimentos de grupos ND já elegíveis, sem preencher meses ausentes. */
+export function rollupNdMovementMonths(groups){
+ const monthly=new Map();
+ for(const g of groups)for(const m of g.months)addRow(monthly,m.month,m);
+ return movementRows(monthly);
+}
 function movementField(event,year){
  const same=event.date.slice(0,4)===year;
  if(event.type==='original'&&same)return 'initial';
@@ -132,13 +141,18 @@ export function createNatureAggregationExperiment(){
   const groups=[],monthly=new Map();
   for(const [year,y] of years){
    summarizeYear(year);
-   for(const [code,v] of y.nd.codes)groups.push({year,code,...v,...measures(v)});
+   const byCode=new Map();
    for(const [k,v] of y.nd.months){
-    const [,month]=JSON.parse(k);addRow(monthly,month,v);
+    const [code,month]=JSON.parse(k);
+    const groupMonths=byCode.get(code)||new Map();
+    groupMonths.set(month,v);byCode.set(code,groupMonths);
+    addRow(monthly,month,v);
    }
+   for(const [code,v] of y.nd.codes)
+    groups.push({year,code,...v,...measures(v),months:movementRows(byCode.get(code)||new Map())});
   }
   return {groups:groups.sort((a,b)=>a.year.localeCompare(b.year)||a.code.localeCompare(b.code)),
-   months:[...monthly].sort(([a],[b])=>a.localeCompare(b)).map(([month,v])=>({month,...v,netMovement:measures(v).updated}))};
+   months:movementRows(monthly)};
  }
  return {observeEligible,readGroup,summarizeYear,readNdRows};
 }
