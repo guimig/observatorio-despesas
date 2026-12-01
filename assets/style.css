@@ -596,3 +596,7 @@ html[data-theme=dark] .budget-workspace{--history-real:#c3a9ff}
 .budget-bridge-actions{margin:12px 0 6px}
 .document-budget-bridge{margin:0 0 14px}
 .document-budget-bridge p{margin:6px 0 10px;overflow-wrap:anywhere}
+
+/* Contagens de itens e NEs não devem comprimir o rótulo da classificação. */
+.facet-count-items{white-space:normal;max-width:8rem;text-align:right;line-height:1.35}
+@media(max-width:420px){.facet-option:has(.facet-count-items){grid-template-columns:20px minmax(0,1fr)}.facet-count-items{grid-column:2;justify-self:start;max-width:none;text-align:left}}

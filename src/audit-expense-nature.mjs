@@ -1,6 +1,6 @@
 /** ND/NDD: cobertura do acervo, somente contagens. Nenhuma atribuição ou valor publicado. */
 import {ND_COMPONENTS,documentNature,itemSubelement,candidateDetailedNature} from '../assets/expense-nature.js';
-import {observedCode} from '../assets/budget-classification.js';
+import {observedCode,itemNatureCatalogStatus} from '../assets/budget-classification.js';
 import {FIRST_YEAR,inScopeNe} from './collection-scope.mjs';
 
 const DOC=/^158459\d{5}(20\d{2})[A-Z]{2}\d{6}$/;
@@ -12,7 +12,6 @@ const emptyPhase=()=>({documents:0,listedYearDiffers:0,nd:{},
  components:Object.fromEntries(ND_COMPONENTS.map(d=>[d,{}]))});
 const emptyItems=()=>({commitments:0,catalog:{},nddByCommitment:{},items:0,subelement:{},candidate:{},
  subelementLabelPresent:0,itemValues:{},catalogValueEvidence:{},distinctCandidateCodes:0});
-const validSeq=item=>Number.isSafeInteger(item?.seq)&&item.seq>0;
 
 export function auditExpenseNature({index,dictionaries=[],years=[]}){
  const byYear=new Map(),excluded={invalid_identity:0,before_cutoff:0,invalid_listing:0};
@@ -55,9 +54,7 @@ export function auditExpenseNature({index,dictionaries=[],years=[]}){
   if(doc.phase!==1||!inScopeNe(doc.id))continue;
   const n=y.ndd;n.commitments++;
   const items=index.byNe.get(doc.id)?.items;
-  const status=!Array.isArray(items)?'not_collected':doc.itemsDetailVersion!==2?'legacy_catalog':
-   !items.length?'empty_catalog':items.some(i=>!validSeq(i))||new Set(items.map(i=>i.seq)).size!==items.length?
-   'ambiguous_sequence':'observed_catalog';
+  const status=itemNatureCatalogStatus(doc,items);
   inc(n.catalog,status);
   if(status!=='observed_catalog'){
    inc(n.nddByCommitment,'catalog_unavailable');continue;
