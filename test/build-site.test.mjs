@@ -15,6 +15,10 @@ test('artefato Pages publica somente a allowlist, nunca arquivos privados', asyn
     await writeFile(join(root, '.nojekyll'), '');
     await writeFile(join(root, 'assets', 'app.js'), 'console.log("ok");');
     await writeFile(join(root,'assets','budget-classification.js'),'');
+    await writeFile(join(root,'assets','nature-monetary-eligibility.js'),'');
+    await writeFile(join(root,'assets','nature-aggregation.js'),'');
+    await writeFile(join(root,'assets','nd-pilot.js'),'');
+    await writeFile(join(root,'assets','nd-pilot-panel.js'),'');
     await writeFile(join(root,'assets','budget-history.js'),'');
     await writeFile(join(root,'assets','budget-panel.js'),'');
     await writeFile(join(root,'assets','budget-crosswalk.js'),'');
@@ -87,6 +91,10 @@ test('artefato Pages publica somente a allowlist, nunca arquivos privados', asyn
     }
     await assert.rejects(stat(join(root,'dist','data','historical','raw.json')));
     await stat(join(root,'dist','assets','budget-panel.js'));
+    await stat(join(root,'dist','assets','nature-monetary-eligibility.js'));
+    await stat(join(root,'dist','assets','nature-aggregation.js'));
+    await stat(join(root,'dist','assets','nd-pilot.js'));
+    await stat(join(root,'dist','assets','nd-pilot-panel.js'));
     await stat(join(root,'dist','assets','budget-history.js'));
     // Só publicar detalhe que fecha exatamente com a referência decimal anual.
     const migrated={...annual,years:annual.years.map(r=>({...r,method:'sparql_decimal'}))};
@@ -133,6 +141,10 @@ test('build só publica catálogo contratual após validá-lo e não inclui resp
     await writeFile(join(root,'.nojekyll'),'');
     await writeFile(join(root,'assets','app.js'),'');
     await writeFile(join(root,'assets','budget-classification.js'),'');
+    await writeFile(join(root,'assets','nature-monetary-eligibility.js'),'');
+    await writeFile(join(root,'assets','nature-aggregation.js'),'');
+    await writeFile(join(root,'assets','nd-pilot.js'),'');
+    await writeFile(join(root,'assets','nd-pilot-panel.js'),'');
     await writeFile(join(root,'assets','budget-history.js'),'');
     await writeFile(join(root,'assets','budget-panel.js'),'');
     await writeFile(join(root,'assets','budget-crosswalk.js'),'');
@@ -180,7 +192,7 @@ test('Pages publica somente notices.json validado, sem arquivos PNCP brutos',asy
    await mkdir(join(root,'assets'),{recursive:true});
    await mkdir(join(root,'data','procurement'),{recursive:true});
    await mkdir(join(root,'data','months'),{recursive:true});
-   for(const filename of ['app.js','budget-classification.js','budget-history.js','budget-panel.js','budget-crosswalk.js','integrated-trajectory.js','style.css','source-sans-3-latin.woff2','source-sans-3-OFL.txt','procurement-links.js','procurement-financial-evidence.js','procurement-evidence-coverage.js','procurement-evidence-audit.js','procurement-audit-report.js','procurement-structured-filters.js','pncp-modalities.js','instrument-types.js','document-species.js','quality.js','coverage-panel.js','trajectory.js','dialog-scroll.js','siafi-movement-audit.js','siafi-movement-reconciliation.js','rap-trajectory.js']){
+   for(const filename of ['app.js','budget-classification.js','nature-monetary-eligibility.js','nature-aggregation.js','nd-pilot.js','nd-pilot-panel.js','budget-history.js','budget-panel.js','budget-crosswalk.js','integrated-trajectory.js','style.css','source-sans-3-latin.woff2','source-sans-3-OFL.txt','procurement-links.js','procurement-financial-evidence.js','procurement-evidence-coverage.js','procurement-evidence-audit.js','procurement-audit-report.js','procurement-structured-filters.js','pncp-modalities.js','instrument-types.js','document-species.js','quality.js','coverage-panel.js','trajectory.js','dialog-scroll.js','siafi-movement-audit.js','siafi-movement-reconciliation.js','rap-trajectory.js']){
      await writeFile(join(root,'assets',filename),'');
    }
    await writeFile(join(root,'index.html'),'<title>Teste</title>');
