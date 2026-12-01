@@ -4,6 +4,7 @@
 import {pathToFileURL} from 'node:url';
 import {FIRST_YEAR,brazilMonth} from './collection-scope.mjs';
 import {METRICS,DETAIL_DIMENSIONS,DETAIL_LIMIT,NATURE_DETAIL_DIMENSIONS,NATURE_DETAIL_LIMIT,budgetQuery,normalizeBudget,fetchBudgetPayload,budgetProbeError,probeBudget} from './probe-siop-budget.mjs';
+import {SIOP_NATURE_GRANULARITY} from '../assets/budget-history.js';
 import {observedCode} from '../assets/budget-classification.js';
 import {ANNUAL_PATH,readCatalog,validateAnnual} from './budget-history-store.mjs';
 import {reconcileDetail} from './siop-detail-data.mjs';
@@ -42,11 +43,14 @@ export function normalizeDetail(payload,year,now=new Date(),{natureDetail=false}
  }
  rows.sort((a,b)=>JSON.stringify(dimensions.map(d=>a[d])).localeCompare(JSON.stringify(dimensions.map(d=>b[d]))));
  const first=normalizeBudget({results:{bindings:[bindings[0]]}},year,now);
- return {schemaVersion:1,source:'SIOP',uo:'26422',year,sourceDate:first.sourceDate,rows};
+ return {schemaVersion:1,source:'SIOP',uo:'26422',year,sourceDate:first.sourceDate,...(natureDetail?{granularity:SIOP_NATURE_GRANULARITY}:{}),rows};
 }
 /** Coletor canônico: uma consulta agregada, sem itens brutos. */
 export async function fetchDecimalDetail(year,{fetchFn=fetch,now=new Date()}={}){
  return normalizeDetail(await fetchBudgetPayload(budgetQuery(year,now,{detail:true,decimal:true}),{fetchFn,maxBytes:MAX_BYTES}),year,now);
+}
+export async function fetchDecimalNatureDetail(year,{fetchFn=fetch,now=new Date()}={}){
+ return normalizeDetail(await fetchBudgetPayload(budgetQuery(year,now,{natureDetail:true,decimal:true}),{fetchFn,maxBytes:1024*1024}),year,now,{natureDetail:true});
 }
 export async function probeDetail(year,baseline,{fetchFn=fetch,now=new Date(),diagnose=false}={}){
  const base={year};
