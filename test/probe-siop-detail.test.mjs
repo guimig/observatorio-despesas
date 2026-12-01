@@ -1,5 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {ANNUAL_PATH,emptyAnnual} from '../src/budget-history-store.mjs';
 import {METRICS,DETAIL_LIMIT,budgetQuery} from '../src/probe-siop-budget.mjs';
 import {detailQuery,normalizeDetail,reconcileDetail,probeDetail,plannedDetailYears,runDetailProbe} from '../src/probe-siop-detail.mjs';
 const now=new Date('2026-11-30T18:00:00Z');
@@ -73,8 +77,14 @@ test('consulta limitada sem baseline, sem payload no log e sem persistencia',asy
  assert.equal(invalid.status,'oversized_body');
 });
 test('planejamento nao consulta APIs',async()=>{
- const result=await runDetailProbe({now,dryRun:true,fetchFn:async()=>{throw Error('must not call');}});
+ const root=await mkdtemp(join(tmpdir(),'siop-plan-'));
+ try{
+  await mkdir(join(root,'data','siop'),{recursive:true});
+  await writeFile(join(root,ANNUAL_PATH),JSON.stringify({...emptyAnnual(),years:[{year:2026,sourceDate:'2026-11-29',items:1,cents:{initial:100,updated:100,committed:100,liquidated:100,paid:100},method:'sparql_decimal',status:'observed_not_homologated'}]}));
+  const result=await runDetailProbe({root,now,dryRun:true,fetchFn:async()=>{throw Error('must not call');}});
+  assert.deepEqual(result.baselineYears,[2026]);
  assert.deepEqual(result.years,[2024,2025,2026]);assert.equal(result.maxCalls,6);
+ }finally{await rm(root,{recursive:true,force:true});}
 });
 
 test('diagnostico em centavos distingue catalogo desatualizado de divergencia da consulta agrupada',async()=>{
