@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {buildNdPilot,formatNdCents} from '../assets/nd-pilot.js';
+import {auditNdPilot} from '../src/audit-nd-pilot.mjs';
+import {buildNdPilot,createNdPilotSession,formatNdCents} from '../assets/nd-pilot.js';
 import {auditExpenseNature} from '../src/audit-expense-nature.mjs';
 const today='2026-03-01';
 const nature={economicCategory:'3 - Corrente',group:'3 - ODC',applicationMode:'90 - Direta',element:'39 - Serviços'};
@@ -55,4 +56,36 @@ test('formata centavos BigInt sem perder precisão',()=>{
  assert.equal(formatNdCents(1234567890123456789n),'R$ 12.345.678.901.234.567,89');
  assert.equal(formatNdCents(-20n),'− R$ 0,20');
  assert.equal(formatNdCents(null),'Indisponível');
+});
+
+test('sessao reaproveita gates sem reutilizar resultado de filtros e bloqueios',()=>{
+ const f=fixture(),session=createNdPilotSession(f);
+ assert.equal(session.run({entries:f.entries,filters:{ndd:['x']}}).status,'item_filter_active');
+ assert.equal(session.stats().evaluatedIdentities,0);
+ const first=session.run({entries:f.entries});
+ assert.deepEqual(first,buildNdPilot(f));
+ assert.equal(session.stats().evaluatedIdentities,3);
+ const partial=session.run({entries:[{doc:f.b,data:f.month}]});
+ assert.equal(partial.status,'no_eligible_commitments');assert.equal(partial.commitments,1);
+ assert.equal(session.stats().evaluatedIdentities,3);
+ const filtered=session.run({entries:[{doc:f.a,data:f.month}]});
+ assert.equal(filtered.eligible,1);assert.equal(filtered.groups[0].updated,100n);
+ assert.equal(session.stats().evaluatedIdentities,3);
+ const changed=createNdPilotSession({...f,months:[f.month,{...f.later,commitmentObservations:[{id:f.a.id,date:f.a.date,ownerDate:f.a.date,cents:99}]}]});
+ assert.equal(changed.run({entries:f.entries}).eligible,0);
+ assert.equal(session.run({entries:f.entries}).eligible,1);
+});
+test('auditoria real mede paridade e nao registra identificadores ou valores',()=>{
+ const f=fixture(),index={docs:new Map(f.month.documents.map(d=>[d.id,d])),owners:new Map(f.month.documents.map(d=>[d.id,['a']])),
+ byNe:new Map(Object.entries(f.month.itemsByDocument).map(([id,items])=>[id,{items}])),observations:new Map()};
+ const natureAudit=auditExpenseNature({index,today});
+ const r=auditNdPilot({months:f.months,natureAudit,today});
+ assert.equal(r.parity,true);assert.equal(r.conservation,true);assert.equal(r.eligible,1);
+ assert.equal(r.evaluatedIdentities,3);assert.equal(r.newEligibilityChecksOnYearQueries,0);
+ assert.equal(r.publishedMonths,2);assert.ok(r.compactJsonBytes>0);
+ assert.ok(r.timing.coldMs>=0);assert.ok(r.timing.warmYearQueriesMs>=0);
+ assert.ok(!JSON.stringify(r).includes(f.a.id));
+ assert.ok(!JSON.stringify(r).includes('referenceCents'));
+ assert.throws(()=>auditNdPilot({months:f.months,natureAudit:{years:[]},today}));
+ assert.equal(auditNdPilot({months:[],natureAudit,today}).parity,null);
 });
