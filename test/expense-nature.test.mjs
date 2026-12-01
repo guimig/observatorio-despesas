@@ -177,3 +177,19 @@ test('coortes ND são exclusivas, distinguem recuperação classificatória e pr
  const noDate=auditExpenseNature({index}).years[0].ndd.monetaryPreflight.ndRecovery;
  assert.equal(noDate.cohorts.audit_date_unavailable,5);
 });
+
+test('auditoria ND distingue referência que coincide com medida anterior da que não coincide com nenhuma',()=>{
+ const a=doc(301,1,{cents:100}),b=doc(302,1,{cents:150}),c=doc(303,1,{cents:100,nature:{group:'3'}}),
+  d=doc(304,1,{cents:200});
+ const events=[{date:'2026-01-02',type:'original',cents:100},{date:'2026-02-01',type:'reinforcement',cents:100}];
+ const items=[{...historyItem(1,'01',200),movements:events}];
+ const docs=[a,b,c,d],index={docs:new Map(docs.map(d=>[d.id,d])),owners:new Map(docs.map(d=>[d.id,['a']])),
+  byNe:new Map(docs.map(d=>[d.id,{items}])),observations:new Map()};
+ const p=auditExpenseNature({index,today:auditToday}).years[0].ndd.monetaryPreflight;
+ assert.deepEqual(p.ndRecovery.referenceOnly,{commitments:2,comparison:{different:2},
+  meaning:{initial:1,matches_none:1},chronologyReason:{catalog_amount_mismatch:2}});
+ assert.equal(p.ndRecovery.blockerCombinations.reference_not_confirmed,2);
+ assert.equal(p.ndTechnicalCandidates,1);
+ assert.equal(p.ndRecovery.cohorts.classification_with_other_blockers,1);
+ for(const d of docs)assert.ok(!JSON.stringify(p.ndRecovery.referenceOnly).includes(d.id));
+});

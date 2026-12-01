@@ -154,3 +154,42 @@ test('janela diaria nao e consumida por ausencia de candidatos ou restricao da f
  assert.equal(available.cadenceStatus,'attempted');assert.equal(available.requests,1);
  assert.equal((await runDivergenceProbes(plan,{...base,parent:localBudget()})).cadenceStatus,'daily_deferred');
 });
+
+test('sondagem ND prioriza somente referência isolada no empate antigo sem retirar reserva contratual',()=>{
+ const nature={economicCategory:'3',group:'3',applicationMode:'90',element:'39'};
+ const docs=[doc(1),doc(2,{nature}),doc(3,{nature}),doc(4,{nature}),doc(5,{nature})];
+ const items=Object.fromEntries(docs.map(d=>[d.id,[{...item(),historyCheckedAt:'2026-11-26'}]]));
+ items[id(5)]=[{...item(),historyCheckedAt:'2026-01-01'}];
+ const a=month(docs,items),records=indexCommitmentChronology([a]).entries;
+ const plan=planDivergenceProbes([a],{now,today,cguContracts:[{refs:[id(1)]}],excludeIds:[id(3)]});
+ assert.deepEqual(plan.selected.map(r=>r.record.id),[id(1),id(2)]);
+ const t=plan.summary.ndReferenceOnly;
+ assert.equal(t.divergent,3);assert.equal(t.scheduledElsewhere,1);assert.equal(t.eligible,2);
+ assert.equal(t.selected,1);assert.equal(t.reserved,1);
+ assert.deepEqual(t.storedMeaning,{initial:3});
+ assert.deepEqual(t.storedTimeline,{reference_matches_reconstruction_at_listing:3});
+ const state={[divergenceProbeKey(records.find(r=>r.id===id(2)))]:'2026-11-20',
+  [divergenceProbeKey(records.find(r=>r.id===id(4)),'complete')]:'2026-11-25'};
+ const older=planDivergenceProbes([a],{now,today,state,excludeIds:[id(3)],limit:1});
+ assert.equal(older.selected[0].record.id,id(1));
+ assert.equal(older.summary.ndReferenceOnly.deferred,1);assert.equal(older.summary.ndReferenceOnly.reserved,0);
+ const contract=planDivergenceProbes([a],{now,today,cguContracts:[{refs:[id(2)]}]});
+ assert.equal(contract.selected[0].record.id,id(2));assert.equal(contract.selected[1].record.id,id(1));
+ assert.equal(contract.summary.ndReferenceOnly.reserved,0);
+ assert.ok(!JSON.stringify(plan.summary).includes(id(2)));
+});
+test('telemetria de execução isola resultados ND sem armazenar valores nem relaxar orçamento',async()=>{
+ const m=fixture(1,[{...item(),historyCheckedAt:'2026-11-26'}],
+  {nature:{economicCategory:'3',group:'3',applicationMode:'90',element:'39'}});
+ const plan=planDivergenceProbes([m],{now,today});
+ assert.equal(plan.summary.ndReferenceOnly.selected,1);
+ const parent=localBudget(),call=async(budget,value)=>{await budget.beforeRequest();budget.observe(200);return value};
+ const result=await runDivergenceProbes(plan,{token:'SECRET',parent,limits:{requests:120,durationMs:480000},
+  now,today,requestDetail:(id,{budget})=>call(budget,detail(id)),
+  requestItems:(id,{budget})=>call(budget,{ok:true,items:[{seq:1,cents:200}]}),
+  requestHistory:(id,seq,{budget})=>call(budget,{ok:true,movements:[original,reinforcement]})});
+ assert.equal(result.ndReferenceOnly.planned,1);assert.equal(result.ndReferenceOnly.attempted,1);
+ assert.equal(result.ndReferenceOnly.fullyQueried,1);
+ assert.deepEqual(result.ndReferenceOnly.pattern,{temporal_pattern_supported:1});
+ assert.equal(result.requests,3);assert.ok(!JSON.stringify(result).includes(id(1)));
+});

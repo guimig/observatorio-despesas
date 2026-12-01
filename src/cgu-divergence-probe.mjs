@@ -3,6 +3,7 @@
  * Usa o mesmo orcamento HTTP e a mesma cadencia do enriquecimento existente. */
 import {indexCommitmentChronology,commitmentChronologyEvidence,reconcileSiafiCommitment} from '../assets/siafi-movement-reconciliation.js';
 import {parseMoneyCents} from './cgu.mjs';
+import {natureMonetaryEligibility,ndReferenceOnly} from '../assets/nature-monetary-eligibility.js';
 import {fetchCguOriginal,summarizeOriginalIssueFields} from './recover-cgu-originals.mjs';
 import {resolveItems} from './enrich-cgu.mjs';
 import {resolveItemMovements} from './item-movements.mjs';
@@ -68,12 +69,25 @@ export function planDivergenceProbes(months,{cguContracts=[],excludeIds=[],state
  const cacheDay=now.toISOString().slice(0,10),contracts=new Set(cguContracts.flatMap(c=>c.refs||[]));
  const excluded=new Set(excludeIds),all=indexCommitmentChronology(months).entries.filter(divergent);
  let deferred=0,scheduledElsewhere=0;
+ const target={divergent:0,deferred:0,scheduledElsewhere:0,eligible:0,selected:0,reserved:0,byYear:{},storedMeaning:{},storedTimeline:{}};
  const candidates=[];
  for(const r of all){
+  const {doc,items}=r.owners[0];
+  const gate=natureMonetaryEligibility(doc,items,{today,observations:r.observations,uniqueIdentity:true});
+  const referenceOnly=ndReferenceOnly(gate);
+  if(referenceOnly){
+   target.divergent++;
+   increment(target.byYear,r.id.slice(11,15));
+   increment(target.storedMeaning,gate.evidence.meaning);
+   increment(target.storedTimeline,compareDivergentTimeline(r,items,{today}).timeline);
+  }
   if(recent(state[divergenceProbeKey(r,'complete')],cacheDay,7)||
-     recent(state[divergenceProbeKey(r)],cacheDay,2)){deferred++;continue}
-  if(excluded.has(r.id)){scheduledElsewhere++;continue}
-  candidates.push({record:r,contractual:contracts.has(r.id),last:state[divergenceProbeKey(r)]||''});
+     recent(state[divergenceProbeKey(r)],cacheDay,2)){
+   deferred++;if(referenceOnly)target.deferred++;continue;
+  }
+  if(excluded.has(r.id)){scheduledElsewhere++;if(referenceOnly)target.scheduledElsewhere++;continue}
+  if(referenceOnly)target.eligible++;
+  candidates.push({record:r,contractual:contracts.has(r.id),referenceOnly,last:state[divergenceProbeKey(r)]||''});
  }
  const order=(a,b)=>a.last.localeCompare(b.last)||a.record.id.localeCompare(b.record.id);
  candidates.sort(order);
@@ -87,11 +101,19 @@ export function planDivergenceProbes(months,{cguContracts=[],excludeIds=[],state
   return out;
  };
  const ranked=rotateTies(candidates);
- const priority=ranked.find(x=>x.contractual);
- const selected=(priority&&limit>1?[priority,...ranked.filter(x=>x!==priority)]:ranked).slice(0,limit);
+ const priority=limit>1?ranked.find(x=>x.contractual):null;
+ const rest=ranked.filter(x=>x!==priority);
+ // Prioridade ND apenas no empate da tentativa mais antiga, no máximo uma
+ // vaga. Preservar a reserva contratual e o rodízio dos demais casos.
+ const financial=priority?.referenceOnly?null:rest.find(x=>x.referenceOnly&&x.last===rest[0]?.last);
+ const selected=[...(priority?[priority]:[]),...(financial?[financial]:[]),...rest.filter(x=>x!==financial)].slice(0,limit);
+ target.reserved=financial&&selected.includes(financial)?1:0;
+ target.selected=selected.filter(x=>x.referenceOnly).length;
+ if(target.divergent!==target.deferred+target.scheduledElsewhere+target.eligible||
+    target.selected>target.eligible)throw Error('ND reference probe coverage mismatch');
  return {selected,summary:{divergent:all.length,eligible:candidates.length,deferred,scheduledElsewhere,
   selected:selected.length,selectedContractual:selected.filter(x=>x.contractual).length,
-  stored:aggregateStored(all,today)}};
+  ndReferenceOnly:target,stored:aggregateStored(all,today)}};
 }
 /** Sub-limite de trabalho dentro do orcamento pai, nao um orcamento adicional.
  * Observa os mesmos codigos HTTP e preserva o intervalo entre requisicoes. */
@@ -193,7 +215,9 @@ export async function runDivergenceProbes(plan,{token,parent,limits,state={},now
  const day=now.toISOString().slice(0,10);
  const report={planned:plan.selected.length,attempted:0,fullyQueried:0,items:0,historiesChecked:0,
   historiesSampled:0,detail:{},detailDate:{},detailRelation:{},catalog:{},history:{},timeline:{},pattern:{},byYear:{},
-  semanticStatus:{},storedMeaning:{},detailMeaning:{},listingMeaning:{},listingStatus:{},sourceAgreement:{}};
+  semanticStatus:{},storedMeaning:{},detailMeaning:{},listingMeaning:{},listingStatus:{},sourceAgreement:{},
+  ndReferenceOnly:{planned:plan.selected.filter(x=>x.referenceOnly).length,attempted:0,fullyQueried:0,byYear:{},
+   pattern:{},semanticStatus:{},storedMeaning:{},detailMeaning:{},listingMeaning:{},listingStatus:{},sourceAgreement:{}}};
  const empty=(cadenceStatus)=>({...report,cadence,cadenceStatus,requests:0,elapsedMs:0,stopReason:null,parentStopped:null});
  if(!plan.selected.length)return empty('no_candidates');
  if(cadence==='daily'&&state[DAILY_PROBE_KEY]===day)return empty('daily_deferred');
@@ -209,6 +233,12 @@ export async function runDivergenceProbes(plan,{token,parent,limits,state={},now
   for(const k of ['detail','detailDate','detailRelation','catalog','history','timeline','pattern','semanticStatus','storedMeaning','detailMeaning','listingMeaning','listingStatus','sourceAgreement'])increment(report[k],result[k]);
   for(const k of ['items','historiesChecked','historiesSampled'])report[k]+=result[k];
   if(result.fullyQueried)report.fullyQueried++;
+  if(row.referenceOnly){
+   const t=report.ndReferenceOnly;
+   t.attempted++;if(result.fullyQueried)t.fullyQueried++;
+   increment(t.byYear,row.record.id.slice(11,15));
+   for(const k of ['pattern','semanticStatus','storedMeaning','detailMeaning','listingMeaning','listingStatus','sourceAgreement'])increment(t[k],result[k]);
+  }
   // Restricoes da fonte nao sao falha individual: nao bloquear o documento.
   if(!parent.stopped()||result.fullyQueried){
    state[divergenceProbeKey(row.record)]=day;
