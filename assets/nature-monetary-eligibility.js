@@ -32,3 +32,18 @@ export function natureMonetaryEligibility(doc,items,{today,observations=[],uniqu
  if(classification!=='all_items_candidate')nddBlockers.push('classification_incomplete');
  return {nd,evidence,classification,ndBlockers,nddBlockers};
 }
+
+/** Coorte operacional exclusiva, sem alterar os critérios de elegibilidade.
+ * A classificação candidata não garante que uma reconsulta recupere ND. */
+export function ndRecoveryCohort({nd,ndBlockers}){
+ const b=new Set(ndBlockers);
+ if(!b.size)return 'eligible';
+ if(b.has('ambiguous_identity'))return 'ambiguous_identity';
+ if(['not_collected','legacy_catalog','empty_catalog','ambiguous_sequence','not_applicable'].some(k=>b.has(k)))return 'catalog_unavailable';
+ if(b.has('audit_date_unavailable'))return 'audit_date_unavailable';
+ if(b.has('classification_incomplete')){
+  if(b.size>1)return 'classification_with_other_blockers';
+  return ['missing','partial'].includes(nd?.status)?'classification_only_missing_or_partial':'classification_only_other';
+ }
+ return 'history_or_reference';
+}

@@ -156,3 +156,24 @@ test('plano de referencia NDD deduplica codigos entre exercicios, preserva conta
  assert.equal(p.independentReferenceValidated,false);assert.equal(p.monetaryAggregationAuthorized,false);
  for(const d of docs)assert.ok(!JSON.stringify(p).includes(d.id));
 });
+
+test('coortes ND são exclusivas, distinguem recuperação classificatória e preservam todos os bloqueios',()=>{
+ const a=doc(101),b=doc(102,1,{nature:{group:'3',element:'39'}}),
+  c=doc(103,1,{nature:{...nature,element:'-4 - Múltiplo'}}),
+  d=doc(104,1,{nature:{group:'3',element:'39'}}),e=doc(105),f=doc(106),g=doc(107);
+ const docs=[a,b,c,d,e,f,g];
+ const entries=[[a,[historyItem(1,'01')]],[b,[historyItem(1,'01')]],[c,[historyItem(1,'01')]],
+  [d,[{seq:1,sub:'01',cents:100}]],[f,[{seq:1,sub:'01',cents:100}]]];
+ const index={docs:new Map(docs.map(d=>[d.id,d])),owners:new Map(docs.map(x=>[x.id,x===g?['a','b']:['a']])),
+  byNe:new Map(entries.map(([d,items])=>[d.id,{items}])),observations:new Map()};
+ const p=auditExpenseNature({index,today:auditToday}).years[0].ndd.monetaryPreflight;
+ assert.deepEqual(p.ndRecovery.cohorts,{eligible:1,classification_only_missing_or_partial:1,classification_only_other:1,
+  classification_with_other_blockers:1,catalog_unavailable:1,history_or_reference:1,ambiguous_identity:1});
+ assert.equal(Object.values(p.ndRecovery.blockerCombinations).reduce((n,v)=>n+v,0),7);
+ assert.equal(p.ndRecovery.blockerCombinations.classification_incomplete,2);
+ assert.equal(p.ndRecovery.blockerCombinations.none,1);assert.equal(p.ndTechnicalCandidates,1);
+ assert.equal(p.ndExcludedReasons.classification_incomplete,3);
+ for(const d of docs)assert.ok(!JSON.stringify(p.ndRecovery).includes(d.id));
+ const noDate=auditExpenseNature({index}).years[0].ndd.monetaryPreflight.ndRecovery;
+ assert.equal(noDate.cohorts.audit_date_unavailable,5);
+});

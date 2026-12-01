@@ -1,6 +1,7 @@
 /** Reconsulta restrita de classificacao: nunca altera cobertura, valor, data,
  * relacoes, favorecido, itens ou a identidade do documento. */
 import {documentNature,mergeNatureNdFields} from '../assets/expense-nature.js';
+import {natureMonetaryEligibility,ndRecoveryCohort} from '../assets/nature-monetary-eligibility.js';
 import {inScopeDate,inScopeMonth,inScopeNe} from './collection-scope.mjs';
 import {currentDateInBrazil} from './backfill.mjs';
 import {validateMonth} from './store.mjs';
@@ -13,8 +14,19 @@ export function needsClassification(doc){
 }
 export function planClassificationReview(months,{now=new Date(),batch=6,exclude=[],state={},report=()=>{}}={}){
  if(!Array.isArray(months)||!Number.isSafeInteger(batch)||batch<0||batch>12)throw Error('Lote classificacao invalido');
- if(!batch){report({selectedDates:0,selectedNdPriorityDates:0,selectedDensityDates:0,selectedNdPendingDocuments:0,byPhase:{}});return [];}
+ if(!batch){report({selectedDates:0,selectedNdPriorityDates:0,selectedDensityDates:0,selectedNdPendingDocuments:0,financialCandidates:{dates:0,documents:0,reservedDates:0,selectedDates:0,selectedDocuments:0},byPhase:{}});return [];}
  const today=currentDateInBrazil(now),excluded=new Set(exclude),keys=new Set(),priority=new Set(),ndPending=new Map();
+ const financialPriority=new Map(),owners=new Map(),observations=new Map();
+ // A prioridade exige identidade única e todas as observações do acervo
+ // fornecido, inclusive fora da competência da NE. Nenhum dado é persistido.
+ for(const month of months){
+  if(!inScopeMonth(month.month))continue;
+  for(const doc of month.documents||[])if(inScopeNe(doc.id))
+   owners.set(doc.id,(owners.get(doc.id)||0)+1);
+  for(const o of month.commitmentObservations||[])if(inScopeNe(o.id)){
+   const rows=observations.get(o.id)||[];rows.push(o);observations.set(o.id,rows);
+  }
+ }
  for(const month of months){
   if(!inScopeMonth(month.month))continue;
   for(const doc of month.documents||[]){
@@ -29,14 +41,29 @@ export function planClassificationReview(months,{now=new Date(),batch=6,exclude=
     ndPending.get(key).add(doc.id);
    }
    if(doc.phase===1&&inScopeNe(doc.id)&&doc.itemsDetailVersion===2&&
-     Array.isArray(month.itemsByDocument?.[doc.id])&&month.itemsByDocument[doc.id].length&&
-     incompleteNd)priority.add(key);
+     Array.isArray(month.itemsByDocument?.[doc.id])&&month.itemsByDocument[doc.id].length&&incompleteNd){
+    priority.add(key);
+    if(owners.get(doc.id)===1){
+     const gate=natureMonetaryEligibility(doc,month.itemsByDocument[doc.id],{today,observations:observations.get(doc.id)||[],uniqueIdentity:true});
+     if(ndRecoveryCohort(gate)==='classification_only_missing_or_partial'){
+      const ids=financialPriority.get(key)||new Set();ids.add(doc.id);financialPriority.set(key,ids);
+     }
+    }
+   }
   }
  }
  const slot=Math.floor(now.getTime()/(12*3600000));
  const rotate=(set,n)=>{const all=[...set].sort(),offset=all.length?(slot*Math.max(1,n))%all.length:0;return all.slice(offset).concat(all.slice(0,offset));};
  const reserved=Math.floor(batch/2);
- const preferred=rotate(priority,reserved).slice(0,reserved);
+ // Até metade da reserva ND existente (arredondada para cima) é dirigida
+ // a NEs cujo único bloqueio monetário atual é a classificação ausente/parcial.
+ // Densidade dentro da data, com rodízio nos empates; não aumenta o lote.
+ const rotatedPriority=rotate(priority,reserved);
+ const financial=rotatedPriority.filter(k=>financialPriority.has(k))
+  .sort((a,b)=>financialPriority.get(b).size-financialPriority.get(a).size)
+  .slice(0,Math.ceil(reserved/2));
+ const financialSet=new Set(financial);
+ const preferred=[...financial,...rotatedPriority.filter(k=>!financialSet.has(k))].slice(0,reserved);
  const general=new Set([...keys].filter(k=>!priority.has(k)));
  // Reservar no máximo um quarto do lote à densidade de ND incompleta;
  // a outra parcela geral permanece rotativa, inclusive sem ganho em ND.
@@ -53,8 +80,13 @@ export function planClassificationReview(months,{now=new Date(),batch=6,exclude=
   for(const id of ids)pendingIds.add(id);
   stats.ndPendingDocuments+=ndPending.get(key)?.size||0;
  }
+ const selectedFinancial=selected.filter(k=>financialPriority.has(k));
+ const countFinancial=dates=>dates.reduce((n,k)=>n+financialPriority.get(k).size,0);
  report({selectedDates:selected.length,selectedNdPriorityDates:preferred.length,selectedDensityDates:density.length,
-  selectedNdPendingDocuments:pendingIds.size,byPhase});
+  selectedNdPendingDocuments:pendingIds.size,financialCandidates:{
+   dates:financialPriority.size,documents:countFinancial([...financialPriority.keys()]),
+   reservedDates:financial.length,selectedDates:selectedFinancial.length,selectedDocuments:countFinancial(selectedFinancial)
+  },byPhase});
  return selected.map(key=>{
   const [date,phase]=key.split('/');return {date,phase:Number(phase)};
  });
