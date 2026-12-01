@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {buildIntegratedIndex} from '../assets/integrated-trajectory.js';
-import {makeBudgetCrosswalk,classifyBudgetDocument,resolveBudgetOrigin,auditBudgetCrosswalk,prepareDocumentBudgetScope,matchesDocumentBudgetScope} from '../assets/budget-crosswalk.js';
+import {makeBudgetCrosswalk,classifyBudgetDocument,classifyNatureDocument,resolveBudgetOrigin,auditBudgetCrosswalk,prepareDocumentBudgetScope,matchesDocumentBudgetScope} from '../assets/budget-crosswalk.js';
 const metrics=['initial','updated','committed','liquidated','paid'];
 const money=n=>Object.fromEntries(metrics.map(k=>[k,n]));
 const row=(action,program,group)=>({action,program,group,items:1,cents:money(100)});
@@ -191,4 +191,63 @@ test('candidatos prioritarios usam a classificacao e ano da NE, nunca a tupla di
  const pending={...payment,paymentLinksChecked:false};
  const p=auditBudgetCrosswalk({index:graph([origin,pending],[edge(pending,origin)]),annual,details,diagnoseUnmatched:true});
  assert.equal(p.unmatchedDiagnostics.originCandidates.rows[0].documents,1);
+});
+
+const detailedRows=[
+ {...row('20RL','5112','3'),economicCategory:'3',applicationMode:'90',element:'00'},
+ {...row('20RL','5112','3'),economicCategory:'3',applicationMode:'90',element:'30'},
+ {...row('20RL','5112','3'),economicCategory:'3',applicationMode:'91',element:'39'},
+ {...row('20RG','5112','3'),economicCategory:'3',applicationMode:'90',element:'39'}
+];
+const detailedAnnual={...annual,years:annual.years.map(y=>y.year===2026?{...y,items:4,cents:money(400)}:y)};
+const detailedCatalog={...details,years:details.years.map(y=>y.year===2026?{...y,granularity:'nd6',rows:detailedRows}:y)};
+const detailedYear=detailedCatalog.years.find(y=>y.year===2026),annualYear=detailedAnnual.years.find(y=>y.year===2026);
+const fineCrosswalk=makeBudgetCrosswalk(detailedAnnual,detailedCatalog);
+const ndDoc=(d,element='30',mode='90')=>({...d,nature:{...d.nature,economicCategory:'3 - Corrente',applicationMode:mode+' - Aplicação',element:element+' - Elemento'}});
+test('ND4 e ND6 verificam a mesma tupla, sem produto cartesiano nem elemento 00 como execucao detalhada',()=>{
+ const d=ndDoc(ne);
+ assert.equal(classifyNatureDocument(d,2026,fineCrosswalk,'nd4').status,'matched');
+ assert.equal(classifyNatureDocument(d,2026,fineCrosswalk,'nd6').status,'matched');
+ const wrong=ndDoc(ne,'39');
+ assert.equal(classifyNatureDocument(wrong,2026,fineCrosswalk,'nd6').status,'combination_not_in_catalog');
+ assert.equal(classifyNatureDocument(ndDoc(ne,'99'),2026,fineCrosswalk,'nd6').status,'code_not_in_catalog');
+ assert.equal(classifyNatureDocument(ndDoc(ne,'00'),2026,fineCrosswalk,'nd6').status,'element_unspecified');
+ assert.equal(classifyNatureDocument(ndDoc(prior),2025,fineCrosswalk,'nd6').status,'catalog_unavailable');
+ const partial={...d,nature:{...d.nature,element:null}};
+ assert.equal(classifyNatureDocument(partial,2026,fineCrosswalk,'nd4').status,'matched');
+ assert.equal(classifyNatureDocument(partial,2026,fineCrosswalk,'nd6').status,'partial');
+ const multiple={...d,nature:{...d.nature,applicationMode:'-4 - Múltiplo'}};
+ assert.equal(classifyNatureDocument(multiple,2026,fineCrosswalk,'nd4').status,'multiple');
+});
+test('transferencia ND usa apenas classificacao direta, exercicio e tuplas selecionadas',()=>{
+ const d=ndDoc(ne);
+ const scope=prepareDocumentBudgetScope(detailedYear,annualYear,{nd4:['3390'],nd6:['339030','339039','339000']});
+ assert.equal(scope.natureDimension,'nd6');assert.equal(scope.groups,2);assert.equal(scope.excludedElement00,1);
+ assert.deepEqual(scope.codes.nd6,['339030','339039']);
+ assert.equal(matchesDocumentBudgetScope(d,scope),true);
+ assert.equal(matchesDocumentBudgetScope(ndDoc(ne,'39'),scope),false);
+ assert.equal(matchesDocumentBudgetScope(ndDoc({...ne,nature:nature('20RG')},'39'),scope),true);
+ assert.equal(matchesDocumentBudgetScope(ndDoc(ne,'00'),scope),false);
+ assert.equal(matchesDocumentBudgetScope({...d,date:'2027-01-01'},scope),false);
+ assert.equal(matchesDocumentBudgetScope({...ns,nature:{}},scope),false);
+ assert.equal(matchesDocumentBudgetScope(ndDoc(ns),scope),true);
+ assert.equal(prepareDocumentBudgetScope(detailedYear,annualYear,{nd6:['339000']}),null);
+ assert.equal(prepareDocumentBudgetScope(detail(2025),annual.years[1],{nd4:['3390']}),null);
+ const prefix=prepareDocumentBudgetScope(detailedYear,annualYear,{nd4:['3390'],action:['20RL']});
+ assert.equal(prefix.groups,1);assert.equal(prefix.natureDimension,'nd4');
+ assert.equal(matchesDocumentBudgetScope({...d,nature:{...d.nature,element:null}},prefix),true);
+ assert.equal(matchesDocumentBudgetScope(ndDoc(ne,'39','91'),prefix),false);
+});
+test('auditoria ND por fase conta uma vez cada documento e nao atribui natureza da NE a NL ou NP',()=>{
+ const d=ndDoc(ne),payment={...ob,nature:{}};
+ const result=auditBudgetCrosswalk({index:graph([d,payment],[edge(payment,d)]),annual:detailedAnnual,details:detailedCatalog});
+ const phase=result.years.find(y=>y.year===2026).phases;
+ assert.equal(phase[1].natureDirect.nd6.matched,1);
+ assert.equal(phase[3].natureDirect.nd6.missing,1);
+ assert.equal(phase[3].origin.matched,1);
+ assert.equal(result.natureCatalogYears[0].nd6.excludedElement00,1);
+ assert.equal(result.monetaryComparisonAuthorized,false);
+ for(const p of Object.values(phase))for(const counts of Object.values(p.natureDirect))
+  assert.equal(Object.values(counts).reduce((a,b)=>a+b,0),p.documents);
+ assert.ok(!JSON.stringify(result).includes(d.id));
 });
