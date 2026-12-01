@@ -50,7 +50,7 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
  const byYear=new Map(),excluded={invalid_identity:0,before_cutoff:0,invalid_listing:0};
  function get(year){
   if(!byYear.has(year))byYear.set(year,{year,phases:Object.fromEntries(PHASES.map(p=>[p,emptyPhase()])),
-   ndd:emptyItems(),_codes:new Set(),_descriptions:new Map(),siop:null});
+   ndd:emptyItems(),_descriptions:new Map(),siop:null});
   return byYear.get(year);
  }
  for(const year of years.map(Number))if(Number.isInteger(year)&&year>=FIRST_YEAR)get(year);
@@ -94,7 +94,7 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
   if(status!=='observed_catalog'){
    inc(n.nddByCommitment,'catalog_unavailable');continue;
   }
-  const codes=new Set(),candidateCounts=new Map();let candidates=0;
+  const candidateCounts=new Map();let candidates=0;
   for(const item of items){
    n.items++;
    const sub=itemSubelement(item),candidate=candidateDetailedNature(nd,item);
@@ -102,14 +102,14 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
    if(typeof item.subdesc==='string'&&item.subdesc.trim())n.subelementLabelPresent++;
    inc(n.itemValues,amount(item.cents)?'known':'unavailable');
    if(candidate.code){
-    candidates++;codes.add(candidate.code);y._codes.add(candidate.code);
+    candidates++;
     describeCandidate(y._descriptions,candidate.code,item);
     candidateCounts.set(candidate.code,(candidateCounts.get(candidate.code)||0)+1);
    }
   }
-  for(const code of codes)y._descriptions.get(code).commitments++;
+  for(const code of candidateCounts.keys())y._descriptions.get(code).commitments++;
   inc(n.nddByCommitment,candidates===0?'no_candidates':candidates!==items.length?'partial_candidates':
-   codes.size===1?'all_items_single_candidate':'all_items_multiple_candidates');
+   candidateCounts.size===1?'all_items_single_candidate':'all_items_multiple_candidates');
   const valueStatus=items.some(i=>!amount(i.cents))?'item_amount_unavailable':
    !amount(doc.cents)||doc.amountKnown===false?'document_amount_unavailable':
    items.reduce((n,i)=>n+BigInt(i.cents),0n)===BigInt(doc.cents)?'item_sum_matches_document':'item_sum_differs';
@@ -141,10 +141,10 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
    if(!nddBlockers.length)inc(preflight.operationCounts,key);
   }
  }
- const rows=[...byYear.values()].sort((a,b)=>a.year-b.year).map(({_codes,_descriptions,...row})=>{
-  row.ndd.distinctCandidateCodes=_codes.size;
+ const rows=[...byYear.values()].sort((a,b)=>a.year-b.year).map(({_descriptions,...row})=>{
+  row.ndd.distinctCandidateCodes=_descriptions.size;
   const descriptionEvidence=summarizeDescriptionEvidence(_descriptions);
-  if(descriptionEvidence.codes!==_codes.size||descriptionEvidence.items!==(row.ndd.candidate.derived_candidate||0)||descriptionEvidence.technicalItems!==row.ndd.monetaryPreflight.technicalCandidateItems)throw Error('NDD description evidence coverage mismatch');
+  if(descriptionEvidence.codes!==row.ndd.distinctCandidateCodes||descriptionEvidence.items!==(row.ndd.candidate.derived_candidate||0)||descriptionEvidence.technicalItems!==row.ndd.monetaryPreflight.technicalCandidateItems)throw Error('NDD description evidence coverage mismatch');
   row.ndd.descriptionEvidence=descriptionEvidence;
   row.ndd.aggregationExperiment=experiment.summarizeYear(row.year);
   const e=row.ndd.aggregationExperiment,p=row.ndd.monetaryPreflight;
