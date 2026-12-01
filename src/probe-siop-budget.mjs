@@ -13,6 +13,8 @@ export const METRICS=Object.freeze({
 const MAX_BYTES=64*1024;
 export const DETAIL_DIMENSIONS=SIOP_DETAIL_DIMENSIONS;
 export const DETAIL_LIMIT=512;
+export const NATURE_DETAIL_DIMENSIONS=Object.freeze([...DETAIL_DIMENSIONS,'economicCategory','applicationMode','element']);
+export const NATURE_DETAIL_LIMIT=1024;
 export const ITEM_PROBE_LIMIT=2000;
 function assertYear(year,now,{historical=false}={}){
  if(!Number.isInteger(year)||year<(historical?HISTORICAL_FIRST_YEAR:FIRST_YEAR)||year>Number(brazilMonth(now).slice(0,4)))
@@ -21,10 +23,12 @@ function assertYear(year,now,{historical=false}={}){
 export function budgetQuery(year,now=new Date(),options={}){
  const raw=options.items===true,decimal=options.decimal===true;
  if(raw&&decimal)throw Error('outside_scope');
- const detail=options.detail===true||raw;
+ const natureDetail=options.natureDetail===true;
+ if(natureDetail&&raw)throw Error('outside_scope');
+ const detail=options.detail===true||raw||natureDetail;
  assertYear(year,now,detail?{}:options);
  const fields=Object.entries(METRICS);
- const dimensions=detail?DETAIL_DIMENSIONS:[];
+ const dimensions=natureDetail?NATURE_DETAIL_DIMENSIONS:detail?DETAIL_DIMENSIONS:[];
  const groups=dimensions.map(d=>'?'+d+'Code');
  const expression=k=>decimal?'xsd:decimal(?'+k+')':'?'+k;
  const select=raw?['SELECT ?i ?data '+groups.join(' ')+' '+fields.map(([k])=>'?'+k).join(' ')]:
@@ -40,7 +44,7 @@ export function budgetQuery(year,now=new Date(),options={}){
  ...fields.map(([k,p])=>' OPTIONAL { ?i loa:'+p+' ?'+k+' . }'),
  ...dimensions.map(d=>' OPTIONAL { ?i loa:'+SIOP_CLASSIFICATION_PREDICATES[d]+' ?'+d+'Node . ?'+d+'Node loa:codigo ?'+d+'Code . }'),
  raw?'} } LIMIT '+(ITEM_PROBE_LIMIT+1):
- '} } GROUP BY ?data'+(groups.length?' '+groups.join(' '):'')+' LIMIT '+(detail?DETAIL_LIMIT+1:2)
+ '} } GROUP BY ?data'+(groups.length?' '+groups.join(' '):'')+' LIMIT '+(natureDetail?NATURE_DETAIL_LIMIT+1:detail?DETAIL_LIMIT+1:2)
  ].join('\n');
 }
 function count(v){
