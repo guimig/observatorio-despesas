@@ -202,8 +202,8 @@ function renderBudgetBridge(){
  host.hidden=!scope;
  if(!scope)return;
  $('document-budget-bridge-description').textContent='Exercício '+scope.year+' · '+scope.groups+' combinação(ões) exata(s) SIOP · '+
-  Object.entries(scope.codes).map(([d,values])=>BUDGET_DIMENSIONS[d]+': '+values.join(', ')).join(' · ')+
-  '. Classificação direta do documento; mesmo ano do ID e da listagem. Outros filtros podem restringir este recorte. Não representa execução financeira atribuída ao orçamento.';
+  Object.entries(scope.codes).map(([d,values])=>(BUDGET_DIMENSIONS[d]||d.toUpperCase())+': '+values.join(', ')).join(' · ')+
+  '. Classificação direta do documento; mesmo ano do ID e da listagem.'+(scope.natureDimension==='nd6'?' Elemento 00 excluído da correspondência ND6.':'')+' Outros filtros podem restringir este recorte. Não representa execução financeira atribuída ao orçamento.';
 }
 function navigateTo(route) {
   const url = new URL(location.href);
