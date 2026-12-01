@@ -32,7 +32,8 @@ export function planClassificationReview(months,{now=new Date(),batch=6,exclude=
  const rotate=(set,n)=>{const all=[...set].sort(),offset=all.length?(slot*Math.max(1,n))%all.length:0;return all.slice(offset).concat(all.slice(0,offset));};
  const reserved=Math.floor(batch/2);
  const preferred=rotate(priority,reserved).slice(0,reserved);
- const rest=rotate(keys,batch).filter(k=>!preferred.includes(k));
+ const general=new Set([...keys].filter(k=>!priority.has(k)));
+ const rest=[...rotate(general,batch-reserved),...rotate(priority,batch).filter(k=>!preferred.includes(k))];
  return [...preferred,...rest].slice(0,batch).map(key=>{
   const [date,phase]=key.split('/');return {date,phase:Number(phase)};
  });
@@ -69,6 +70,7 @@ export function applyClassificationPatch(month,patch,{now=new Date(),state}={}){
   if(status==='complete_recovered')ndRecovered++;
   if(status==='conflict_preserved')ndConflicts++;
   if(Object.keys(merged).length)doc.nature=merged;
+  else delete doc.nature;
   const material=before!==JSON.stringify(doc.nature||{});
   if(needsClassification(doc)){
    if(!state||material||!doc.natureCheckedAt)doc.natureCheckedAt=today;
