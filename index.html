@@ -255,9 +255,9 @@
           </div>
           <div id="budget-institutional-metrics" class="budget-history-metrics"></div>
           <div id="budget-detail-results" hidden>
-            <div class="section-heading budget-detail-heading"><div><h2>Distribuição dos valores</h2><p class="helper">Agrupamentos alternativos das mesmas despesas; não somar dimensões entre si.</p></div></div>
+            <div class="section-heading budget-detail-heading"><div><h2>Distribuição dos valores</h2><p class="helper">Agrupamentos alternativos das mesmas despesas; não somar dimensões entre si. Para comparar dotação e execução por natureza, utilize ND4. A ND6 é destinada à execução.</p></div></div>
             <div class="filter-grid budget-detail-controls">
-              <label class="filter"><span>Agrupar por</span><select id="budget-detail-group"><option value="group">GND</option><option value="action">Ação orçamentária</option><option value="program">Programa</option><option value="combination">Combinação ação / programa / GND</option></select></label>
+              <label class="filter"><span>Agrupar por</span><select id="budget-detail-group"><option value="group">GND</option><option value="action">Ação orçamentária</option><option value="program">Programa</option><option value="combination">Combinação ação / programa / GND</option><option value="nd4" disabled>ND4 · categoria / GND / modalidade</option><option value="nd6" disabled>ND6 · execução por natureza</option></select></label>
               <label class="filter"><span>Ordenar e destacar</span><select id="budget-detail-metric"><option value="committed">Empenhado</option><option value="initial">Dotação inicial</option><option value="updated">Dotação atualizada</option><option value="liquidated">Liquidado</option><option value="paid">Pago</option></select></label>
             </div>
             <p id="budget-detail-note" class="helper"></p>
