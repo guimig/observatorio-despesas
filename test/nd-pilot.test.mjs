@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {auditNdPilot} from '../src/audit-nd-pilot.mjs';
-import {buildNdPilot,createNdPilotSession,formatNdCents} from '../assets/nd-pilot.js';
+import {buildNdPilot,createNdPilotSession,formatNdCents,selectNdMovementScope} from '../assets/nd-pilot.js';
 import {auditExpenseNature} from '../src/audit-expense-nature.mjs';
 const today='2026-03-01';
 const nature={economicCategory:'3 - Corrente',group:'3 - ODC',applicationMode:'90 - Direta',element:'39 - Serviços'};
@@ -80,7 +80,7 @@ test('auditoria real mede paridade e nao registra identificadores ou valores',()
  byNe:new Map(Object.entries(f.month.itemsByDocument).map(([id,items])=>[id,{items}])),observations:new Map()};
  const natureAudit=auditExpenseNature({index,today});
  const r=auditNdPilot({months:f.months,natureAudit,today});
- assert.equal(r.parity,true);assert.equal(r.conservation,true);assert.equal(r.eligible,1);
+ assert.equal(r.parity,true);assert.equal(r.conservation,true);assert.equal(r.scopedMovementConservation,true);assert.equal(r.eligible,1);
  assert.equal(r.evaluatedIdentities,3);assert.equal(r.newEligibilityChecksOnYearQueries,0);
  assert.equal(r.publishedMonths,2);assert.ok(r.compactJsonBytes>0);
  assert.ok(r.timing.coldMs>=0);assert.ok(r.timing.warmYearQueriesMs>=0);
@@ -88,4 +88,39 @@ test('auditoria real mede paridade e nao registra identificadores ou valores',()
  assert.ok(!JSON.stringify(r).includes('referenceCents'));
  assert.throws(()=>auditNdPilot({months:f.months,natureAudit:{years:[]},today}));
  assert.equal(auditNdPilot({months:[],natureAudit,today}).parity,null);
+});
+
+test('série mensal ND permite recorte combinado por exercício da NE e código, inclusive movimentos interanuais',()=>{
+ const f=fixture();
+ const b=ne(8,{id:'158459000012026NE000008',date:'2026-01-03',cents:200});
+ const c=ne(9,{cents:70,nature:{...nature,element:'30 - Material'}});
+ f.month.documents.push(c);f.month.itemsByDocument[c.id]=[item(1,'01',70,[m('2025-01-02','original',70)])];
+ f.later.documents.push(b);f.later.itemsByDocument={[b.id]:[item(1,'01',200,[m('2026-01-03','original',200)])]};
+ f.entries.push({doc:b,data:f.later},{doc:c,data:f.month});
+ const session=createNdPilotSession(f),r=session.run({entries:f.entries});
+ assert.equal(r.eligible,3);assert.equal(r.groups.length,3);
+ const before=session.stats().evaluatedIdentities;
+ assert.deepEqual(selectNdMovementScope(r).months,r.months);
+ const byCode=selectNdMovementScope(r,{code:'339039'});
+ assert.equal(byCode.groups,2);assert.equal(byCode.commitments,2);
+ assert.deepEqual(byCode.months.map(v=>[v.month,v.netMovement]),[['2025-01',90n],['2025-02',30n],['2026-01',180n]]);
+ const byYear=selectNdMovementScope(r,{year:'2025'});
+ assert.equal(byYear.commitments,2);
+ assert.deepEqual(byYear.months.map(v=>[v.month,v.netMovement]),[['2025-01',160n],['2025-02',30n],['2026-01',-20n]]);
+ const both=selectNdMovementScope(r,{year:2025,code:'339039'});
+ assert.equal(both.commitments,1);assert.equal(both.months[2].priorYearCancellation,20n);
+ assert.equal(both.months[2].netMovement,-20n);
+ assert.equal(both.months.reduce((n,m)=>n+m.netMovement,0n),100n);
+ assert.deepEqual(selectNdMovementScope(r,{year:'2026',code:'339030'}),{status:'empty',groups:0,commitments:0,months:[]});
+ assert.deepEqual(selectNdMovementScope({status:'item_filter_active'}),{status:'unavailable',months:[]});
+ assert.equal(session.stats().evaluatedIdentities,before);
+});
+test('seleção mensal não cria meses ausentes e mantém movimentos de valor zero observados',()=>{
+ const f=fixture();
+ f.items[0].movements.push(m('2025-05-01','reinforcement',0));
+ const r=buildNdPilot(f),scope=selectNdMovementScope(r,{code:'339039'});
+ assert.equal(scope.status,'available');
+ assert.equal(scope.months.find(v=>v.month==='2025-05').netMovement,0n);
+ assert.equal(scope.months.some(v=>v.month==='2025-04'),false);
+ assert.equal(scope.months.reduce((n,m)=>n+m.netMovement,0n),r.groups[0].updated);
 });

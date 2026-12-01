@@ -1,7 +1,7 @@
 /** Piloto ND: a consulta seleciona NEs inteiras; movimentos pertencem
  * ao histórico dessas NEs, não à janela de listagem. Sem NDD monetária. */
 import {natureMonetaryEligibility} from './nature-monetary-eligibility.js';
-import {createNatureAggregationExperiment} from './nature-aggregation.js';
+import {createNatureAggregationExperiment,rollupNdMovementMonths} from './nature-aggregation.js';
 import {ITEM_NATURE_DIMENSIONS} from './budget-classification.js';
 
 const NE=/^158459\d{5}20\d{2}NE\d{6}$/;
@@ -78,6 +78,16 @@ export function createNdPilotSession({months=[],expectedMonths=[],today}={}){
 export function buildNdPilot(options={}){
  const blocked=block(options);
  return blocked?unavailable(blocked):createNdPilotSession(options).run(options);
+}
+
+/** Recorte local do histórico já elegível. O exercício é o da identidade
+ * da NE, e não o ano do movimento. Não refaz gates nem amplia a população. */
+export function selectNdMovementScope(result,{year='all',code='all'}={}){
+ if(result?.status!=='available')return {status:'unavailable',months:[]};
+ const groups=result.groups.filter(g=>(year==='all'||g.year===String(year))&&(code==='all'||g.code===code));
+ if(!groups.length)return {status:'empty',groups:0,commitments:0,months:[]};
+ return {status:'available',groups:groups.length,commitments:groups.reduce((n,g)=>n+g.members.length,0),
+  months:rollupNdMovementMonths(groups)};
 }
 
 /** Formatação sem conversão dos centavos agregados para Number. */
