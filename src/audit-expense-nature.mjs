@@ -2,7 +2,7 @@
 import {ND_COMPONENTS,documentNature,itemSubelement,candidateDetailedNature} from '../assets/expense-nature.js';
 import {observedCode,itemNatureCatalogStatus} from '../assets/budget-classification.js';
 import {createNatureAggregationExperiment} from './expense-nature-aggregation-experiment.mjs';
-import {natureMonetaryEligibility,ndRecoveryCohort} from '../assets/nature-monetary-eligibility.js';
+import {natureMonetaryEligibility,ndRecoveryCohort,ndReferenceOnly} from '../assets/nature-monetary-eligibility.js';
 import {FIRST_YEAR,inScopeNe} from './collection-scope.mjs';
 
 const DOC=/^158459\d{5}(20\d{2})[A-Z]{2}\d{6}$/;
@@ -71,7 +71,7 @@ function recordNdRecovery(preflight,nd,ndBlockers){
  inc(r.blockerCombinations,[...new Set(ndBlockers)].sort().join('+')||'none');
 }
 const emptyItems=()=>({commitments:0,catalog:{},nddByCommitment:{},items:0,subelement:{},candidate:{},
- subelementLabelPresent:0,itemValues:{},catalogValueEvidence:{},distinctCandidateCodes:0,monetaryPreflight:{commitments:0,historyStatus:{},referenceComparison:{},classificationStatus:{},technicalCandidates:0,technicalCandidateItems:0,ndTechnicalCandidates:0,ndTechnicalCandidateItems:0,operationCounts:{},ndOperationCounts:{},excludedReasons:{},ndExcludedReasons:{},ndRecovery:{cohorts:{},blockerCombinations:{}}}});
+ subelementLabelPresent:0,itemValues:{},catalogValueEvidence:{},distinctCandidateCodes:0,monetaryPreflight:{commitments:0,historyStatus:{},referenceComparison:{},classificationStatus:{},technicalCandidates:0,technicalCandidateItems:0,ndTechnicalCandidates:0,ndTechnicalCandidateItems:0,operationCounts:{},ndOperationCounts:{},excludedReasons:{},ndExcludedReasons:{},ndRecovery:{cohorts:{},blockerCombinations:{},referenceOnly:{commitments:0,comparison:{},meaning:{},chronologyReason:{}}}}});
 
 export function auditExpenseNature({index,dictionaries=[],years=[],today}){
  const experiment=createNatureAggregationExperiment();
@@ -152,6 +152,13 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
    inc(preflight.classificationStatus,classification);
   }
   recordNdRecovery(preflight,nd,ndBlockers);
+  if(ndReferenceOnly({nd,ndBlockers})){
+   const r=preflight.ndRecovery.referenceOnly;
+   r.commitments++;
+   inc(r.comparison,evidence.comparison);
+   inc(r.meaning,evidence.meaning);
+   inc(r.chronologyReason,evidence.chronologyReason);
+  }
   for(const b of ndBlockers)inc(preflight.ndExcludedReasons,b);
   for(const b of nddBlockers)inc(preflight.excludedReasons,b);
   if(!ndBlockers.length){
@@ -183,7 +190,9 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
   const total=o=>Object.values(o).reduce((n,v)=>n+v,0);
   if(total(recovery.cohorts)!==p.commitments||total(recovery.blockerCombinations)!==p.commitments||
      (recovery.cohorts.eligible||0)!==p.ndTechnicalCandidates||
-     (recovery.blockerCombinations.none||0)!==p.ndTechnicalCandidates)
+     (recovery.blockerCombinations.none||0)!==p.ndTechnicalCandidates||
+     recovery.referenceOnly.commitments!==(recovery.blockerCombinations.reference_not_confirmed||0)||
+     ['comparison','meaning','chronologyReason'].some(k=>total(recovery.referenceOnly[k])!==recovery.referenceOnly.commitments))
    throw Error('ND recovery cohort coverage mismatch');
   row.siop??={status:'dictionary_unavailable'};
   return row;
