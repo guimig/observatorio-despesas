@@ -49,7 +49,7 @@ export async function refreshNarratives({
     commitmentDates:commitmentPlan.length,otherDocumentDates:otherPlan.length,
     reviewedNotices:0,reviewedContracts:0,
     reviewedCommitmentDates:0,reviewedOtherDocumentDates:0,failures:0};
-  if(classificationDays)Object.assign(report,{classificationDates:classificationPlan.length,reviewedClassificationDates:0,classifiedDocuments:0,classificationSkipped:0});
+  if(classificationDays)Object.assign(report,{classificationDates:classificationPlan.length,reviewedClassificationDates:0,classifiedDocuments:0,classificationSkipped:0,ndRecovered:0,ndConflicts:0});
   if(dryRun)return report;
   let nextNotices=notices,nextContracts=contracts;
   for(const item of noticePlan){
@@ -114,6 +114,8 @@ export async function refreshNarratives({
       if(outcome.changed)await atomicJson(path,outcome.data);
       report.reviewedClassificationDates++;report.classifiedDocuments+=outcome.updated;
       report.classificationSkipped+=outcome.skipped;
+       report.ndRecovered+=outcome.ndRecovered;
+       report.ndConflicts+=outcome.ndConflicts;
     }catch{report.failures++;}
   }
   await validatePublishedData(root);

@@ -3,6 +3,7 @@ import { readFile, writeFile, mkdir, rename, readdir, unlink } from 'node:fs/pro
 import { join } from 'node:path';
 import { assertPublicSafe } from './privacy.mjs';
 import { UG, CGU_NATURE_FIELDS } from './cgu.mjs';
+import {mergeNatureNdFields} from '../assets/expense-nature.js';
 import { publicItemDescription } from './enrich-cgu.mjs';
 import {publicNarrativeText} from './public-narrative.mjs';
 import {officialDecimal,movementClass} from './item-movements.mjs';
@@ -368,7 +369,7 @@ export function mergeMonth(existing, month, patches, now = new Date(), {commitme
            doc.nature?.[key]!==undefined&&doc.nature[key]!==prior[key])){
           delete prior.budgetPlan;delete prior.locator;delete prior.subtitle;
         }
-        doc.nature={...prior,...doc.nature};
+        doc.nature=mergeNatureNdFields(old.nature,doc.nature,{...prior,...doc.nature},{date:doc.date}).nature;
       }
       if(old?.relatedIds!==undefined&&old.phase===doc.phase&&old.date===doc.date&&doc.relatedIds===undefined)
         doc.relatedIds=structuredClone(old.relatedIds);
