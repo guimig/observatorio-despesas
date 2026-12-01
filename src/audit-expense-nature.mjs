@@ -1,6 +1,7 @@
 /** ND/NDD: cobertura do acervo, somente contagens. Nenhuma atribuição ou valor publicado. */
 import {ND_COMPONENTS,documentNature,itemSubelement,candidateDetailedNature} from '../assets/expense-nature.js';
 import {observedCode,itemNatureCatalogStatus} from '../assets/budget-classification.js';
+import {createNatureAggregationExperiment} from './expense-nature-aggregation-experiment.mjs';
 import {commitmentValueEvidence} from '../assets/siafi-movement-reconciliation.js';
 import {FIRST_YEAR,inScopeNe} from './collection-scope.mjs';
 
@@ -16,6 +17,7 @@ const emptyItems=()=>({commitments:0,catalog:{},nddByCommitment:{},items:0,subel
  subelementLabelPresent:0,itemValues:{},catalogValueEvidence:{},distinctCandidateCodes:0,monetaryPreflight:{commitments:0,historyStatus:{},referenceComparison:{},classificationStatus:{},technicalCandidates:0,technicalCandidateItems:0,ndTechnicalCandidates:0,ndTechnicalCandidateItems:0,operationCounts:{},ndOperationCounts:{},excludedReasons:{},ndExcludedReasons:{}}});
 
 export function auditExpenseNature({index,dictionaries=[],years=[],today}){
+ const experiment=createNatureAggregationExperiment();
  const byYear=new Map(),excluded={invalid_identity:0,before_cutoff:0,invalid_listing:0};
  function get(year){
   if(!byYear.has(year))byYear.set(year,{year,phases:Object.fromEntries(PHASES.map(p=>[p,emptyPhase()])),
@@ -111,6 +113,7 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
    preflight.technicalCandidates++;
    preflight.technicalCandidateItems+=items.length;
   }
+  if(!ndBlockers.length)experiment.observeEligible({doc,nd,items,evidence,nddEligible:!nddBlockers.length});
   // Tipos e aritmética já conferidos por commitmentValueEvidence.
   if(!ndBlockers.length||!nddBlockers.length)for(const item of items)for(const m of item.movements){
    const key=m.type==='original'?'initial':(m.date.slice(0,4)===String(year)?'issue_year_':'prior_year_')+m.type;
@@ -120,6 +123,9 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
  }
  const rows=[...byYear.values()].sort((a,b)=>a.year-b.year).map(({_codes,...row})=>{
   row.ndd.distinctCandidateCodes=_codes.size;
+  row.ndd.aggregationExperiment=experiment.summarizeYear(row.year);
+  const e=row.ndd.aggregationExperiment,p=row.ndd.monetaryPreflight;
+  if(e.nd.commitments!==p.ndTechnicalCandidates||e.nd.items!==p.ndTechnicalCandidateItems||e.ndd.commitments!==p.technicalCandidates||e.ndd.items!==p.technicalCandidateItems)throw Error('Nature aggregation coverage mismatch');
   row.siop??={status:'dictionary_unavailable'};
   return row;
  });
