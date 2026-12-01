@@ -1,6 +1,7 @@
 /** ND/NDD: cobertura do acervo, somente contagens. Nenhuma atribuição ou valor publicado. */
 import {ND_COMPONENTS,documentNature,itemSubelement,candidateDetailedNature} from '../assets/expense-nature.js';
 import {observedCode,itemNatureCatalogStatus} from '../assets/budget-classification.js';
+import {commitmentValueEvidence,reconcileSiafiItem} from '../assets/siafi-movement-reconciliation.js';
 import {FIRST_YEAR,inScopeNe} from './collection-scope.mjs';
 
 const DOC=/^158459\d{5}(20\d{2})[A-Z]{2}\d{6}$/;
@@ -11,9 +12,9 @@ const amount=n=>Number.isSafeInteger(n)&&n>=0;
 const emptyPhase=()=>({documents:0,listedYearDiffers:0,nd:{},
  components:Object.fromEntries(ND_COMPONENTS.map(d=>[d,{}]))});
 const emptyItems=()=>({commitments:0,catalog:{},nddByCommitment:{},items:0,subelement:{},candidate:{},
- subelementLabelPresent:0,itemValues:{},catalogValueEvidence:{},distinctCandidateCodes:0});
+ subelementLabelPresent:0,itemValues:{},catalogValueEvidence:{},distinctCandidateCodes:0,monetaryPreflight:{commitments:0,historyStatus:{},referenceComparison:{},classificationStatus:{},technicalCandidates:0,technicalCandidateItems:0,operationCounts:{},excludedReasons:{}}});
 
-export function auditExpenseNature({index,dictionaries=[],years=[]}){
+export function auditExpenseNature({index,dictionaries=[],years=[],today}){
  const byYear=new Map(),excluded={invalid_identity:0,before_cutoff:0,invalid_listing:0};
  function get(year){
   if(!byYear.has(year))byYear.set(year,{year,phases:Object.fromEntries(PHASES.map(p=>[p,emptyPhase()])),
@@ -43,7 +44,7 @@ export function auditExpenseNature({index,dictionaries=[],years=[]}){
    inc(p.nd,'ambiguous_identity');
    for(const k of ND_COMPONENTS)inc(p.components[k],'ambiguous_identity');
    if(doc.phase===1&&inScopeNe(doc.id)){
-    y.ndd.commitments++;inc(y.ndd.catalog,'ambiguous_identity');inc(y.ndd.nddByCommitment,'catalog_unavailable');
+    y.ndd.commitments++;y.ndd.monetaryPreflight.commitments++;inc(y.ndd.monetaryPreflight.excludedReasons,'ambiguous_identity');inc(y.ndd.catalog,'ambiguous_identity');inc(y.ndd.nddByCommitment,'catalog_unavailable');
    }
    continue;
   }
@@ -56,6 +57,8 @@ export function auditExpenseNature({index,dictionaries=[],years=[]}){
   const items=index.byNe.get(doc.id)?.items;
   const status=itemNatureCatalogStatus(doc,items);
   inc(n.catalog,status);
+  const preflight=n.monetaryPreflight;preflight.commitments++;
+  if(status!=='observed_catalog')inc(preflight.excludedReasons,status);
   if(status!=='observed_catalog'){
    inc(n.nddByCommitment,'catalog_unavailable');continue;
   }
@@ -74,6 +77,31 @@ export function auditExpenseNature({index,dictionaries=[],years=[]}){
    !amount(doc.cents)||doc.amountKnown===false?'document_amount_unavailable':
    items.reduce((n,i)=>n+BigInt(i.cents),0n)===BigInt(doc.cents)?'item_sum_matches_document':'item_sum_differs';
   inc(n.catalogValueEvidence,valueStatus);
+  if(!today){inc(preflight.excludedReasons,'audit_date_unavailable');continue;}
+  const observations=index.observations?.get(doc.id)||[];
+  const evidence=commitmentValueEvidence(doc,items,observations,{today,uniqueIdentity:true});
+  inc(preflight.historyStatus,evidence.itemsStatus);
+  inc(preflight.referenceComparison,evidence.comparison);
+  const classification=candidates===items.length?'all_items_candidate':candidates?'partial_candidates':'no_candidates';
+  inc(preflight.classificationStatus,classification);
+  // Gate conservador: nenhum total parcial da NE, nenhuma atribuição a NL/NP.
+  const blockers=[];
+  if(classification!=='all_items_candidate')blockers.push('classification_incomplete');
+  if(evidence.itemsStatus!=='internally_reconciled')blockers.push('history_'+evidence.itemsStatus);
+  if(evidence.comparison!=='matching'||doc.amountKnown===false)blockers.push('reference_not_confirmed');
+  if(items.some(i=>!/^20\\d{2}-\\d{2}-\\d{2}$/.test(i.historyCheckedAt||'')||i.historyCheckedAt<evidence.referenceDate||i.historyCheckedAt>today))blockers.push('history_reference_date_unverified');
+  if(items.some(i=>(i.movements||[]).some(m=>m.date>=today||m.date>i.historyCheckedAt)))blockers.push('movement_window_unverified');
+  if(blockers.length){for(const b of blockers)inc(preflight.excludedReasons,b);continue;}
+  preflight.technicalCandidates++;
+  preflight.technicalCandidateItems+=items.length;
+  for(const item of items){
+   const r=reconcileSiafiItem(item,{commitmentYear:year});
+   if(r.status!=='reconciled')throw Error('Inconsistent item reconstruction');
+   for(const m of item.movements){
+    const key=m.type==='original'?'initial':(m.date.slice(0,4)===String(year)?'issue_year_':'prior_year_')+m.type;
+    inc(preflight.operationCounts,key);
+   }
+  }
  }
  const rows=[...byYear.values()].sort((a,b)=>a.year-b.year).map(({_codes,...row})=>{
   row.ndd.distinctCandidateCodes=_codes.size;
@@ -83,5 +111,6 @@ export function auditExpenseNature({index,dictionaries=[],years=[]}){
  return {schemaVersion:1,scope:'siafi_identity_year',years:rows,excluded,
   nddProvenance:'candidate_from_document_nd_and_item_subelement',institutionalJointNdValidated:false,
   monetaryAggregationAuthorized:false,
+  monetaryPreflightScope:'counts_only_closed_movement_days_structural_candidates',
   caution:'Contagens de classificacao estrutural; subelemento nao comprova ND individual do item. Dicionario SIOP possui dimensoes independentes. Nao atribui NDD a liquidacoes/pagamentos nem rateia valores.'};
 }
