@@ -8,42 +8,76 @@ const NE=/^158459\d{5}20\d{2}NE\d{6}$/;
 const eligibleScope=d=>d?.phase===1&&NE.test(d.id||'')&&d.id.slice(11,15)>='2024';
 const append=(map,k,v)=>{const a=map.get(k)||[];a.push(v);map.set(k,a);};
 
-export function buildNdPilot({entries=[],months=[],expectedMonths=[],filters={},phase='all',today,loading=false}={}){
- const unavailable=(status,extra={})=>({status,groups:[],months:[],...extra});
- if(ITEM_NATURE_DIMENSIONS.some(d=>filters[d]?.length))return unavailable('item_filter_active');
- if(!['all','1'].includes(String(phase)))return unavailable('phase_not_applicable');
- if(loading)return unavailable('loading');
+const unavailable=(status,extra={})=>({status,groups:[],months:[],...extra});
+function block({filters={},phase='all',loading=false}){
+ if(ITEM_NATURE_DIMENSIONS.some(d=>filters[d]?.length))return 'item_filter_active';
+ if(!['all','1'].includes(String(phase)))return 'phase_not_applicable';
+ if(loading)return 'loading';
+ return null;
+}
+
+/** Sessão efêmera vinculada a uma fotografia imutável do acervo e ao dia
+ * de conferência. Reutiliza referências e gates, nunca resultados de filtros.
+ * O chamador recria a sessão quando mudam os dados ou a data. */
+export function createNdPilotSession({months=[],expectedMonths=[],today}={}){
  const expected=new Set(expectedMonths),loaded=new Map(months.map(m=>[m.month,m]));
- if(!expected.size||expected.size!==expectedMonths.length||loaded.size!==months.length||
-    [...expected].some(m=>!loaded.has(m)))return unavailable('catalog_not_loaded',{loaded:[...expected].filter(m=>loaded.has(m)).length,expected:expected.size});
- // Somente competências do manifesto. Verificação de identidade e observações
- // usa todo o acervo publicado, não somente as NEs do resultado.
- const owners=new Map(),observations=new Map();
- for(const month of expected){
-  const m=loaded.get(month);
-  for(const d of m.documents)append(owners,d.id,{doc:d,data:m});
-  for(const o of m.commitmentObservations||[])append(observations,o.id,o);
+ const complete=expected.size>0&&expected.size===expectedMonths.length&&loaded.size===months.length&&
+  [...expected].every(m=>loaded.has(m));
+ const coverage={loaded:[...expected].filter(m=>loaded.has(m)).length,expected:expected.size};
+ let owners=null,observations=null;
+ const decisions=new Map();
+ function prepare(){
+  if(owners)return;
+  owners=new Map();observations=new Map();
+  for(const month of expected){
+   const m=loaded.get(month);
+   // Incluir todas as aparições da identidade NE, inclusive fase inconsistente.
+   for(const d of m.documents)if(NE.test(d.id||''))append(owners,d.id,{doc:d,data:m});
+   for(const o of m.commitmentObservations||[])if(NE.test(o.id||''))append(observations,o.id,o);
+  }
  }
- const experiment=createNatureAggregationExperiment(),members=new Map(),seen=new Set(),excluded={};
- let commitments=0,eligible=0,items=0;
- const exclude=reason=>{excluded[reason]=(excluded[reason]||0)+1;};
- for(const entry of entries){
-  const id=entry.doc?.id;
-  if(!eligibleScope(entry.doc)||seen.has(id))continue;
-  seen.add(id);commitments++;
+ function evaluate(id){
+  if(decisions.has(id))return decisions.get(id);
   const owner=owners.get(id)||[];
-  if(owner.length!==1||!eligibleScope(owner[0].doc)){exclude('ambiguous_identity');continue;}
-  const {doc,data}=owner[0],catalog=data.itemsByDocument?.[id];
-  const gate=natureMonetaryEligibility(doc,catalog,{today,observations:observations.get(id)||[],uniqueIdentity:true});
-  if(gate.ndBlockers.length){for(const reason of gate.ndBlockers)exclude(reason);continue;}
-  experiment.observeEligible({doc,nd:gate.nd,items:catalog,evidence:gate.evidence});
-  eligible++;items+=catalog.length;
-  append(members,doc.id.slice(11,15)+'/'+gate.nd.code,{doc,data,referenceDate:gate.evidence.referenceDate,referenceCents:gate.evidence.referenceCents});
+  let decision;
+  if(owner.length!==1||!eligibleScope(owner[0].doc))decision={blockers:['ambiguous_identity']};
+  else{
+   const {doc,data}=owner[0],catalog=data.itemsByDocument?.[id];
+   const gate=natureMonetaryEligibility(doc,catalog,{today,observations:observations.get(id)||[],uniqueIdentity:true});
+   decision=gate.ndBlockers.length?{blockers:gate.ndBlockers}:{doc,data,catalog,nd:gate.nd,evidence:gate.evidence,blockers:[]};
+  }
+  decisions.set(id,decision);return decision;
  }
- const result=experiment.readNdRows();
- const groups=result.groups.map(g=>({...g,members:members.get(g.year+'/'+g.code)||[]}));
- return {status:eligible?'available':'no_eligible_commitments',commitments,eligible,items,excluded,groups,months:result.months,
-  loaded:expected.size,expected:expected.size};
+ function run({entries=[],filters={},phase='all',loading=false}={}){
+  const blocked=block({filters,phase,loading});
+  if(blocked)return unavailable(blocked);
+  if(!complete)return unavailable('catalog_not_loaded',coverage);
+  prepare();
+  const experiment=createNatureAggregationExperiment(),members=new Map(),seen=new Set(),excluded={};
+  let commitments=0,eligible=0,items=0;
+  const exclude=reason=>{excluded[reason]=(excluded[reason]||0)+1;};
+  for(const entry of entries){
+   const id=entry.doc?.id;
+   if(!eligibleScope(entry.doc)||seen.has(id))continue;
+   seen.add(id);commitments++;
+   const decision=evaluate(id);
+   if(decision.blockers.length){for(const reason of decision.blockers)exclude(reason);continue;}
+   const {doc,data,catalog,nd,evidence}=decision;
+   experiment.observeEligible({doc,nd,items:catalog,evidence});
+   eligible++;items+=catalog.length;
+   append(members,doc.id.slice(11,15)+'/'+nd.code,{doc,data,referenceDate:evidence.referenceDate,referenceCents:evidence.referenceCents});
+  }
+  const result=experiment.readNdRows();
+  const groups=result.groups.map(g=>({...g,members:members.get(g.year+'/'+g.code)||[]}));
+  return {status:eligible?'available':'no_eligible_commitments',commitments,eligible,items,excluded,groups,months:result.months,...coverage};
+ }
+ // Somente contagem operacional, sem expor identidades ou montantes.
+ return {run,stats:()=>({evaluatedIdentities:decisions.size})};
+}
+
+export function buildNdPilot(options={}){
+ const blocked=block(options);
+ return blocked?unavailable(blocked):createNdPilotSession(options).run(options);
 }
 
 /** Formatação sem conversão dos centavos agregados para Number. */
