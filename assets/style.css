@@ -621,3 +621,16 @@ html[data-theme=dark] .budget-workspace{--history-real:#c3a9ff}
 .nd-pilot-reasons{margin:.65rem 0;font-size:.83rem}
 .nd-pilot-reasons summary{cursor:pointer}
 @media(max-width:600px){.nd-pilot-group-title{grid-template-columns:minmax(0,1fr)}.nd-pilot-group-title .budget-bar-value{text-align:left}.nd-pilot-member{display:grid;grid-template-columns:minmax(0,1fr)}}
+
+/* Comparação ND: mesma escala, valores textuais e rolagem em telas estreitas. */
+.nd-comparison{margin:1rem 0;border:1px solid var(--border);border-radius:8px;padding:.65rem;background:var(--surface)}
+.nd-comparison>summary{cursor:pointer;font-weight:680;overflow-wrap:anywhere}
+.nd-comparison-content{margin-top:.75rem;min-width:0}
+.nd-comparison-coverage{margin:.65rem 0}
+.nd-comparison-coverage .quality-metric{min-width:0;overflow-wrap:anywhere}
+.nd-comparison-chart th:first-child{min-width:125px;max-width:235px;white-space:normal;overflow-wrap:anywhere}
+.nd-comparison-chart th .small-muted{display:block;font-weight:400;white-space:normal}
+.nd-comparison-chart td.nd-comparison-cell{min-width:165px;vertical-align:top;white-space:normal}
+.nd-comparison-cell>strong,.nd-comparison-cell>.small-muted{display:block;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.nd-comparison-cell>progress{margin-top:.35rem;display:block}
+@media(max-width:600px){.nd-comparison-chart td.nd-comparison-cell{min-width:145px}}
