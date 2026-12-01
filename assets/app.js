@@ -17,7 +17,7 @@ import { auditMonth, summarizeDocumentPhases } from './quality.js?v=3';
 import { buildCommitmentTrajectories, filterCommitmentTrajectories, auditCommitmentTrajectories } from './trajectory.js';
 /** Visualização local de JSONs públicos. Não consulta APIs autenticadas. */
 import {matchesDocumentBudgetScope} from './budget-crosswalk.js';
-import {buildNdPilot} from './nd-pilot.js';
+import {createNdPilotSession} from './nd-pilot.js';
 import {renderNdPilotView} from './nd-pilot-panel.js';
 const $ = id => document.getElementById(id);
 const fmtMoney = cents => Number.isSafeInteger(cents)
@@ -651,7 +651,7 @@ function loadSiopReference(){
  })().finally(()=>{siopReferencePromise=null;});
  return siopReferencePromise;
 }
-let ndPilotLoading=false,ndPilotRequested=false,ndPilotMemo=null;
+let ndPilotLoading=false,ndPilotRequested=false,ndPilotMemo=null,ndPilotSession=null;
 function renderNdPilotCurrent(entries=null){
  const panel=$('nd-pilot-panel');
  if(!panel?.open||!state.data)return;
@@ -673,17 +673,19 @@ function renderNdPilotCurrent(entries=null){
  if(ndPilotMemo&&signature.length===ndPilotMemo.length&&signature.every((v,i)=>v===ndPilotMemo[i]))return;
  ndPilotMemo=signature;
  try{
-  const result=buildNdPilot({entries:active,months:loaded.map(m=>cache.get(m)),expectedMonths:expected,
-   filters:state.budgetSelections,phase:state.phase,today,loading:busy});
+  const snapshot=[today,state.manifest?.updated_at,expected.join(','),...loaded.map(m=>cache.get(m))];
+  const sameSnapshot=ndPilotSession&&snapshot.length===ndPilotSession.snapshot.length&&snapshot.every((v,i)=>v===ndPilotSession.snapshot[i]);
+  if(!sameSnapshot)ndPilotSession={snapshot,engine:createNdPilotSession({months:loaded.map(m=>cache.get(m)),expectedMonths:expected,today})};
+  const result=ndPilotSession.engine.run({entries:active,filters:state.budgetSelections,phase:state.phase,loading:busy});
   renderNdPilotView(host,result,{openDocument:showDocument});
  }catch{
-  ndPilotMemo=null;
+  ndPilotMemo=null;ndPilotSession=null;
   host.replaceChildren(element('p','helper','Não foi possível conferir a conservação monetária. Nenhum valor foi exibido.'));
  }
 }
 async function loadNdPilot(){
  if(ndPilotLoading||state.loadingHistory||state.loadingMonth||itemNatureFiltersActive()||!['all','1'].includes(state.phase))return;
- ndPilotRequested=true;ndPilotMemo=null;ndPilotLoading=true;
+ ndPilotRequested=true;ndPilotMemo=null;ndPilotSession=null;ndPilotLoading=true;
  renderNdPilotCurrent();
  try{
   const missing=(state.manifest?.months||[]).filter(m=>!cache.has(m));
