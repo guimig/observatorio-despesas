@@ -60,3 +60,28 @@ test('coleta ordinaria nao compoe ND de fragmentos de consultas diferentes',()=>
  assert.equal(next.documents[0].nature.group,'3');
  assert.equal(next.documents[0].nature.applicationMode,undefined);
 });
+
+test('prioridade por densidade preserva NEs com itens, revisao geral e teto do lote',()=>{
+ const ndPartial={group:'3',element:'39'},ndComplete={economicCategory:'3',group:'3',applicationMode:'90',element:'39'};
+ const make=(n,date,phase,nature,extra={})=>({id:'158459264222024'+(phase===1?'NE':phase===2?'NS':'OB')+String(n).padStart(6,'0'),date,phase,cents:100,nature,...extra});
+ const a=make(1,'2024-05-01',1,ndPartial,{itemsDetailVersion:2}),b=make(2,'2024-05-02',1,ndPartial,{itemsDetailVersion:2});
+ const dense=Array.from({length:7},(_,i)=>make(i+10,'2024-05-03',3,ndPartial));
+ const stale=dense.map((d,i)=>({...d,id:make(i+30,'2024-05-04',3,ndPartial).id,date:'2024-05-04',natureCheckedAt:'2026-11-25'}));
+ const general=make(50,'2024-05-05',2,ndComplete);
+ const sparse=make(51,'2024-05-06',2,ndPartial);
+ const month={month:'2024-05',documents:[a,b,...dense,...stale,general,sparse],
+  itemsByDocument:{[a.id]:[{seq:1,sub:'01'}],[b.id]:[{seq:1,sub:'01'}]}};
+ let report;
+ const plan=planClassificationReview([month],{now,batch:4,report:r=>{report=r;}});
+ assert.equal(plan.length,4);assert.equal(new Set(plan.map(t=>t.date+'/'+t.phase)).size,4);
+ assert.deepEqual(new Set(plan.slice(0,2).map(t=>t.date)),new Set([a.date,b.date]));
+ assert.deepEqual(plan[2],{date:'2024-05-03',phase:3});
+ assert.ok([general.date,sparse.date].includes(plan[3].date));
+ assert.equal(report.selectedNdPriorityDates,2);assert.equal(report.selectedDensityDates,1);
+ assert.equal(report.byPhase[3].ndPendingDocuments,7);
+ assert.ok(report.selectedNdPendingDocuments>=9);
+ assert.ok(!JSON.stringify(report).includes(a.id));
+ const excluded=planClassificationReview([month],{now,batch:4,exclude:['2024-05-03/3']});
+ assert.ok(!excluded.some(t=>t.date==='2024-05-03'||t.date==='2024-05-04'));
+ assert.equal(planClassificationReview([month],{now,batch:2}).length,2);
+});

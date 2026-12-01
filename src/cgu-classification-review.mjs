@@ -11,10 +11,10 @@ const DAY=86400000;
 export function needsClassification(doc){
  return TARGET.some(key=>!doc.nature?.[key])||['missing','partial'].includes(documentNature(doc).status);
 }
-export function planClassificationReview(months,{now=new Date(),batch=6,exclude=[],state={}}={}){
+export function planClassificationReview(months,{now=new Date(),batch=6,exclude=[],state={},report=()=>{}}={}){
  if(!Array.isArray(months)||!Number.isSafeInteger(batch)||batch<0||batch>12)throw Error('Lote classificacao invalido');
- if(!batch)return [];
- const today=currentDateInBrazil(now),excluded=new Set(exclude),keys=new Set(),priority=new Set();
+ if(!batch){report({selectedDates:0,selectedNdPriorityDates:0,selectedDensityDates:0,selectedNdPendingDocuments:0,byPhase:{}});return [];}
+ const today=currentDateInBrazil(now),excluded=new Set(exclude),keys=new Set(),priority=new Set(),ndPending=new Map();
  for(const month of months){
   if(!inScopeMonth(month.month))continue;
   for(const doc of month.documents||[]){
@@ -23,9 +23,14 @@ export function planClassificationReview(months,{now=new Date(),batch=6,exclude=
    const stamp=effectiveDay(doc.natureCheckedAt,state[classificationKey(doc)],now);
    if(stamp&&now.getTime()-Date.parse(stamp+'T00:00:00Z')<90*DAY)continue;
    keys.add(key);
+   const incompleteNd=['missing','partial'].includes(documentNature(doc).status);
+   if(incompleteNd){
+    if(!ndPending.has(key))ndPending.set(key,new Set());
+    ndPending.get(key).add(doc.id);
+   }
    if(doc.phase===1&&inScopeNe(doc.id)&&doc.itemsDetailVersion===2&&
      Array.isArray(month.itemsByDocument?.[doc.id])&&month.itemsByDocument[doc.id].length&&
-     ['missing','partial'].includes(documentNature(doc).status))priority.add(key);
+     incompleteNd)priority.add(key);
   }
  }
  const slot=Math.floor(now.getTime()/(12*3600000));
@@ -33,8 +38,24 @@ export function planClassificationReview(months,{now=new Date(),batch=6,exclude=
  const reserved=Math.floor(batch/2);
  const preferred=rotate(priority,reserved).slice(0,reserved);
  const general=new Set([...keys].filter(k=>!priority.has(k)));
- const rest=[...rotate(general,batch-reserved),...rotate(priority,batch).filter(k=>!preferred.includes(k))];
- return [...preferred,...rest].slice(0,batch).map(key=>{
+ // Reservar no máximo um quarto do lote à densidade de ND incompleta;
+ // a outra parcela geral permanece rotativa, inclusive sem ganho em ND.
+ const density=rotate(general,Math.max(1,Math.floor(batch/4)))
+  .filter(k=>ndPending.has(k)).sort((a,b)=>ndPending.get(b).size-ndPending.get(a).size)
+  .slice(0,Math.floor(batch/4));
+ const denseSet=new Set(density);
+ const rest=[...rotate(general,batch-reserved).filter(k=>!denseSet.has(k)),...rotate(priority,batch).filter(k=>!preferred.includes(k))];
+ const selected=[...preferred,...density,...rest].slice(0,batch),byPhase={},pendingIds=new Set();
+ for(const key of selected){
+  const phase=key.split('/')[1],stats=byPhase[phase]??={dates:0,ndPendingDocuments:0};
+  stats.dates++;
+  const ids=ndPending.get(key)||[];
+  for(const id of ids)pendingIds.add(id);
+  stats.ndPendingDocuments+=ndPending.get(key)?.size||0;
+ }
+ report({selectedDates:selected.length,selectedNdPriorityDates:preferred.length,selectedDensityDates:density.length,
+  selectedNdPendingDocuments:pendingIds.size,byPhase});
+ return selected.map(key=>{
   const [date,phase]=key.split('/');return {date,phase:Number(phase)};
  });
 }
