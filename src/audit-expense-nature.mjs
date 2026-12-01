@@ -13,6 +13,35 @@ const inc=(o,k)=>{o[k]=(o[k]||0)+1;};
 const amount=n=>Number.isSafeInteger(n)&&n>=0;
 const emptyPhase=()=>({documents:0,listedYearDiffers:0,nd:{},
  components:Object.fromEntries(ND_COMPONENTS.map(d=>[d,{}]))});
+// Coerência interna de descrições, não uma tabela oficial CONNATSOF.
+// Normalizar somente acentos, caixa e espaços; não inferir sinônimos.
+const normalizedDescription=value=>typeof value==='string'?
+ value.normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase('pt-BR').trim().replace(/\s+/g,' '):'';
+function describeCandidate(groups,code,item){
+ let g=groups.get(code);
+ if(!g){g={items:0,commitments:0,describedItems:0,technicalItems:0,labels:new Set()};groups.set(code,g);}
+ g.items++;
+ const label=normalizedDescription(item.subdesc);
+ if(label){g.labels.add(label);g.describedItems++;}
+}
+function summarizeDescriptionEvidence(groups){
+ const statuses={},review=[];
+ let items=0,technicalItems=0;
+ for(const [code,g] of groups){
+  const status=code.slice(4,6)==='00'?'parent_element_unspecified':
+   g.labels.size>1?'description_variants':!g.labels.size?'missing_description':
+   g.describedItems<g.items?'partial_description':g.commitments<2?'single_commitment_description':'repeated_description';
+  const bucket=statuses[status]??={codes:0,items:0,technicalItems:0};
+  bucket.codes++;bucket.items+=g.items;bucket.technicalItems+=g.technicalItems;
+  items+=g.items;technicalItems+=g.technicalItems;
+  if(['parent_element_unspecified','description_variants','missing_description','partial_description'].includes(status))
+   review.push({code,status,items:g.items,commitments:g.commitments,describedItems:g.describedItems,descriptionVariants:g.labels.size,technicalItems:g.technicalItems});
+ }
+ review.sort((a,b)=>b.technicalItems-a.technicalItems||b.items-a.items||a.code.localeCompare(b.code));
+ return {scope:'identity_year_and_full_candidate_code',codes:groups.size,items,technicalItems,statuses,
+  reviewCodes:review.slice(0,20),omittedReviewCodes:Math.max(0,review.length-20),
+  independentReferenceValidated:false,monetaryAggregationAuthorized:false};
+}
 const emptyItems=()=>({commitments:0,catalog:{},nddByCommitment:{},items:0,subelement:{},candidate:{},
  subelementLabelPresent:0,itemValues:{},catalogValueEvidence:{},distinctCandidateCodes:0,monetaryPreflight:{commitments:0,historyStatus:{},referenceComparison:{},classificationStatus:{},technicalCandidates:0,technicalCandidateItems:0,ndTechnicalCandidates:0,ndTechnicalCandidateItems:0,operationCounts:{},ndOperationCounts:{},excludedReasons:{},ndExcludedReasons:{}}});
 
@@ -21,7 +50,7 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
  const byYear=new Map(),excluded={invalid_identity:0,before_cutoff:0,invalid_listing:0};
  function get(year){
   if(!byYear.has(year))byYear.set(year,{year,phases:Object.fromEntries(PHASES.map(p=>[p,emptyPhase()])),
-   ndd:emptyItems(),_codes:new Set(),siop:null});
+   ndd:emptyItems(),_descriptions:new Map(),siop:null});
   return byYear.get(year);
  }
  for(const year of years.map(Number))if(Number.isInteger(year)&&year>=FIRST_YEAR)get(year);
@@ -65,17 +94,22 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
   if(status!=='observed_catalog'){
    inc(n.nddByCommitment,'catalog_unavailable');continue;
   }
-  const codes=new Set();let candidates=0;
+  const candidateCounts=new Map();let candidates=0;
   for(const item of items){
    n.items++;
    const sub=itemSubelement(item),candidate=candidateDetailedNature(nd,item);
    inc(n.subelement,sub.status);inc(n.candidate,candidate.status);
    if(typeof item.subdesc==='string'&&item.subdesc.trim())n.subelementLabelPresent++;
    inc(n.itemValues,amount(item.cents)?'known':'unavailable');
-   if(candidate.code){candidates++;codes.add(candidate.code);y._codes.add(candidate.code);}
+   if(candidate.code){
+    candidates++;
+    describeCandidate(y._descriptions,candidate.code,item);
+    candidateCounts.set(candidate.code,(candidateCounts.get(candidate.code)||0)+1);
+   }
   }
+  for(const code of candidateCounts.keys())y._descriptions.get(code).commitments++;
   inc(n.nddByCommitment,candidates===0?'no_candidates':candidates!==items.length?'partial_candidates':
-   codes.size===1?'all_items_single_candidate':'all_items_multiple_candidates');
+   candidateCounts.size===1?'all_items_single_candidate':'all_items_multiple_candidates');
   const valueStatus=items.some(i=>!amount(i.cents))?'item_amount_unavailable':
    !amount(doc.cents)||doc.amountKnown===false?'document_amount_unavailable':
    items.reduce((n,i)=>n+BigInt(i.cents),0n)===BigInt(doc.cents)?'item_sum_matches_document':'item_sum_differs';
@@ -97,6 +131,7 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
   if(!nddBlockers.length){
    preflight.technicalCandidates++;
    preflight.technicalCandidateItems+=items.length;
+   for(const [code,count] of candidateCounts)y._descriptions.get(code).technicalItems+=count;
   }
   if(!ndBlockers.length)experiment.observeEligible({doc,nd,items,evidence,nddEligible:!nddBlockers.length});
   // Tipos e aritmética já conferidos por commitmentValueEvidence.
@@ -106,8 +141,11 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
    if(!nddBlockers.length)inc(preflight.operationCounts,key);
   }
  }
- const rows=[...byYear.values()].sort((a,b)=>a.year-b.year).map(({_codes,...row})=>{
-  row.ndd.distinctCandidateCodes=_codes.size;
+ const rows=[...byYear.values()].sort((a,b)=>a.year-b.year).map(({_descriptions,...row})=>{
+  row.ndd.distinctCandidateCodes=_descriptions.size;
+  const descriptionEvidence=summarizeDescriptionEvidence(_descriptions);
+  if(descriptionEvidence.codes!==row.ndd.distinctCandidateCodes||descriptionEvidence.items!==(row.ndd.candidate.derived_candidate||0)||descriptionEvidence.technicalItems!==row.ndd.monetaryPreflight.technicalCandidateItems)throw Error('NDD description evidence coverage mismatch');
+  row.ndd.descriptionEvidence=descriptionEvidence;
   row.ndd.aggregationExperiment=experiment.summarizeYear(row.year);
   const e=row.ndd.aggregationExperiment,p=row.ndd.monetaryPreflight;
   if(e.nd.commitments!==p.ndTechnicalCandidates||e.nd.items!==p.ndTechnicalCandidateItems||e.ndd.commitments!==p.technicalCandidates||e.ndd.items!==p.technicalCandidateItems)throw Error('Nature aggregation coverage mismatch');
