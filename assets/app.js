@@ -17,6 +17,8 @@ import { auditMonth, summarizeDocumentPhases } from './quality.js?v=3';
 import { buildCommitmentTrajectories, filterCommitmentTrajectories, auditCommitmentTrajectories } from './trajectory.js';
 /** Visualização local de JSONs públicos. Não consulta APIs autenticadas. */
 import {matchesDocumentBudgetScope} from './budget-crosswalk.js';
+import {buildNdPilot} from './nd-pilot.js';
+import {renderNdPilotView} from './nd-pilot-panel.js';
 const $ = id => document.getElementById(id);
 const fmtMoney = cents => Number.isSafeInteger(cents)
   ? new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100)
@@ -649,11 +651,57 @@ function loadSiopReference(){
  })().finally(()=>{siopReferencePromise=null;});
  return siopReferencePromise;
 }
+let ndPilotLoading=false,ndPilotRequested=false,ndPilotMemo=null;
+function renderNdPilotCurrent(entries=null){
+ const panel=$('nd-pilot-panel');
+ if(!panel?.open||!state.data)return;
+ const expected=state.manifest?.months||[];
+ const loaded=expected.filter(m=>cache.has(m));
+ const busy=ndPilotLoading||state.loadingHistory||state.loadingMonth;
+ const blocked=itemNatureFiltersActive()||!['all','1'].includes(state.phase);
+ const button=$('nd-pilot-load'),note=$('nd-pilot-status'),host=$('nd-pilot-results');
+ button.disabled=busy||blocked;
+ button.textContent=loaded.length===expected.length?'Calcular / atualizar indicadores':'Carregar acervo e calcular';
+ note.textContent=fmtCount(loaded.length)+'/'+fmtCount(expected.length)+' competências publicadas em memória · '+(ndPilotLoading?'Carregando acervo para conferência…':busy?'Consulta documental em atualização.':'Sem consulta às APIs externas.');
+ if(!ndPilotRequested&&!blocked&&!busy){
+  host.replaceChildren(element('p','helper','Acione o cálculo para analisar a consulta atual sem alterar seus filtros.'));
+  return;
+ }
+ const active=entries??filteredDocuments();
+ const today=todayBrazil();
+ const signature=[today,state.phase,blocked,busy,expected.join(','),...loaded.map(m=>cache.get(m)),active.map(e=>e.doc.id).join(',')];
+ if(ndPilotMemo&&signature.length===ndPilotMemo.length&&signature.every((v,i)=>v===ndPilotMemo[i]))return;
+ ndPilotMemo=signature;
+ try{
+  const result=buildNdPilot({entries:active,months:loaded.map(m=>cache.get(m)),expectedMonths:expected,
+   filters:state.budgetSelections,phase:state.phase,today,loading:busy});
+  renderNdPilotView(host,result,{openDocument:showDocument});
+ }catch{
+  ndPilotMemo=null;
+  host.replaceChildren(element('p','helper','Não foi possível conferir a conservação monetária. Nenhum valor foi exibido.'));
+ }
+}
+async function loadNdPilot(){
+ if(ndPilotLoading||state.loadingHistory||state.loadingMonth||itemNatureFiltersActive()||!['all','1'].includes(state.phase))return;
+ ndPilotRequested=true;ndPilotMemo=null;ndPilotLoading=true;
+ renderNdPilotCurrent();
+ try{
+  const missing=(state.manifest?.months||[]).filter(m=>!cache.has(m));
+  for(let i=0;i<missing.length;i+=4){
+   await Promise.allSettled(missing.slice(i,i+4).map(fetchMonth));
+   if($('nd-pilot-panel').open)$('nd-pilot-status').textContent=fmtCount(state.manifest.months.filter(m=>cache.has(m)).length)+'/'+fmtCount(state.manifest.months.length)+' competências publicadas carregadas.';
+  }
+ }finally{
+  ndPilotLoading=false;ndPilotMemo=null;
+  if(state.data)refreshFilters();
+ }
+}
 function renderTable() {
   renderBudgetBridge();
   const base=filteredDocuments({ignoreBudget:true});
   renderBudgetPanel(base);
   const all=base.filter(entry=>budgetMatches(entry));
+  renderNdPilotCurrent(all);
   const totalPages = Math.max(1, Math.ceil(all.length / pageSize));
   state.page = Math.min(Math.max(0, state.page), totalPages - 1);
   const shown = all.slice(state.page * pageSize, (state.page + 1) * pageSize);
@@ -1961,7 +2009,7 @@ async function loadMonth(month) {
   } finally {
     state.loadingMonth = false;
     setPeriodBusy(false);
-    if (state.data) $('export-button').disabled = !filteredDocuments().length;
+    if (state.data) {$('export-button').disabled = !filteredDocuments().length;renderNdPilotCurrent();}
   }
 }
 function updateScope() {
@@ -2038,6 +2086,8 @@ function exportCsv() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function initEvents() {
+  $('nd-pilot-panel').addEventListener('toggle',()=>{if($('nd-pilot-panel').open){ndPilotMemo=null;renderNdPilotCurrent();}});
+  $('nd-pilot-load').addEventListener('click',loadNdPilot);
   $('budget-dimension').replaceChildren(...Object.entries(BUDGET_DIMENSIONS).map(([key,label])=>new Option(label,key)));
   $('budget-dimension').value=state.budgetDimension;
   $('budget-dimension').addEventListener('change',e=>{state.budgetDimension=e.target.value;state.budgetOptionSearch='';$('budget-option-search').value='';if(state.data)renderTable();});
