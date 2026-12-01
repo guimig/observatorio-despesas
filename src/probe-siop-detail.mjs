@@ -3,7 +3,7 @@
  */
 import {pathToFileURL} from 'node:url';
 import {FIRST_YEAR,brazilMonth} from './collection-scope.mjs';
-import {METRICS,DETAIL_DIMENSIONS,DETAIL_LIMIT,budgetQuery,normalizeBudget,fetchBudgetPayload,budgetProbeError,probeBudget} from './probe-siop-budget.mjs';
+import {METRICS,DETAIL_DIMENSIONS,DETAIL_LIMIT,NATURE_DETAIL_DIMENSIONS,NATURE_DETAIL_LIMIT,budgetQuery,normalizeBudget,fetchBudgetPayload,budgetProbeError,probeBudget} from './probe-siop-budget.mjs';
 import {observedCode} from '../assets/budget-classification.js';
 import {ANNUAL_PATH,readCatalog,validateAnnual} from './budget-history-store.mjs';
 import {reconcileDetail} from './siop-detail-data.mjs';
@@ -22,23 +22,25 @@ export function codeFor(b,d){
  if(typeof raw!=='string'||observedCode(raw,d)!==raw)throw Error('invalid_classification');
  return raw;
 }
-export function normalizeDetail(payload,year,now=new Date()){
+export function normalizeDetail(payload,year,now=new Date(),{natureDetail=false}={}){
  // Independente da opção histórica do coletor anual.
- detailQuery(year,now);
+ budgetQuery(year,now,{detail:true,natureDetail});
+ const dimensions=natureDetail?NATURE_DETAIL_DIMENSIONS:DETAIL_DIMENSIONS;
+ const limit=natureDetail?NATURE_DETAIL_LIMIT:DETAIL_LIMIT;
  const bindings=payload?.results?.bindings;
- if(!Array.isArray(bindings)||!bindings.length||bindings.length>DETAIL_LIMIT)throw Error('empty_or_truncated_detail');
+ if(!Array.isArray(bindings)||!bindings.length||bindings.length>limit)throw Error('empty_or_truncated_detail');
  const dates=new Set(),keys=new Set(),rows=[];
  for(const b of bindings){
   // Reaproveitar exatamente as verificações monetárias anuais.
   const normalized=normalizeBudget({results:{bindings:[b]}},year,now);
   dates.add(b.data.value);
   if(dates.size!==1)throw Error('mixed_source_date');
-  const codes=Object.fromEntries(DETAIL_DIMENSIONS.map(d=>[d,codeFor(b,d)]));
-  const key=JSON.stringify(DETAIL_DIMENSIONS.map(d=>codes[d]));
+  const codes=Object.fromEntries(dimensions.map(d=>[d,codeFor(b,d)]));
+  const key=JSON.stringify(dimensions.map(d=>codes[d]));
   if(keys.has(key))throw Error('duplicate_group');keys.add(key);
   rows.push({...codes,items:normalized.items,cents:normalized.cents});
  }
- rows.sort((a,b)=>JSON.stringify(DETAIL_DIMENSIONS.map(d=>a[d])).localeCompare(JSON.stringify(DETAIL_DIMENSIONS.map(d=>b[d]))));
+ rows.sort((a,b)=>JSON.stringify(dimensions.map(d=>a[d])).localeCompare(JSON.stringify(dimensions.map(d=>b[d]))));
  const first=normalizeBudget({results:{bindings:[bindings[0]]}},year,now);
  return {schemaVersion:1,source:'SIOP',uo:'26422',year,sourceDate:first.sourceDate,rows};
 }
