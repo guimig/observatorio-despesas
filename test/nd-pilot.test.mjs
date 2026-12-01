@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {auditNdPilot} from '../src/audit-nd-pilot.mjs';
-import {buildNdPilot,createNdPilotSession,formatNdCents,selectNdMovementScope} from '../assets/nd-pilot.js';
+import {buildNdPilot,createNdPilotSession,formatNdCents,selectNdMovementScope,buildNdComparison} from '../assets/nd-pilot.js';
 import {auditExpenseNature} from '../src/audit-expense-nature.mjs';
 const today='2026-03-01';
 const nature={economicCategory:'3 - Corrente',group:'3 - ODC',applicationMode:'90 - Direta',element:'39 - Serviços'};
@@ -80,7 +80,7 @@ test('auditoria real mede paridade e nao registra identificadores ou valores',()
  byNe:new Map(Object.entries(f.month.itemsByDocument).map(([id,items])=>[id,{items}])),observations:new Map()};
  const natureAudit=auditExpenseNature({index,today});
  const r=auditNdPilot({months:f.months,natureAudit,today});
- assert.equal(r.parity,true);assert.equal(r.conservation,true);assert.equal(r.scopedMovementConservation,true);assert.equal(r.eligible,1);
+ assert.equal(r.parity,true);assert.equal(r.conservation,true);assert.equal(r.scopedMovementConservation,true);assert.equal(r.comparisonConservation,true);assert.equal(r.eligible,1);
  assert.equal(r.evaluatedIdentities,3);assert.equal(r.newEligibilityChecksOnYearQueries,0);
  assert.equal(r.publishedMonths,2);assert.ok(r.compactJsonBytes>0);
  assert.ok(r.timing.coldMs>=0);assert.ok(r.timing.warmYearQueriesMs>=0);
@@ -123,4 +123,41 @@ test('seleção mensal não cria meses ausentes e mantém movimentos de valor ze
  assert.equal(scope.months.find(v=>v.month==='2025-05').netMovement,0n);
  assert.equal(scope.months.some(v=>v.month==='2025-04'),false);
  assert.equal(scope.months.reduce((n,m)=>n+m.netMovement,0n),r.groups[0].updated);
+});
+
+test('comparação ND separa cobertura por exercício, valor zero e ausência de evidência',()=>{
+ const f=fixture(),b=ne(8,{id:'158459000012026NE000008',date:'2026-01-03',cents:200});
+ const zero=ne(9,{cents:0,nature:{...nature,element:'30 - Material'}});
+ const unknown=ne(10,{id:'158459000012024NE000010',date:'2024-01-04'});
+ f.month.documents.push(zero,unknown);
+ f.month.itemsByDocument[zero.id]=[item(1,'01',0,[m('2025-01-02','original',0)])];
+ f.later.documents.push(b);f.later.itemsByDocument={[b.id]:[item(1,'01',200,[m('2026-01-03','original',200)])]};
+ f.entries.push({doc:b,data:f.later},{doc:zero,data:f.month},{doc:unknown,data:f.month});
+ const session=createNdPilotSession(f),r=session.run({entries:f.entries}),checked=session.stats().evaluatedIdentities;
+ assert.deepEqual(r.coverageByYear,[{year:'2024',commitments:1,eligible:0},{year:'2025',commitments:4,eligible:2},{year:'2026',commitments:1,eligible:1}]);
+ const model=buildNdComparison(r,'issueYearNet');
+ assert.deepEqual(model.years.map(y=>y.value),[null,120n,200n]);
+ assert.equal(model.maxCents,200n);
+ assert.equal(model.rows[0].code,'339039');assert.equal(model.rows[0].total,320n);
+ assert.deepEqual(model.rows[0].cells.map(c=>c.shareBasisPoints),[null,10000,10000]);
+ assert.deepEqual(model.rows[1].cells.map(c=>c.value),[null,0n,null]);
+ assert.deepEqual(model.rows[1].cells.map(c=>c.shareBasisPoints),[null,0,null]);
+ assert.equal(buildNdComparison(r,'updated').rows[0].total,300n);
+ assert.equal(buildNdComparison(r,'initial').rows[0].total,290n);
+ assert.equal(session.stats().evaluatedIdentities,checked);
+ assert.equal(buildNdComparison({status:'catalog_not_loaded'}).status,'unavailable');
+ assert.throws(()=>buildNdComparison(r,'ndd'));
+});
+test('comparação ND usa BigInt, desempate por código e denominador anual integral',()=>{
+ const a=1234567890123456789n;
+ const r={status:'available',coverageByYear:[{year:'2025',commitments:3,eligible:3},{year:'2026',commitments:1,eligible:1}],
+  groups:[{year:'2025',code:'339039',initial:a,members:[{}]},{year:'2025',code:'339030',initial:a,members:[{}]},
+   {year:'2025',code:'449052',initial:1n,members:[{}]},{year:'2026',code:'449052',initial:0n,members:[{}]}]};
+ const x=buildNdComparison(r,'initial');
+ assert.deepEqual(x.rows.map(r=>r.code),['339030','339039','449052']);
+ assert.equal(x.years[0].value,2n*a+1n);assert.equal(x.maxCents,a);
+ assert.equal(x.rows[0].cells[0].shareBasisPoints,4999);
+ assert.equal(x.rows[2].cells[1].value,0n);assert.equal(x.rows[2].cells[1].shareBasisPoints,null);
+ assert.equal(x.rows[0].cells[1].value,null);
+ assert.throws(()=>buildNdComparison({...r,groups:[...r.groups,r.groups[0]]},'initial'));
 });
