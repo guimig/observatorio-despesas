@@ -76,6 +76,13 @@ export function buildHistoricalRows({annual,legacy,series,scope='institution',me
 
 /** Uma única agregação monetária, usada no navegador e na validação da coleta. */
 export const SIOP_DETAIL_DIMENSIONS=Object.freeze(['action','program','group']);
+export const SIOP_NATURE_DETAIL_DIMENSIONS=Object.freeze([...SIOP_DETAIL_DIMENSIONS,'economicCategory','applicationMode','element']);
+export const SIOP_NATURE_GRANULARITY='nd6';
+/** Legado e granularidade nova coexistem no mesmo catálogo, nunca no mesmo ano. */
+export function detailYearDimensions(detail){
+ if(detail?.granularity===SIOP_NATURE_GRANULARITY)return SIOP_NATURE_DETAIL_DIMENSIONS;
+ return detail?.granularity===undefined?SIOP_DETAIL_DIMENSIONS:null;
+}
 export function safeBudgetSum(values){
  if(!values.every(Number.isSafeInteger))throw Error('invalid_detail_totals');
  const n=values.reduce((a,b)=>a+BigInt(b),0n);
@@ -86,46 +93,78 @@ export function summarizeDetailRows(rows){
  return {items:safeBudgetSum(rows.map(r=>r.items)),cents:Object.fromEntries(Object.keys(BUDGET_METRIC_LABELS).map(k=>[k,safeBudgetSum(rows.map(r=>r.cents[k]))]))};
 }
 export function detailGroupKey(r){return JSON.stringify(SIOP_DETAIL_DIMENSIONS.map(d=>r[d]));}
+export function detailRowKey(r,dimensions){return JSON.stringify(dimensions.map(d=>r[d]));}
+export function rollupDetailRows(rows){
+ const groups=new Map();
+ for(const r of rows){const key=detailGroupKey(r),g=groups.get(key)||[];g.push(r);groups.set(key,g);}
+ return [...groups.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([key,group])=>({...Object.fromEntries(SIOP_DETAIL_DIMENSIONS.map((d,i)=>[d,JSON.parse(key)[i]])),...summarizeDetailRows(group)}));
+}
 export function detailMatchesAnnual(detail,annual){
  if(!detail||!annual||detail.year!==annual.year||annual.year<2024||annual.method!=='sparql_decimal'||
   detail.sourceDate!==annual.sourceDate||!Array.isArray(detail.rows)||!detail.rows.length)return false;
  try{
+  const dimensions=detailYearDimensions(detail);if(!dimensions)return false;
   const keys=new Set();
   for(const r of detail.rows){
-   const key=detailGroupKey(r);
+   const key=detailRowKey(r,dimensions);
    if(keys.has(key)||!Number.isSafeInteger(r.items)||r.items<=0||
-    !SIOP_DETAIL_DIMENSIONS.every(d=>r[d]===null||typeof r[d]==='string'&&observedCode(r[d],d)===r[d]))return false;
+    !dimensions.every(d=>r[d]===null||typeof r[d]==='string'&&observedCode(r[d],d)===r[d]))return false;
    keys.add(key);
   }
   const total=summarizeDetailRows(detail.rows);
   return total.items===annual.items&&Object.keys(BUDGET_METRIC_LABELS).every(k=>total.cents[k]===annual.cents?.[k]);
  }catch{return false;}
 }
+const NATURE_VIEW_DIMENSIONS=Object.freeze(['nd4','nd6']);
+const ALL_DETAIL_FILTERS=Object.freeze([...SIOP_DETAIL_DIMENSIONS,...NATURE_VIEW_DIMENSIONS]);
+export function detailFilterDimensions(detail){
+ return detail?.granularity===SIOP_NATURE_GRANULARITY?ALL_DETAIL_FILTERS:SIOP_DETAIL_DIMENSIONS;
+}
+export function detailNatureCode(r,dimension){
+ const fields=['economicCategory','group','applicationMode',...(dimension==='nd6'?['element']:[])];
+ if(!NATURE_VIEW_DIMENSIONS.includes(dimension)||fields.some(d=>typeof r[d]!=='string'||observedCode(r[d],d)!==r[d]))return null;
+ return fields.map(d=>r[d]).join('');
+}
+const detailValue=(r,d)=>NATURE_VIEW_DIMENSIONS.includes(d)?detailNatureCode(r,d):r[d];
+export function institutionalDotationComparable(dimension,filters={}){
+ return dimension!=='nd6'&&!Object.hasOwn(filters,'nd6');
+}
 export function filterDetailRows(rows,filters={},except=null){
- return rows.filter(r=>SIOP_DETAIL_DIMENSIONS.every(d=>d===except||!Object.hasOwn(filters,d)||filters[d].includes(r[d])));
+ return rows.filter(r=>ALL_DETAIL_FILTERS.every(d=>d===except||!Object.hasOwn(filters,d)||filters[d].includes(detailValue(r,d))));
 }
 export function detailLabel(dictionary,year,dimension,code){
  if(code===null)return 'Não informado';
+ if(NATURE_VIEW_DIMENSIONS.includes(dimension)){
+  if(dimension==='nd6'&&code.endsWith('00'))return code+' · Elemento 00 (sem detalhamento)';
+  const kind=dimension==='nd6'?'element':'group',part=dimension==='nd6'?code.slice(4):code.slice(1,2);
+  const label=referenceFor(dictionary,{kind:'observed',year:String(year),code:part},kind);
+  return label?code+' · '+label:code;
+ }
  const label=referenceFor(dictionary,{kind:'observed',year:String(year),code},dimension);
  return label?code+' · '+label:code+' · descrição indisponível';
 }
 export function detailFacets(rows,filters,dimension,dictionary,year){
- if(!SIOP_DETAIL_DIMENSIONS.includes(dimension))return [];
+ if(!ALL_DETAIL_FILTERS.includes(dimension))return [];
  const compatible=filterDetailRows(rows,filters,dimension);
- return [...new Set(rows.map(r=>r[dimension]))].sort((a,b)=>String(a??'~').localeCompare(String(b??'~'))).map(code=>({
+ return [...new Set(rows.map(r=>detailValue(r,dimension)))].sort((a,b)=>String(a??'~').localeCompare(String(b??'~'))).map(code=>({
   code,label:detailLabel(dictionary,year,dimension,code),
-  compatible:compatible.filter(r=>r[dimension]===code).length
+  compatible:compatible.filter(r=>detailValue(r,dimension)===code).length
  }));
 }
 export function groupDetailRows(rows,dimension,dictionary,year,metric='committed'){
- if(![...SIOP_DETAIL_DIMENSIONS,'combination'].includes(dimension)||!Object.hasOwn(BUDGET_METRIC_LABELS,metric))return [];
+ if(![...ALL_DETAIL_FILTERS,'combination'].includes(dimension)||!Object.hasOwn(BUDGET_METRIC_LABELS,metric)||
+  dimension==='nd6'&&['initial','updated'].includes(metric))return [];
  const groups=new Map();
  for(const r of rows){
-  const key=dimension==='combination'?detailGroupKey(r):JSON.stringify(r[dimension]);
-  const label=dimension==='combination'?SIOP_DETAIL_DIMENSIONS.map(d=>detailLabel(dictionary,year,d,r[d])).join(' / '):detailLabel(dictionary,year,dimension,r[dimension]);
+  const value=detailValue(r,dimension);
+  const key=dimension==='combination'?detailGroupKey(r):JSON.stringify(value);
+  const label=dimension==='combination'?SIOP_DETAIL_DIMENSIONS.map(d=>detailLabel(dictionary,year,d,r[d])).join(' / '):detailLabel(dictionary,year,dimension,value);
   if(!groups.has(key))groups.set(key,{key,label,rows:[]});
   groups.get(key).rows.push(r);
  }
- return [...groups.values()].map(g=>({key:g.key,label:g.label,...summarizeDetailRows(g.rows)}))
-  .sort((a,b)=>b.cents[metric]-a.cents[metric]||a.label.localeCompare(b.label,'pt-BR'));
+ return [...groups.values()].map(g=>{
+  const total=summarizeDetailRows(g.rows);
+  if(dimension==='nd6'){total.cents.initial=null;total.cents.updated=null;}
+  return {key:g.key,label:g.label,...total};
+ }).sort((a,b)=>b.cents[metric]-a.cents[metric]||a.label.localeCompare(b.label,'pt-BR'));
 }

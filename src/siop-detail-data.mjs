@@ -1,8 +1,8 @@
 /** Contrato único do detalhe SIOP, compartilhado por sondagem, coleta e validação. */
-import {METRICS,DETAIL_DIMENSIONS,DETAIL_LIMIT} from './probe-siop-budget.mjs';
+import {METRICS,DETAIL_DIMENSIONS,DETAIL_LIMIT,NATURE_DETAIL_LIMIT} from './probe-siop-budget.mjs';
 import {FIRST_YEAR} from './collection-scope.mjs';
 import {observedCode} from '../assets/budget-classification.js';
-import {safeBudgetSum as safeSum,summarizeDetailRows,detailGroupKey as groupKey} from '../assets/budget-history.js';
+import {safeBudgetSum as safeSum,summarizeDetailRows,detailRowKey,detailYearDimensions,SIOP_NATURE_GRANULARITY} from '../assets/budget-history.js';
 import {assertPublicSafe} from './privacy.mjs';
 export const DECIMAL_METHOD='sparql_decimal';
 const METRIC_KEYS=Object.keys(METRICS);
@@ -10,11 +10,12 @@ export function reconcileDetail(detail,baseline){
  const base={year:detail.year,sourceDate:detail.sourceDate};
  if(!baseline||baseline.year!==detail.year)return {...base,status:'missing_baseline'};
  if(baseline.sourceDate!==detail.sourceDate)return {...base,status:'different_source_date',baselineDate:baseline.sourceDate};
+ const dimensionsForYear=detailYearDimensions(detail);if(!dimensionsForYear)throw Error('invalid_classification');
  const {items,cents:totals}=summarizeDetailRows(detail.rows);
  const mismatchedMetrics=METRIC_KEYS.filter(k=>totals[k]!==baseline.cents?.[k]);
  const deltaCents=Object.fromEntries(mismatchedMetrics.map(k=>[k,safeSum([totals[k],-baseline.cents[k]])]));
- const missingCodes=Object.fromEntries(DETAIL_DIMENSIONS.map(d=>[d,safeSum(detail.rows.filter(r=>r[d]===null).map(r=>r.items))]));
- const dimensions=Object.fromEntries(DETAIL_DIMENSIONS.map(d=>[d,new Set(detail.rows.map(r=>r[d]).filter(v=>v!==null)).size]));
+ const missingCodes=Object.fromEntries(dimensionsForYear.map(d=>[d,safeSum(detail.rows.filter(r=>r[d]===null).map(r=>r.items))]));
+ const dimensions=Object.fromEntries(dimensionsForYear.map(d=>[d,new Set(detail.rows.map(r=>r[d]).filter(v=>v!==null)).size]));
  return {...base,status:items===baseline.items&&!mismatchedMetrics.length?'reconciled_same_source':'totals_mismatch',
   items,baselineItems:baseline.items,groups:detail.rows.length,dimensions,missingCodes,mismatchedMetrics,deltaCents,
   estimatedBytes:Buffer.byteLength(JSON.stringify(detail)+'\n')};
@@ -31,15 +32,16 @@ export function validateDetailCatalog(catalog,annual){
  const reference=annual?.years||[];
  let last=FIRST_YEAR-1;
  for(const y of d.years){
-  if(!exact(y,['year','sourceDate','rows'])||!Number.isInteger(y.year)||y.year<=last||!Array.isArray(y.rows)||!y.rows.length||y.rows.length>DETAIL_LIMIT)fail();
+  const dimensions=detailYearDimensions(y),nd=y.granularity===SIOP_NATURE_GRANULARITY;
+  if(!dimensions||!exact(y,nd?['year','sourceDate','granularity','rows']:['year','sourceDate','rows'])||!Number.isInteger(y.year)||y.year<=last||!Array.isArray(y.rows)||!y.rows.length||y.rows.length>(nd?NATURE_DETAIL_LIMIT:DETAIL_LIMIT))fail();
   const baseline=reference.find(r=>r.year===y.year);
   if(!baseline||baseline.method!==DECIMAL_METHOD||y.sourceDate!==baseline.sourceDate)fail();
   let priorKey=null;
   for(const r of y.rows){
-   if(!exact(r,[...DETAIL_DIMENSIONS,'items','cents'])||!Number.isSafeInteger(r.items)||r.items<=0||
+   if(!exact(r,[...dimensions,'items','cents'])||!Number.isSafeInteger(r.items)||r.items<=0||
     !exact(r.cents,METRIC_KEYS)||!METRIC_KEYS.every(k=>Number.isSafeInteger(r.cents[k]))||
-    !DETAIL_DIMENSIONS.every(k=>r[k]===null||typeof r[k]==='string'&&observedCode(r[k],k)===r[k]))fail();
-   const key=groupKey(r);
+    !dimensions.every(k=>r[k]===null||typeof r[k]==='string'&&observedCode(r[k],k)===r[k]))fail();
+   const key=detailRowKey(r,dimensions);
    if(priorKey!==null&&priorKey.localeCompare(key)>=0)fail();
    priorKey=key;
   }

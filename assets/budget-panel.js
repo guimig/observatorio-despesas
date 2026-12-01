@@ -1,5 +1,5 @@
 /** Interface carregada sob demanda; nenhum acesso direto a API ou duplicacao documental. */
-import {BUDGET_METRIC_LABELS,buildHistoricalRows,commonReference,SIOP_DETAIL_DIMENSIONS,detailMatchesAnnual,filterDetailRows,detailFacets,groupDetailRows,summarizeDetailRows} from './budget-history.js';
+import {BUDGET_METRIC_LABELS,buildHistoricalRows,commonReference,detailFilterDimensions,institutionalDotationComparable,detailMatchesAnnual,filterDetailRows,detailFacets,groupDetailRows,summarizeDetailRows} from './budget-history.js';
 import {prepareDocumentBudgetScope} from './budget-crosswalk.js';
 const $=id=>document.getElementById(id);
 const money=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'});
@@ -16,7 +16,7 @@ async function json(path){
 }
 let catalogs=null,pending=null,bound=false,dictionaryLoader=async()=>null,openDocuments=()=> 'Consulta documental indisponível.';
 let detailFilters={},facetYear=null,facetControls=new Map();
-const dimensionLabels={action:'Ação orçamentária',program:'Programa',group:'GND'};
+const dimensionLabels={action:'Ação orçamentária',program:'Programa',group:'GND',nd4:'ND4 · Categoria, GND e modalidade',nd6:'ND6 · Natureza da despesa (execução)'};
 function drawChart(rows,deflator){
  const mount=$('budget-history-chart');mount.replaceChildren();
  const series=[{cls:'history-nominal',label:'Nominal',get:r=>r.nominal}];
@@ -56,7 +56,7 @@ function setDimension(d,codes,all){
 }
 function buildFacets(detail){
  const mount=$('budget-detail-facets');mount.replaceChildren();facetControls=new Map();
- for(const d of SIOP_DETAIL_DIMENSIONS){
+ for(const d of detailFilterDimensions(detail)){
   const options=detailFacets(detail.rows,{},d,catalogs.dictionary,detail.year),all=options.map(o=>o.code);
   const box=node('details',undefined,'budget-detail-facet'),heading=node('summary',dimensionLabels[d]);
   const actions=node('div',undefined,'budget-detail-facet-actions');
@@ -81,7 +81,7 @@ function buildFacets(detail){
 }
 function refreshFacets(detail){
  if(facetYear!==detail.year)buildFacets(detail);
- for(const d of SIOP_DETAIL_DIMENSIONS){
+ for(const d of detailFilterDimensions(detail)){
   const options=detailFacets(detail.rows,detailFilters,d,catalogs.dictionary,detail.year);
   const {heading,controls}=facetControls.get(d);
   const n=options.filter(o=>selected(d,o.code)).length;
@@ -89,7 +89,7 @@ function refreshFacets(detail){
   for(const o of options){const c=controls.get(o.code);c.input.checked=selected(d,o.code);c.count.textContent='('+o.compatible+' compat.)';}
  }
 }
-function renderDistribution(detail,rows){
+function renderDistribution(detail,rows,dotationComparable){
  const metric=$('budget-detail-metric').value,dimension=$('budget-detail-group').value;
  const groups=groupDetailRows(rows,dimension,catalogs.dictionary,detail.year,metric);
  const tbody=$('budget-detail-rows');tbody.replaceChildren();
@@ -97,7 +97,9 @@ function renderDistribution(detail,rows){
  for(const g of groups){
   const tr=node('tr'),th=node('th',g.label);th.scope='row';tr.append(th);
   for(const key of Object.keys(BUDGET_METRIC_LABELS)){
-   const td=node('td',format(g.cents[key]),'align-right');
+   const suppressed=!dotationComparable&&['initial','updated'].includes(key);
+   const td=node('td',suppressed?'—':format(g.cents[key]),'align-right');
+   if(suppressed)td.title='Dotação não comparável neste nível de detalhamento';
    if(key===metric){
     td.classList.add('budget-detail-highlight');
     const bar=node('span',undefined,'budget-detail-bar'),fill=node('i');
@@ -120,13 +122,20 @@ function renderInstitutional(){
  if(facetYear!==row.year){detailFilters={};facetYear=null;}
  const detail=catalogs.details?.years?.find(d=>d.year===row.year);
  const available=detailMatchesAnnual(detail,row);
+ const dimensions=available?detailFilterDimensions(detail):[];
+ const groupSelect=$('budget-detail-group'),metricSelect=$('budget-detail-metric');
+ for(const option of groupSelect.options)if(['nd4','nd6'].includes(option.value))option.disabled=!dimensions.includes(option.value);
+ if(['nd4','nd6'].includes(groupSelect.value)&&!dimensions.includes(groupSelect.value))groupSelect.value='group';
+ const dotationComparable=institutionalDotationComparable(groupSelect.value,detailFilters);
+ for(const option of metricSelect.options)option.disabled=!dotationComparable&&['initial','updated'].includes(option.value);
+ if(!dotationComparable&&['initial','updated'].includes(metricSelect.value))metricSelect.value='committed';
  const filtered=available?filterDetailRows(detail.rows,detailFilters):[];
  const active=available&&Object.keys(detailFilters).length>0;
  $('budget-detail-filters').hidden=!available;$('budget-detail-results').hidden=!available;
  const scope=available?prepareDocumentBudgetScope(detail,row,detailFilters):null;
  const bridge=$('budget-open-documents'),bridgeNote=$('budget-bridge-note');
  bridge.disabled=!scope;
- bridgeNote.textContent=scope?'Consultar '+scope.groups+' combinação(ões) completa(s) na UG 158459, pelos códigos do próprio documento e pelo mesmo exercício da identidade e da listagem. Não inclui vínculos por NE de origem nem prova participação financeira.'+(scope.excludedIncomplete?' '+scope.excludedIncomplete+' combinação(ões) sem código não entram na consulta.':''):'Não há combinação completa para transferir à consulta documental.';
+ bridgeNote.textContent=scope?'Consultar '+scope.groups+' combinação(ões) completa(s) na UG 158459, pelos códigos do próprio documento e pelo mesmo exercício da identidade e da listagem. Não inclui vínculos por NE de origem nem prova participação financeira.'+(scope.excludedIncomplete?' '+scope.excludedIncomplete+' combinação(ões) sem código não entram na consulta.':''):Object.keys(detailFilters).some(d=>['nd4','nd6'].includes(d))?'A transferência de filtros ND ao campus ainda não está homologada. Consulte ND diretamente em Despesas.':'Não há combinação completa para transferir à consulta documental.';
  bridge.onclick=()=>{if(scope){const message=openDocuments(scope);if(message)bridgeNote.textContent=message;}};
  $('budget-institutional-date').textContent='UO 26422 · atualização do SIOP '+date(row.sourceDate)+(row.year===yearNow()?' · exercício em andamento':' · exercício encerrado')+(row.method==='sparql_decimal'?' · agregação decimal':'');
  $('budget-detail-status').textContent=available?(active?'Totais nominais do recorte selecionado':'Totais nominais do exercício')+' · detalhe conferido com a mesma fonte.':row.year<2024?'Série exclusivamente agregada antes de 2024.':'Detalhamento indisponível ou incompatível com a referência anual. Totais anuais preservados.';
@@ -134,13 +143,14 @@ function renderInstitutional(){
   refreshFacets(detail);
   const items=filtered.length?summarizeDetailRows(filtered).items:0;
   $('budget-detail-selection').textContent=filtered.length+' de '+detail.rows.length+' combinações · '+items.toLocaleString('pt-BR')+' de '+row.items.toLocaleString('pt-BR')+' itens orçamentários';
-  renderDistribution(detail,filtered);
+  renderDistribution(detail,filtered,dotationComparable);
+  if(!dotationComparable)$('budget-detail-note').textContent+=' Dotação não exibida no recorte ND6; use ND4 para comparar dotação e execução.';
  }
  const values=active?(filtered.length?summarizeDetailRows(filtered).cents:null):row.cents;
  const metrics=$('budget-institutional-metrics');metrics.replaceChildren();
  for(const [key,label] of Object.entries(BUDGET_METRIC_LABELS)){
   const card=node('div',undefined,'quality-metric');
-  card.append(node('span',label),node('strong',format(values?.[key])));metrics.append(card);
+  card.append(node('span',label),node('strong',!dotationComparable&&['initial','updated'].includes(key)?'Não comparável':format(values?.[key])));metrics.append(card);
  }
 }
 function render(){

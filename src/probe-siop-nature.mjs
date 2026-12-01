@@ -5,7 +5,7 @@ import {METRICS,DETAIL_DIMENSIONS,NATURE_DETAIL_DIMENSIONS,NATURE_DETAIL_LIMIT,b
 import {normalizeDetail,plannedDetailYears} from './probe-siop-detail.mjs';
 import {ANNUAL_PATH,DETAIL_PATH,readCatalog,validateAnnual} from './budget-history-store.mjs';
 import {validateDetailCatalog} from './siop-detail-data.mjs';
-import {detailGroupKey} from '../assets/budget-history.js';
+import {detailGroupKey,rollupDetailRows,SIOP_NATURE_GRANULARITY} from '../assets/budget-history.js';
 const keys=Object.keys(METRICS);
 const ndFields=['economicCategory','group','applicationMode','element'];
 const measure=()=>({items:0n,cents:Object.fromEntries(keys.map(k=>[k,0n]))});
@@ -31,12 +31,13 @@ export function compareNatureDetail(detail,annual,coarse){
    completeItems+=r.items;completeGroups++;codes.add(ndFields.map(d=>r[d]).join(''));
   }
  }
+ const baselineRows=coarse.granularity===SIOP_NATURE_GRANULARITY?rollupDetailRows(coarse.rows):coarse.rows;
  const annualConservation=exact(totals,annual);
- const coarseConservation=rolled.size===coarse.rows.length&&coarse.rows.every(r=>{
+ const coarseConservation=rolled.size===baselineRows.length&&baselineRows.every(r=>{
   const g=rolled.get(detailGroupKey(r));return !!g&&exact(g,r);
  });
  return {...base,status:annualConservation&&coarseConservation?'reconciled_same_source':'totals_or_groups_mismatch',
-  items:Number(totals.items),groups:detail.rows.length,baselineGroups:coarse.rows.length,
+  items:Number(totals.items),groups:detail.rows.length,baselineGroups:baselineRows.length,
   completeItems,completeGroups,distinctNd:codes.size,missingCodes,annualConservation,coarseConservation,
   estimatedBytes:Buffer.byteLength(JSON.stringify(detail)+'\n'),
   institutionalOnly:true,nddValidated:false,publicationAuthorized:false};

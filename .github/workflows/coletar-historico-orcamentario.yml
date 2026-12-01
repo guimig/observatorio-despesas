@@ -10,6 +10,10 @@ on:
         description: 'Recuperar apenas os indices IBGE, sem consultar SIOP'
         type: boolean
         default: false
+      nature_detail:
+        description: 'Migrar apenas exercicios ainda sem ND detalhada'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -45,17 +49,25 @@ jobs:
           npm run check:syntax
           npm test
           npm run budget-history:plan
+          npm run budget-history:plan -- --nature-detail
       - name: Recuperar somente agregados SIOP e indices IBGE
         env:
           REFRESH: ${{ inputs.refresh }}
           INDICES_ONLY: ${{ inputs.indices_only }}
+          NATURE_DETAIL: ${{ inputs.nature_detail }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -o pipefail
+          if [ "$NATURE_DETAIL" = "true" ] && { [ "$INDICES_ONLY" = "true" ] || [ "$REFRESH" = "true" ]; }; then
+            echo "Selecione apenas uma modalidade de coleta." >&2; exit 1
+          fi
           if [ "$INDICES_ONLY" = "true" ]; then
             npm run collect:budget-history -- --indices-only | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ "$NATURE_DETAIL" = "true" ]; then
+            npm run collect:budget-history -- --nature-detail | tee -a "$GITHUB_STEP_SUMMARY"
           elif [ "$EVENT_NAME" = "push" ]; then
             npm run collect:budget-history -- --migration-only | tee -a "$GITHUB_STEP_SUMMARY"
+            npm run collect:budget-history -- --nature-detail | tee -a "$GITHUB_STEP_SUMMARY"
           elif [ "$REFRESH" = "true" ]; then
             npm run collect:budget-history -- --refresh | tee -a "$GITHUB_STEP_SUMMARY"
           else
