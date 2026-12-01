@@ -85,3 +85,43 @@ test('prioridade por densidade preserva NEs com itens, revisao geral e teto do l
  assert.ok(!excluded.some(t=>t.date==='2024-05-03'||t.date==='2024-05-04'));
  assert.equal(planClassificationReview([month],{now,batch:2}).length,2);
 });
+
+test('reserva financeira prioriza somente classificação faltante com todos os demais gates aprovados',()=>{
+ const make=(n,date,extra={})=>({...doc,id:'158459264222024NE'+String(n).padStart(6,'0'),date,
+  nature:{group:'3',element:'39'},itemsDetailVersion:2,...extra});
+ const a=make(201,'2024-05-01'),b=make(202,'2024-05-01'),c=make(203,'2024-05-02'),
+  partial=make(204,'2024-05-03'),dup=make(205,'2024-05-04'),conflict=make(206,'2024-05-05'),
+  checked=make(207,'2024-05-06',{natureCheckedAt:'2026-11-25'}),
+  general={...make(208,'2024-05-07'),phase:3,id:'158459264222024OB000208'},
+  dense={...make(209,'2024-05-08'),phase:2,id:'158459264222024NS000209'};
+ const good=d=>({seq:1,sub:'01',cents:100,historyChecked:true,historyCheckedAt:'2026-11-25',
+  movements:[{date:d.date,type:'original',cents:100}]});
+ const month={month:'2024-05',documents:[a,b,c,partial,dup,conflict,checked,general,dense],
+  itemsByDocument:Object.fromEntries([a,b,c,partial,dup,conflict,checked].map(d=>[d.id,[d===partial?{seq:1,cents:100}:good(d)]]))};
+ const later={month:'2025-01',documents:[{...dup,date:'2025-01-02'}],
+  commitmentObservations:[{id:conflict.id,date:'2025-01-03',ownerDate:conflict.date,cents:99}]};
+ let report;
+ const plan=planClassificationReview([month,later],{now,batch:4,report:r=>{report=r;}});
+ assert.deepEqual(plan[0],{date:'2024-05-01',phase:1});
+ assert.equal(plan.length,4);assert.equal(new Set(plan.map(t=>t.date+'/'+t.phase)).size,4);
+ assert.equal(report.selectedNdPriorityDates,2);assert.equal(report.selectedDensityDates,1);
+ assert.equal(report.financialCandidates.dates,2);assert.equal(report.financialCandidates.documents,3);
+ assert.equal(report.financialCandidates.reservedDates,1);
+ assert.ok(report.financialCandidates.selectedDocuments>=2);
+ assert.ok(report.financialCandidates.selectedDates<=2);
+ assert.ok(!plan.some(t=>t.date===checked.date));
+ assert.ok(!JSON.stringify(report).includes(a.id));
+ const excluded=planClassificationReview([month,later],{now,batch:4,exclude:['2024-05-01/1'],report:r=>{report=r;}});
+ assert.deepEqual(excluded[0],{date:c.date,phase:1});assert.equal(report.financialCandidates.documents,1);
+ planClassificationReview([month,later],{now,batch:4,state:{[classificationKey(c)]:'2026-11-25'},report:r=>{report=r;}});
+ assert.equal(report.financialCandidates.dates,1);assert.equal(report.financialCandidates.documents,2);
+});
+test('prioridade financeira não cria vagas quando a reserva ND é zero',()=>{
+ const a={...doc,itemsDetailVersion:2,nature:{group:'3',element:'39'}};
+ const month={month:'2024-05',documents:[a],itemsByDocument:{[a.id]:[{seq:1,sub:'01',cents:100,
+  historyChecked:true,historyCheckedAt:'2026-11-25',movements:[{date:day,type:'original',cents:100}]}]}};
+ let report;assert.deepEqual(planClassificationReview([month],{now,batch:0,report:r=>{report=r;}}),[]);
+ assert.equal(report.financialCandidates.reservedDates,0);
+ assert.equal(planClassificationReview([month],{now,batch:1,report:r=>{report=r;}}).length,1);
+ assert.equal(report.financialCandidates.documents,1);assert.equal(report.financialCandidates.reservedDates,0);
+});
