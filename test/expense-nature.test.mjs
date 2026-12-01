@@ -94,3 +94,47 @@ test('preflight bloqueia referencia ambigua, historico desatualizado e data aber
  const missing=monetaryAudit(d,[{...i,historyChecked:false}]).years[0].ndd.monetaryPreflight;
  assert.equal(missing.technicalCandidates,0);assert.equal(missing.excludedReasons.history_partial,1);
 });
+
+test('coerencia de descricoes NDD separa exercicio, codigo completo e NEs distintas sem homologar valores',()=>{
+ const fixtures=[
+  [doc(11),[{...historyItem(1,'01',40),subdesc:'Serviços   A'},{...historyItem(2,'01',60),subdesc:'SERVICOS A'}]],
+  [doc(12),[{...historyItem(1,'01'),subdesc:'servicos a'}]],
+  [doc(13),[{...historyItem(1,'16'),subdesc:'Rótulo B'}]],
+  [doc(14),[{...historyItem(1,'16'),subdesc:'Rótulo C'}]],
+  [doc(15),[{...historyItem(1,'22',40),subdesc:'Rótulo D'},{...historyItem(2,'22',60),subdesc:'Rótulo D'}]],
+  [doc(16),[historyItem(1,'23')]],
+  [doc(17),[{...historyItem(1,'24',40),subdesc:'Rótulo E'},historyItem(2,'24',60)]],
+  [doc(18,1,{nature:{...nature,element:'00'}}),[{...historyItem(1,'99'),subdesc:'Rótulo F'}]],
+  [doc(19,1,{id:'158459000012025NE000019',date:'2025-01-02'}),[{...historyItem(1,'01'),subdesc:'Rótulo histórico',movements:[{date:'2025-01-02',type:'original',cents:100}]}]]
+ ];
+ const index={docs:new Map(fixtures.map(([d])=>[d.id,d])),owners:new Map(fixtures.map(([d])=>[d.id,['a']])),
+  byNe:new Map(fixtures.map(([d,items])=>[d.id,{items}])),observations:new Map()};
+ const report=auditExpenseNature({index,today:auditToday}),y=report.years.find(y=>y.year===2026).ndd;
+ const evidence=y.descriptionEvidence;
+ assert.equal(evidence.codes,6);assert.equal(evidence.items,11);
+ assert.equal(evidence.technicalItems,y.monetaryPreflight.technicalCandidateItems);
+ assert.deepEqual(evidence.statuses.repeated_description,{codes:1,items:3,technicalItems:3});
+ assert.equal(evidence.statuses.description_variants.items,2);
+ assert.equal(evidence.statuses.single_commitment_description.items,2);
+ assert.equal(evidence.statuses.missing_description.items,1);
+ assert.equal(evidence.statuses.partial_description.items,2);
+ assert.equal(evidence.statuses.parent_element_unspecified.items,1);
+ assert.equal(evidence.reviewCodes.find(r=>r.code==='33903916').descriptionVariants,2);
+ assert.equal(report.years.find(y=>y.year===2025).ndd.descriptionEvidence.statuses.single_commitment_description.items,1);
+ assert.equal(evidence.independentReferenceValidated,false);assert.equal(evidence.monetaryAggregationAuthorized,false);
+ const serialized=JSON.stringify(report);
+ for(const [d] of fixtures)assert.ok(!serialized.includes(d.id));
+ for(const marker of ['Serviços   A','servicos a','Rótulo B','Rótulo histórico'])assert.ok(!serialized.includes(marker));
+});
+test('coerencia de descricoes NDD limita diagnostico a vinte codigos e preserva contagens',()=>{
+ const docs=Array.from({length:25},(_,i)=>doc(i+100));
+ const index={docs:new Map(docs.map(d=>[d.id,d])),owners:new Map(docs.map(d=>[d.id,['a']])),
+  byNe:new Map(docs.map((d,i)=>[d.id,{items:[historyItem(1,String(i+1).padStart(2,'0'))]}])),observations:new Map()};
+ const r=auditExpenseNature({index,today:auditToday,years:[2024]});
+ const y=r.years.find(y=>y.year===2026).ndd.descriptionEvidence;
+ assert.equal(y.codes,25);assert.equal(y.items,25);assert.equal(y.technicalItems,25);
+ assert.deepEqual(y.statuses.missing_description,{codes:25,items:25,technicalItems:25});
+ assert.equal(y.reviewCodes.length,20);assert.equal(y.omittedReviewCodes,5);
+ const empty=r.years.find(y=>y.year===2024).ndd.descriptionEvidence;
+ assert.equal(empty.codes,0);assert.equal(empty.items,0);assert.deepEqual(empty.reviewCodes,[]);
+});
