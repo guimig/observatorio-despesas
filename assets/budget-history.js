@@ -76,6 +76,13 @@ export function buildHistoricalRows({annual,legacy,series,scope='institution',me
 
 /** Uma única agregação monetária, usada no navegador e na validação da coleta. */
 export const SIOP_DETAIL_DIMENSIONS=Object.freeze(['action','program','group']);
+export const SIOP_NATURE_DETAIL_DIMENSIONS=Object.freeze([...SIOP_DETAIL_DIMENSIONS,'economicCategory','applicationMode','element']);
+export const SIOP_NATURE_GRANULARITY='nd6';
+/** Legado e granularidade nova coexistem no mesmo catálogo, nunca no mesmo ano. */
+export function detailYearDimensions(detail){
+ if(detail?.granularity===SIOP_NATURE_GRANULARITY)return SIOP_NATURE_DETAIL_DIMENSIONS;
+ return detail?.granularity===undefined?SIOP_DETAIL_DIMENSIONS:null;
+}
 export function safeBudgetSum(values){
  if(!values.every(Number.isSafeInteger))throw Error('invalid_detail_totals');
  const n=values.reduce((a,b)=>a+BigInt(b),0n);
@@ -86,15 +93,22 @@ export function summarizeDetailRows(rows){
  return {items:safeBudgetSum(rows.map(r=>r.items)),cents:Object.fromEntries(Object.keys(BUDGET_METRIC_LABELS).map(k=>[k,safeBudgetSum(rows.map(r=>r.cents[k]))]))};
 }
 export function detailGroupKey(r){return JSON.stringify(SIOP_DETAIL_DIMENSIONS.map(d=>r[d]));}
+export function detailRowKey(r,dimensions){return JSON.stringify(dimensions.map(d=>r[d]));}
+export function rollupDetailRows(rows){
+ const groups=new Map();
+ for(const r of rows){const key=detailGroupKey(r),g=groups.get(key)||[];g.push(r);groups.set(key,g);}
+ return [...groups.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([key,group])=>({...Object.fromEntries(SIOP_DETAIL_DIMENSIONS.map((d,i)=>[d,JSON.parse(key)[i]])),...summarizeDetailRows(group)}));
+}
 export function detailMatchesAnnual(detail,annual){
  if(!detail||!annual||detail.year!==annual.year||annual.year<2024||annual.method!=='sparql_decimal'||
   detail.sourceDate!==annual.sourceDate||!Array.isArray(detail.rows)||!detail.rows.length)return false;
  try{
+  const dimensions=detailYearDimensions(detail);if(!dimensions)return false;
   const keys=new Set();
   for(const r of detail.rows){
-   const key=detailGroupKey(r);
+   const key=detailRowKey(r,dimensions);
    if(keys.has(key)||!Number.isSafeInteger(r.items)||r.items<=0||
-    !SIOP_DETAIL_DIMENSIONS.every(d=>r[d]===null||typeof r[d]==='string'&&observedCode(r[d],d)===r[d]))return false;
+    !dimensions.every(d=>r[d]===null||typeof r[d]==='string'&&observedCode(r[d],d)===r[d]))return false;
    keys.add(key);
   }
   const total=summarizeDetailRows(detail.rows);
