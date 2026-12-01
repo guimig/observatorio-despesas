@@ -38,7 +38,7 @@ export function buildNdPilot({entries=[],months=[],expectedMonths=[],filters={},
   if(gate.ndBlockers.length){for(const reason of gate.ndBlockers)exclude(reason);continue;}
   experiment.observeEligible({doc,nd:gate.nd,items:catalog,evidence:gate.evidence});
   eligible++;items+=catalog.length;
-  append(members,doc.id.slice(11,15)+'/'+gate.nd.code,{doc,data,referenceDate:gate.evidence.referenceDate});
+  append(members,doc.id.slice(11,15)+'/'+gate.nd.code,{doc,data,referenceDate:gate.evidence.referenceDate,referenceCents:gate.evidence.referenceCents});
  }
  const result=experiment.readNdRows();
  const groups=result.groups.map(g=>({...g,members:members.get(g.year+'/'+g.code)||[]}));
