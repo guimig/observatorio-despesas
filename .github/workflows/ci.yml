@@ -63,3 +63,6 @@ jobs:
         run: npm run audit:four-fronts
       - name: Validar planejamento do historico orcamentario sem API
         run: npm run budget-history:plan
+      - name: Sondar catalogos NDD uma unica vez
+        if: github.event_name == 'pull_request' && github.head_ref == 'diagnostico/ndd-catalogos-pontual'
+        run: npm run probe:ndd-reference
