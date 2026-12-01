@@ -8,6 +8,7 @@ import {inScopeMonth} from './collection-scope.mjs';
 import {validateBudgetHistory} from './budget-history-store.mjs';
 import {commonReference} from '../assets/budget-history.js';
 import {createBudgetComparisonPreflight} from './budget-comparison-preflight.mjs';
+import {auditNdPilot} from './audit-nd-pilot.mjs';
 import {auditExpenseNature} from './audit-expense-nature.mjs';
 import {auditBudgetCrosswalk} from '../assets/budget-crosswalk.js';
 export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,budgetHistory={},now=new Date()}){
@@ -22,6 +23,8 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
  const budgetCrosswalk=auditBudgetCrosswalk({index,annual:budgetHistory.annual,details:budgetHistory.details,coverageByYear,diagnoseUnmatched:true,dictionaries,
   createObserver:crosswalk=>createBudgetComparisonPreflight({months,index,crosswalk,coverageByYear,today:financial.asOf})});
  const items=tender.procedures.flatMap(p=>p.items);
+ const expenseNature=auditExpenseNature({index,dictionaries,years:Object.keys(coverageByYear),today:financial.asOf});
+ const ndPilot=auditNdPilot({months,natureAudit:expenseNature,today:financial.asOf});
  return {schemaVersion:1,asOf:financial.asOf,
   financial:{unit:'158459',documents:financial.documents,relations:financial.relations,
    completeDays:financial.history.completeDays,closedDays:financial.history.closedDays,
@@ -41,7 +44,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
    annualYearsUnderReview:budgetHistory.annual?.years?.filter(r=>r.status==='review_zero').length||0,
    legacyMonths:budgetHistory.legacy?.months?.length||0,
    indexReference:commonReference(budgetHistory.indices?.series),accountingReconciled:false},
-  integration,budgetCrosswalk,expenseNature:auditExpenseNature({index,dictionaries,years:Object.keys(coverageByYear),today:financial.asOf}),
+  integration,budgetCrosswalk,expenseNature,ndPilot,
   caveat:'Contagens do acervo examinado; nao representam cobertura total, atribuicao de campus ou saldos homologados.'};
 }
 export async function readFourFrontsAudit(root=process.cwd(),now=new Date()){
