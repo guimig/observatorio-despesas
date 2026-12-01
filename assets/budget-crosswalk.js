@@ -210,6 +210,51 @@ function unmatchedAudit(crosswalk,dictionaries,index){
  return {observe,report};
 }
 
+/** Diagnóstico contextual, somente quando ND4 coincide mas ND6 completa
+ * não coincide. Não substituir classificação nem inferir RAP. */
+function nd6MismatchAudit(crosswalk,index){
+ const buckets=new Map();
+ function observe(doc,listedYear,direct,nd4,nd6,origin){
+  if(nd4.status!=='matched'||!['code_not_in_catalog','combination_not_in_catalog'].includes(nd6.status))return;
+  const key=JSON.stringify([direct.year,doc.phase,nd6.status]);
+  let bucket=buckets.get(key);
+  if(!bucket){bucket={year:direct.year,phase:doc.phase,status:nd6.status,documents:0,tuples:new Map()};buckets.set(key,bucket);}
+  const tuple=natureTupleKey(direct.codes,nd6.code);
+  let r=bucket.tuples.get(tuple);
+  if(!r){
+   r={codes:{...direct.codes,nd4:nd4.code,nd6:nd6.code},documents:0,
+    otherCatalogYears:[...crosswalk].filter(([year,ref])=>year!==direct.year&&ref.nature?.nd6?.tuples.has(tuple)).map(([year])=>year).sort((a,b)=>a-b),
+    listingYearDiffers:0,originStatuses:{},originEvidence:{},originTemporal:{},originNd6:{}};bucket.tuples.set(tuple,r);
+  }
+  bucket.documents++;r.documents++;
+  if(listedYear!==direct.year)r.listingYearDiffers++;
+  increment(r.originStatuses,origin.status);increment(r.originEvidence,origin.evidence);increment(r.originTemporal,origin.temporal);
+  // Somente origens aprovadas pelo resolvedor canônico. Conferir cada NE
+  // própria; não transportar seu código para o pagamento.
+  let result='origin_not_confirmed';
+  if(origin.status==='matched'&&doc.phase!==1){
+   const links=index.originsByDoc.get(doc.id)||[];
+   const classified=links.map(({entry})=>classifyNatureDocument(entry.document,documentYear(entry.id),crosswalk,'nd6'));
+   if(classified.length&&classified.every(c=>c.status==='matched')){
+    const codes=new Set(classified.map(c=>c.code));
+    result=codes.size!==1?'multiple_origin_nd6':codes.has(nd6.code)?'same_nd6':'different_nd6';
+   }else result='origin_nd6_unmatched_or_incomplete';
+  }else if(doc.phase===1)result='own_ne';
+  increment(r.originNd6,result);
+ }
+ function report(){
+  const rows=[...buckets.values()].sort((a,b)=>a.year-b.year||a.phase-b.phase||a.status.localeCompare(b.status)).map(b=>{
+   const sorted=[...b.tuples.entries()].sort((a,c)=>c[1].documents-a[1].documents||a[0].localeCompare(c[0]));
+   const rows=sorted.slice(0,UNMATCHED_LIMIT).map(([,r])=>r);
+   return {year:b.year,phase:b.phase,status:b.status,documents:b.documents,distinctTuples:sorted.length,
+    omittedTuples:sorted.length-rows.length,omittedDocuments:b.documents-rows.reduce((n,r)=>n+r.documents,0),rows};
+  });
+  return {scope:'direct_nd4_matched_nd6_unmatched',documents:rows.reduce((n,b)=>n+b.documents,0),limitPerBucket:UNMATCHED_LIMIT,buckets:rows,
+   monetaryComparisonAuthorized:false,caution:'Outro exercicio e evidencia contextual; nao comprova RAP, erro contabil ou atribuicao a UO.'};
+ }
+ return {observe,report};
+}
+
 function newPhase(){
  return {documents:0,documentYearDifferentFromDate:0,direct:{},dimensions:Object.fromEntries(DIMENSIONS.map(d=>[d,{}])),
   natureDirect:{nd4:{},nd6:{}},
@@ -226,6 +271,7 @@ export function auditBudgetCrosswalk({index,annual,details,coverageByYear={},dia
  for(const year of [...new Set([...crosswalk.keys(),...Object.keys(coverageByYear).map(Number)])].sort((a,b)=>a-b))
   if(Number.isInteger(year)&&year>=FIRST)byYear.set(year,newYear(year,coverageByYear));
  const unmatched=diagnoseUnmatched?unmatchedAudit(crosswalk,dictionaries,index):null;
+ const natureMismatch=diagnoseUnmatched?nd6MismatchAudit(crosswalk,index):null;
  const observer=createObserver?.(crosswalk);
  let excluded=0;
  for(const doc of index.docs.values()){
@@ -237,11 +283,11 @@ export function auditBudgetCrosswalk({index,annual,details,coverageByYear={},dia
   const direct=classifyBudgetDocument(doc,ownYear,crosswalk);
   increment(p.direct,direct.status);
   for(const d of DIMENSIONS)increment(p.dimensions[d],direct.dimensions[d]);
-  for(const d of NATURE_DIMENSIONS){
-   const status=uniqueOwner(index,doc.id)?classifyNatureDocument(doc,ownYear,crosswalk,d,{direct}).status:'ambiguous_document';
-   increment(p.natureDirect[d],status);
-  }
+  const ndResults=Object.fromEntries(NATURE_DIMENSIONS.map(d=>[d,uniqueOwner(index,doc.id)?
+   classifyNatureDocument(doc,ownYear,crosswalk,d,{direct}):{status:'ambiguous_document',code:null}]));
+  for(const d of NATURE_DIMENSIONS)increment(p.natureDirect[d],ndResults[d].status);
   const origin=resolveBudgetOrigin(doc,index,crosswalk);
+  natureMismatch?.observe(doc,listedYear,direct,ndResults.nd4,ndResults.nd6,origin);
   unmatched?.observe(doc,listedYear,direct,origin);
   observer?.observe({doc,listedYear,ownYear,direct,origin});
   increment(p.origin,origin.status);increment(p.originEvidence,origin.evidence);
@@ -256,7 +302,7 @@ export function auditBudgetCrosswalk({index,annual,details,coverageByYear={},dia
    ...Object.fromEntries(NATURE_DIMENSIONS.map(d=>[d,{completeTuples:r.nature[d].tuples.size,distinctCodes:r.nature[d].codes.size,
     excludedIncomplete:r.nature[d].excludedIncomplete,excludedElement00:r.nature[d].excludedElement00}]))})),
   excluded,years:[...byYear.values()].sort((a,b)=>a.year-b.year),
-  ...(unmatched?{unmatchedDiagnostics:unmatched.report()}:{}),
+  ...(unmatched?{unmatchedDiagnostics:unmatched.report(),nd6MismatchDiagnostics:natureMismatch.report()}:{}),
   ...(observer?{comparisonPreflight:observer.report()}:{}),
   monetaryComparisonAuthorized:false,
   caution:'Correspondencia classificatoria do acervo observado, nao atribuicao monetaria, RP inscrito, saldo local ou conciliacao contabil.'};

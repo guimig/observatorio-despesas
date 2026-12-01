@@ -251,3 +251,37 @@ test('auditoria ND por fase conta uma vez cada documento e nao atribui natureza 
   assert.equal(Object.values(counts).reduce((a,b)=>a+b,0),p.documents);
  assert.ok(!JSON.stringify(result).includes(d.id));
 });
+
+test('diagnostico ND6 distingue outra referencia anual e origem confirmada sem imputar classificacao',()=>{
+ const referenceRows=[...detailedRows,{...row('20RL','5112','3'),economicCategory:'3',applicationMode:'90',element:'39'}];
+ const a={...detailedAnnual,years:detailedAnnual.years.map(y=>y.year===2025?{...y,items:5,cents:money(500)}:y)};
+ const details={...detailedCatalog,years:detailedCatalog.years.map(y=>y.year===2025?{...y,granularity:'nd6',rows:referenceRows}:y)};
+ const old=ndDoc(prior,'39');
+ const confirmed=ndDoc(ob,'39'),pending=ndDoc(doc(2026,'OB',2,3),'39');
+ const incomplete=ndDoc(doc(2026,'OB',3,3,{paymentLinksChecked:true}),'39');
+ const otherNd=ndDoc(ne,'30');
+ const matched=ndDoc(doc(2026,'OB',4,3),'30');
+ const zero=ndDoc(doc(2026,'OB',5,3),'00');
+ const r=auditBudgetCrosswalk({index:graph([old,otherNd,confirmed,pending,incomplete,matched,zero],[edge(confirmed,old),edge(incomplete,otherNd)]),annual:a,details,diagnoseUnmatched:true});
+ const diagnosis=r.nd6MismatchDiagnostics;
+ assert.equal(diagnosis.documents,3);assert.equal(diagnosis.buckets.length,1);
+ const bucket=diagnosis.buckets[0],finding=bucket.rows[0];
+ assert.equal(bucket.year,2026);assert.equal(bucket.phase,3);assert.equal(bucket.status,'combination_not_in_catalog');
+ assert.equal(bucket.distinctTuples,1);assert.equal(bucket.omittedDocuments,0);
+ assert.deepEqual(finding.codes,{action:'20RL',program:'5112',group:'3',nd4:'3390',nd6:'339039'});
+ assert.deepEqual(finding.otherCatalogYears,[2025]);
+ assert.deepEqual(finding.originNd6,{same_nd6:1,origin_not_confirmed:1,different_nd6:1});
+ assert.equal(finding.originTemporal.prior_exercise,1);
+ assert.equal(r.years.find(y=>y.year===2026).phases[3].natureDirect.nd6.combination_not_in_catalog,3);
+ assert.equal(diagnosis.monetaryComparisonAuthorized,false);
+ assert.ok(!JSON.stringify(diagnosis).includes(confirmed.id));
+ assert.ok(!JSON.stringify(diagnosis).includes('cents'));
+ assert.equal(auditBudgetCrosswalk({index:graph([confirmed]),annual:a,details}).nd6MismatchDiagnostics,undefined);
+});
+test('diagnostico ND6 limita tuplas e preserva contagem total',()=>{
+ const documents=Array.from({length:25},(_,i)=>ndDoc(doc(2026,'OB',100+i,3),String(60+i)));
+ const r=auditBudgetCrosswalk({index:graph(documents),annual:detailedAnnual,details:detailedCatalog,diagnoseUnmatched:true}).nd6MismatchDiagnostics;
+ assert.equal(r.documents,25);assert.equal(r.buckets.length,1);
+ const b=r.buckets[0];assert.equal(b.status,'code_not_in_catalog');
+ assert.equal(b.distinctTuples,25);assert.equal(b.rows.length,20);assert.equal(b.omittedTuples,5);assert.equal(b.omittedDocuments,5);
+});
