@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {budgetBucket,observedCode,referenceFor,summarizeBudget,matchesBudgetFilters,budgetFacetOptions,documentNature,BUDGET_DIMENSIONS,SIOP_DIMENSIONS,toggleVisibleBudgetOptions,budgetValueMetricAllowed} from '../assets/budget-classification.js';
+import {budgetBucket,observedCode,referenceFor,summarizeBudget,matchesBudgetFilters,budgetFacetOptions,documentNature,BUDGET_DIMENSIONS,SIOP_DIMENSIONS,toggleVisibleBudgetOptions,budgetValueMetricAllowed,itemNatureRows,itemNatureCoverage,matchingItemNatureRows,itemNatureCatalogStatus} from '../assets/budget-classification.js';
 const doc={phase:1,date:'2026-11-01',cents:100,nature:{action:'20RL - Funcionamento',budgetPlan:'0000 - Plano'}};
 test('PO depende de acao e exercicio; ausencia e multiplos nao viram codigo',()=>{
  assert.equal(observedCode(doc.nature.budgetPlan,'budgetPlan'),'0000');
@@ -89,4 +89,47 @@ test('selecao coletiva preserva opcoes fora da busca e nao duplica chaves',()=>{
  assert.deepEqual(toggleVisibleBudgetOptions(['hidden','a'],['a','b','b']),['hidden','a','b']);
  assert.deepEqual(toggleVisibleBudgetOptions(['hidden','a','b'],['a','b']),['hidden']);
  assert.deepEqual(toggleVisibleBudgetOptions(['hidden'],[]),['hidden']);
+});
+
+const ne={...completeNd,id:'158459000012026NE000001',itemsDetailVersion:2};
+const items=[{seq:1,sub:'01',subdesc:'Primeiro',cents:10},{seq:2,sub:'01',subdesc:'Primeiro',cents:20},{seq:3,sub:'16',subdesc:'Segundo',cents:70}];
+const entry=(doc,items,ambiguousIdentity=false)=>({doc,data:{itemsByDocument:{[doc.id]:items}},ambiguousIdentity});
+test('NDD conta NEs distintas por grupo e itens sem replicar montantes',()=>{
+ const rows=itemNatureRows(ne,{items});
+ assert.equal(rows[0].ndd.code,'33903901');
+ const groups=summarizeBudget([entry(ne,items)],'ndd');
+ assert.equal(groups.length,2);
+ assert.equal(groups.find(g=>g.code==='33903901').count,1);
+ assert.equal(groups.find(g=>g.code==='33903901').itemCount,2);
+ assert.equal(groups.find(g=>g.code==='33903916').itemCount,1);
+ assert.ok(groups.every(g=>g.phase[1].cents===null));
+ assert.deepEqual(itemNatureCoverage([entry(ne,items)],'ndd'),{documents:1,withCode:1,withoutCode:0,notApplicable:0,withPartial:0});
+});
+test('subelemento e NDD devem coincidir no mesmo item inclusive nas facetas',()=>{
+ const rows=itemNatureRows(ne,{items});
+ const filters={subelement:[rows[0].subelement.key],ndd:[rows[2].ndd.key]};
+ assert.equal(matchesBudgetFilters(ne,filters,{items}),false);
+ assert.equal(matchingItemNatureRows(ne,filters,{items}).length,0);
+ const groups=budgetFacetOptions([entry(ne,items)],'ndd',filters);
+ assert.equal(groups.find(g=>g.code==='33903901').compatibleItems,2);
+ assert.equal(groups.find(g=>g.code==='33903916').compatible,0);
+ assert.equal(matchesBudgetFilters(ne,{...filters,ndd:[rows[0].ndd.key]},{items}),true);
+ assert.equal(budgetValueMetricAllowed('action',filters,1),false);
+ assert.equal(summarizeBudget([entry(ne,items)],'action',{filters})[0].phase[1].cents,null);
+});
+test('ND parcial preserva subelemento, catalogo ambiguo bloqueia candidatos e outras fases nao recebem itens',()=>{
+ const partial={...ne,nature:{group:'3'}};
+ const r=itemNatureRows(partial,{items});
+ assert.equal(r[0].subelement.code,'01');assert.equal(r[0].ndd.key,'parent_nd_unavailable');
+ assert.equal(itemNatureCatalogStatus(ne,items,{ambiguousIdentity:true}),'ambiguous_identity');
+ assert.equal(itemNatureCatalogStatus(ne,[items[0],items[0]]),'ambiguous_sequence');
+ assert.equal(itemNatureCatalogStatus({...ne,itemsDetailVersion:1},items),'legacy_catalog');
+ assert.equal(itemNatureCatalogStatus(ne,undefined),'not_collected');
+ assert.equal(itemNatureCatalogStatus(ne,[]),'empty_catalog');
+ assert.equal(itemNatureRows({...ne,phase:2},{items}).length,0);
+ assert.equal(itemNatureRows({...ne,id:'158459000012023NE000001'},{items}).length,0);
+ assert.equal(matchesBudgetFilters({...ne,phase:2},{ndd:['not_collected']},{items}),false);
+ assert.equal(itemNatureRows(ne,{items:[{seq:1,sub:'00'}]})[0].ndd.key,'zero_unspecified');
+ assert.equal(itemNatureRows(ne,{items:[{seq:1,sub:'1'}]})[0].ndd.key,'unsupported_format');
+ assert.equal(Object.hasOwn(SIOP_DIMENSIONS,'ndd'),false);
 });
