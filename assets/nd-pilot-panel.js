@@ -1,5 +1,5 @@
 /** Interface do piloto ND; nenhuma consulta externa e nenhum dado persistido. */
-import {formatNdCents,selectNdMovementScope} from './nd-pilot.js';
+import {formatNdCents,selectNdMovementScope,buildNdComparison,ND_COMPARISON_METRICS} from './nd-pilot.js';
 const count=n=>n.toLocaleString('pt-BR');
 const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const money=formatNdCents;
@@ -47,6 +47,69 @@ function setScopeOptions(select,options,preferred='all'){
   const option=node('option',label);option.value=value;return option;
  }));
  select.value=options.some(([value])=>value===preferred)?preferred:'all';
+}
+function renderComparison(host,result){
+ const section=node('details',undefined,'nd-comparison');
+ section.append(node('summary','Comparar naturezas entre exercícios'));
+ section.addEventListener('toggle',()=>{
+  if(!section.open||section.childElementCount>1)return;
+  const content=node('div',undefined,'nd-comparison-content');
+  content.append(node('p','Comparação nominal dos empenhos elegíveis da consulta atual. Cada coluna usa o exercício da identidade da NE, com cobertura documental própria; referências atualizadas podem ter datas diferentes. Não são totais anuais de execução, saldo ou medida de variação real.','helper'));
+  const controls=node('div',undefined,'advanced-fields budget-filters');
+  const metric=scopeSelect('Medida monetária'),code=scopeSelect('Natureza (ND6)');
+  setScopeOptions(metric.select,Object.entries(ND_COMPARISON_METRICS),'issueYearNet');
+  const codes=[...new Set(result.groups.map(g=>g.code))].sort();
+  setScopeOptions(code.select,[['all','8 maiores no conjunto'],...codes.map(c=>{
+   const labels=[...new Set(result.groups.filter(g=>g.code===c).map(description).filter(Boolean))];
+   return [c,c+(labels.length===1?' — '+labels[0]:'')];
+  })]);
+  controls.append(metric.field,code.field);content.append(controls);
+  const output=node('div'),note=node('p',undefined,'small-muted');
+  note.setAttribute('role','status');note.setAttribute('aria-live','polite');
+  content.append(note,output);
+  const percentage=new Intl.NumberFormat('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
+  function render(){
+   const comparison=buildNdComparison(result,metric.select.value);
+   output.replaceChildren();
+   if(comparison.status!=='available'){note.textContent='Comparação indisponível.';return;}
+   const coverage=node('div',undefined,'quality-grid nd-comparison-coverage');
+   for(const y of comparison.years){
+    const block=node('div',undefined,'quality-metric');
+    block.append(node('span',y.year+' · NEs elegíveis'),node('strong',count(y.eligible)+'/'+count(y.commitments)),
+     node('span',y.value===null?'Sem valor elegível':money(y.value)+' · total elegível da medida','small-muted'));
+    coverage.append(block);
+   }
+   output.append(coverage);
+   const rows=code.select.value==='all'?comparison.rows.slice(0,8):comparison.rows.filter(r=>r.code===code.select.value);
+   note.textContent=code.select.value==='all'?'Mostrando '+count(rows.length)+' de '+count(comparison.rows.length)+' naturezas, ordenadas pela soma da medida nos exercícios.':'Natureza selecionada: '+code.select.value+'.';
+   const {scroll,body}=tableFor(['ND6',...comparison.years.map(y=>y.year)],'Comparação nominal da medida por ND e exercício da NE');
+   scroll.classList.add('nd-comparison-chart');
+   for(const r of rows){
+    const tr=node('tr'),th=node('th',r.code);th.scope='row';
+    const labels=[...new Set(result.groups.filter(g=>g.code===r.code).map(description).filter(Boolean))];
+    if(labels.length===1)th.append(node('span',labels[0],'small-muted'));
+    tr.append(th);
+    for(const c of r.cells){
+     const td=node('td',undefined,'nd-comparison-cell');
+     if(c.value===null){td.append(node('span','Sem evidência elegível','small-muted'));}
+     else{
+      td.append(node('strong',money(c.value)),node('span',count(c.commitments)+' NEs'+
+       (c.shareBasisPoints===null?'':' · '+percentage.format(c.shareBasisPoints/100)+'% do total elegível'),'small-muted'));
+      const bar=node('progress',undefined,'budget-bar-progress');bar.max=100;
+      bar.value=comparison.maxCents>0n?Number(c.value*10000n/comparison.maxCents)/100:0;
+      bar.setAttribute('aria-label',c.year+' · '+r.code+' · proporção do maior valor elegível da medida');
+      td.append(bar);
+     }
+     tr.append(td);
+    }
+    body.append(tr);
+   }
+   output.append(scroll,node('p','Barras na mesma escala para todos os exercícios e naturezas da medida. Participação calculada sobre todo o valor elegível do respectivo exercício (truncada a duas casas decimais), não sobre as naturezas exibidas. Ausência de evidência não significa zero.','helper'));
+  }
+  metric.select.addEventListener('change',render);code.select.addEventListener('change',render);
+  section.append(content);render();
+ });
+ host.append(section);
 }
 function renderMovementScope(host,result){
  const controls=node('div',undefined,'advanced-fields budget-filters');
@@ -135,7 +198,8 @@ export function renderNdPilotView(host,result,{openDocument=()=>{}}={}){
    group.append(list);
   });bars.append(group);
  }
- host.append(bars,node('h3','Movimentações por mês efetivo — histórico das NEs selecionadas'));
+ host.append(bars);renderComparison(host,result);
+ host.append(node('h3','Movimentações por mês efetivo — histórico das NEs selecionadas'));
  host.append(node('p','Os filtros abaixo atuam somente nesta série. Exercício refere-se à identidade da NE; mês refere-se à data efetiva de cada movimento, inclusive fora da janela de listagem usada na consulta. Os indicadores e a distribuição acima permanecem no recorte documental original. A série não representa a execução integral de cada mês; meses sem movimento observado não são preenchidos com zero.','helper'));
  renderMovementScope(host,result);
 }
