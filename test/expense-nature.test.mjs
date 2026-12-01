@@ -54,3 +54,43 @@ test('bloco ND não combina observações parciais nem altera conflito em revis�
  assert.equal(mergeNatureNdFields(complete,{group:'4'},{...complete,group:'4'},{date}).nature.element,undefined);
  assert.deepEqual(mergeNatureNdFields(complete,{},complete,{date}).nature,complete);
 });
+
+const auditToday='2026-03-01';
+const historyItem=(seq,sub,cents=100)=>({seq,sub,cents,historyChecked:true,historyCheckedAt:'2026-02-28',
+ movements:[{date:'2026-01-02',type:'original',cents}]});
+function monetaryAudit(d,items,observations=[],owners=['a']){
+ const index={docs:new Map([[d.id,d]]),owners:new Map([[d.id,owners]]),
+ byNe:new Map([[d.id,{items}]]),observations:new Map([[d.id,observations]])};
+ return auditExpenseNature({index,today:auditToday});
+}
+test('preflight distingue ND completa de NDD e nunca autoriza montantes',()=>{
+ const d=doc(1),items=[historyItem(1,'01',40),historyItem(2,'16',60)];
+ const r=monetaryAudit(d,items),p=r.years[0].ndd.monetaryPreflight;
+ assert.equal(p.ndTechnicalCandidates,1);assert.equal(p.technicalCandidates,1);
+ assert.equal(p.technicalCandidateItems,2);assert.equal(p.operationCounts.initial,2);
+ assert.equal(r.monetaryAggregationAuthorized,false);
+ assert.equal(JSON.stringify(r).includes(d.id),false);
+ const partial=monetaryAudit(d,[items[0],{...items[1],sub:'00'}]).years[0].ndd.monetaryPreflight;
+ assert.equal(partial.ndTechnicalCandidates,1);assert.equal(partial.technicalCandidates,0);
+ assert.equal(partial.excludedReasons.classification_incomplete,1);
+});
+test('preflight separa reforco e anulacao do exercicio e cancelamento de RAP',()=>{
+ const d=doc(1,1,{id:'158459000012025NE000001',date:'2025-01-02',cents:100});
+ const i={...historyItem(1,'16'),movements:[{date:'2025-01-02',type:'original',cents:100},
+ {date:'2025-03-01',type:'reinforcement',cents:40},{date:'2025-04-01',type:'annulment',cents:10},
+ {date:'2026-01-03',type:'cancellation',cents:30}]};
+ const p=monetaryAudit(d,[i]).years[0].ndd.monetaryPreflight;
+ assert.equal(p.technicalCandidates,1);
+ assert.deepEqual(p.operationCounts,{initial:1,issue_year_reinforcement:1,issue_year_annulment:1,prior_year_cancellation:1});
+});
+test('preflight bloqueia referencia ambigua, historico desatualizado e data aberta',()=>{
+ const d=doc(1),i=historyItem(1,'16');
+ const conflict=monetaryAudit(d,[i],[{id:d.id,date:d.date,cents:99}]).years[0].ndd.monetaryPreflight;
+ assert.equal(conflict.technicalCandidates,0);assert.equal(conflict.excludedReasons.ambiguous_or_invalid_reference,1);
+ const stale=monetaryAudit(d,[{...i,historyCheckedAt:'2026-01-01'}]).years[0].ndd.monetaryPreflight;
+ assert.equal(stale.ndTechnicalCandidates,0);assert.equal(stale.ndExcludedReasons.history_reference_date_unverified,1);
+ const future=monetaryAudit(d,[{...i,historyCheckedAt:auditToday,movements:[...i.movements,{date:auditToday,type:'reinforcement',cents:0}]}]).years[0].ndd.monetaryPreflight;
+ assert.equal(future.technicalCandidates,0);assert.equal(future.excludedReasons.movement_window_unverified,1);
+ const missing=monetaryAudit(d,[{...i,historyChecked:false}]).years[0].ndd.monetaryPreflight;
+ assert.equal(missing.technicalCandidates,0);assert.equal(missing.excludedReasons.history_partial,1);
+});
