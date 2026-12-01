@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {budgetBucket,observedCode,referenceFor,summarizeBudget,matchesBudgetFilters,budgetFacetOptions} from '../assets/budget-classification.js';
+import {budgetBucket,observedCode,referenceFor,summarizeBudget,matchesBudgetFilters,budgetFacetOptions,documentNature,BUDGET_DIMENSIONS,SIOP_DIMENSIONS,toggleVisibleBudgetOptions,budgetValueMetricAllowed} from '../assets/budget-classification.js';
 const doc={phase:1,date:'2026-11-01',cents:100,nature:{action:'20RL - Funcionamento',budgetPlan:'0000 - Plano'}};
 test('PO depende de acao e exercicio; ausencia e multiplos nao viram codigo',()=>{
  assert.equal(observedCode(doc.nature.budgetPlan,'budgetPlan'),'0000');
@@ -49,4 +49,44 @@ test('facetas mantem opcoes sem correspondencia e contagem condicionada; PI tem 
  assert.equal(groups.find(g=>g.code==='2994').compatible,0);
  assert.equal(groups.find(g=>g.code==='20RL').compatible,1);
  assert.deepEqual(JSON.parse(budgetBucket(a,'pi',{confirmedPi:['ABC']}).key),['2026','pi',null,'ABC']);
+});
+
+const completeNd={...doc,nature:{...doc.nature,economicCategory:'3 - Corrente',group:'3 - ODC',applicationMode:'90 - Direta',element:'39 - Serviços'}};
+test('ND agrupa por codigo e ano, nao rotulo, e separa estados incompletos',()=>{
+ assert.equal(BUDGET_DIMENSIONS.nd,'Natureza da despesa (ND)');
+ assert.equal(Object.hasOwn(SIOP_DIMENSIONS,'nd'),false);
+ const b=budgetBucket(completeNd,'nd');
+ assert.equal(b.code,'339039');assert.equal(b.kind,'observed');
+ assert.deepEqual(JSON.parse(b.key),['2026','nd',null,'339039']);
+ assert.equal(budgetBucket({...completeNd,nature:{...completeNd.nature,element:'39 - Outro rótulo'}},'nd').key,b.key);
+ assert.notEqual(budgetBucket({...completeNd,date:'2025-11-01'},'nd').key,b.key);
+ assert.equal(budgetBucket(doc,'nd').key,'missing');
+ assert.equal(budgetBucket({...doc,nature:{group:'3'}},'nd').key,'partial');
+ assert.equal(budgetBucket({...completeNd,nature:{...completeNd.nature,element:'abc'}},'nd').key,'invalid');
+ assert.equal(budgetBucket({...completeNd,nature:{...completeNd.nature,element:'-4 - Múltiplo'}},'nd').key,'multiple');
+ assert.equal(referenceFor({dictionaries:[{year:2026,rows:[{kind:'nd',code:b.code,label:'invalido'}]}]},b,'nd'),null);
+ assert.equal(documentNature(completeNd).code,b.code);
+});
+test('ND combina filtros e contagens sem total monetario',()=>{
+ const a=completeNd,b={...doc,nature:{...doc.nature,group:'3'}},c={...completeNd,nature:{...completeNd.nature,action:'2994',element:'30'}};
+ const filters={nd:[budgetBucket(a,'nd').key,'partial'],action:[budgetBucket(a,'action').key]};
+ assert.equal(matchesBudgetFilters(a,filters),true);
+ assert.equal(matchesBudgetFilters(b,filters),true);
+ assert.equal(matchesBudgetFilters(c,filters),false);
+ const groups=budgetFacetOptions([{doc:a},{doc:b},{doc:c}],'nd',filters);
+ assert.equal(groups.find(g=>g.code==='339039').compatible,1);
+ assert.equal(groups.find(g=>g.code==='339030').compatible,0);
+ assert.equal(groups.find(g=>g.key==='partial').compatible,1);
+ for(const g of summarizeBudget([{doc:a},{doc:{...a,phase:2,cents:20}}],'nd')){
+  assert.equal(g.count,2);assert.equal(g.phase[1].cents,null);assert.equal(g.phase[2].cents,null);
+ }
+ assert.equal(budgetValueMetricAllowed('nd',{},1),false);
+ assert.equal(budgetValueMetricAllowed('action',filters,1),false);
+ assert.equal(budgetValueMetricAllowed('action',{},'all'),false);
+ assert.equal(budgetValueMetricAllowed('action',{},'2'),true);
+});
+test('selecao coletiva preserva opcoes fora da busca e nao duplica chaves',()=>{
+ assert.deepEqual(toggleVisibleBudgetOptions(['hidden','a'],['a','b','b']),['hidden','a','b']);
+ assert.deepEqual(toggleVisibleBudgetOptions(['hidden','a','b'],['a','b']),['hidden']);
+ assert.deepEqual(toggleVisibleBudgetOptions(['hidden'],[]),['hidden']);
 });

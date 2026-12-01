@@ -1,22 +1,7 @@
 /** Natureza documental observada (ND6) e candidata a detalhamento por item.
  * Código estrutural não confirma validade contábil ou pertencimento a UO. */
-import {budgetBucket} from './budget-classification.js';
-export const ND_COMPONENTS=Object.freeze(['economicCategory','group','applicationMode','element']);
-
-export function documentNature(doc){
- const components={},states={};
- for(const dimension of ND_COMPONENTS){
-  const bucket=budgetBucket(doc,dimension);
-  const state=bucket.kind==='multiple'?'multiple':bucket.kind==='missing'?'missing':
-   bucket.code?'observed':'invalid';
-  states[dimension]=state;
-  if(state==='observed')components[dimension]=bucket.code;
- }
- const values=Object.values(states);
- const status=values.includes('multiple')?'multiple':values.includes('invalid')?'invalid':
-  values.every(v=>v==='observed')?'complete':values.every(v=>v==='missing')?'missing':'partial';
- return {status,components,states,code:status==='complete'?ND_COMPONENTS.map(d=>components[d]).join(''):null};
-}
+import {documentNature,ND_COMPONENTS} from './budget-classification.js';
+export {documentNature,ND_COMPONENTS};
 
 /** A fonte registra subelemento do item (dois dígitos), não ND completa do item.
  * Não interpretar código do item de compra ou texto livre como subelemento.
