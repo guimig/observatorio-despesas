@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {documentNature,itemSubelement,candidateDetailedNature} from '../assets/expense-nature.js';
+import {documentNature,itemSubelement,candidateDetailedNature,mergeNatureNdFields} from '../assets/expense-nature.js';
 import {auditExpenseNature} from '../src/audit-expense-nature.mjs';
 const nature={economicCategory:'3 - Corrente',group:'3 - ODC',applicationMode:'90 - Direta',element:'39 - Serviços'};
 const doc=(n,phase=1,fields={})=>({id:'158459000012026'+(phase===1?'NE':phase===2?'NS':'OB')+String(n).padStart(6,'0'),date:'2026-01-02',phase,nature,cents:100,itemsDetailVersion:2,...fields});
@@ -41,4 +41,16 @@ test('catalogo legado e sequencias repetidas nao geram candidatos',()=>{
  const r=auditExpenseNature({index,dictionaries:[{source:'SIOP',uo:'26422',year:2026,rows:[{kind:'element',code:'39'}]}]});
  assert.equal(r.years[0].ndd.items,0);assert.deepEqual(r.years[0].ndd.catalog,{legacy_catalog:1,ambiguous_sequence:1});
  assert.equal(r.years[0].siop.dimensions.element,1);assert.equal(r.institutionalJointNdValidated,false);
+});
+
+test('bloco ND não combina observações parciais nem altera conflito em revisão',()=>{
+ const date='2026-01-02',old={economicCategory:'3',group:'3'},fresh={applicationMode:'90',element:'39'};
+ const merged=mergeNatureNdFields(old,fresh,{...old,...fresh},{date});
+ assert.equal(documentNature({date,nature:merged.nature}).status,'partial');
+ const complete={...old,...fresh};
+ assert.equal(mergeNatureNdFields(old,complete,complete,{date,review:true}).status,'complete_recovered');
+ const conflict={...complete,group:'4'};
+ assert.equal(mergeNatureNdFields(complete,conflict,conflict,{date,review:true}).nature.group,'3');
+ assert.equal(mergeNatureNdFields(complete,{group:'4'},{...complete,group:'4'},{date}).nature.element,undefined);
+ assert.deepEqual(mergeNatureNdFields(complete,{},complete,{date}).nature,complete);
 });
