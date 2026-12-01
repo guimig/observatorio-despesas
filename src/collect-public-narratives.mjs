@@ -43,13 +43,14 @@ export async function refreshNarratives({
   const contractPlan=contracts?planNarrativeReviews(contracts,{kind:'contract',now,batch,state}):[];
   const commitmentPlan=token&&scope!=='pncp'?planCommitmentNarratives(months,{now,batch:commitmentDays}):[];
   const otherPlan=token&&scope!=='pncp'?planOtherDocumentNarratives(months,{now,batch:otherPhaseDays}):[];
-  const classificationPlan=token&&scope!=='pncp'?planClassificationReview(months,{now,batch:classificationDays,state,
+  let classificationSelection=null;
+  const classificationPlan=token&&scope!=='pncp'?planClassificationReview(months,{now,batch:classificationDays,state,report:r=>{classificationSelection=r;},
     exclude:[...commitmentPlan.map(d=>d+'/1'),...otherPlan.map(x=>x.date+'/'+x.phase)]}):[];
   const report={notices:noticePlan.length,contracts:contractPlan.length,
     commitmentDates:commitmentPlan.length,otherDocumentDates:otherPlan.length,
     reviewedNotices:0,reviewedContracts:0,
     reviewedCommitmentDates:0,reviewedOtherDocumentDates:0,failures:0};
-  if(classificationDays)Object.assign(report,{classificationDates:classificationPlan.length,reviewedClassificationDates:0,classifiedDocuments:0,classificationSkipped:0,ndRecovered:0,ndConflicts:0});
+  if(classificationDays)Object.assign(report,{classificationSelection,classificationDates:classificationPlan.length,reviewedClassificationDates:0,classifiedDocuments:0,classificationSkipped:0,ndRecovered:0,ndConflicts:0});
   if(dryRun)return report;
   let nextNotices=notices,nextContracts=contracts;
   for(const item of noticePlan){
