@@ -42,6 +42,29 @@ function summarizeDescriptionEvidence(groups){
   reviewCodes:review.slice(0,20),omittedReviewCodes:Math.max(0,review.length-20),
   independentReferenceValidated:false,monetaryAggregationAuthorized:false};
 }
+// Planejamento de sondagem externa: códigos completos observados, não uma
+// validação de classificação. Deduplicar consultas sem misturar exercícios.
+function planIndependentReference(byYear){
+ const codes=new Map();let excludedCodes=0,excludedItems=0,excludedTechnicalItems=0;
+ for(const {year,_descriptions} of byYear.values())for(const [code,g] of _descriptions){
+  if(code.slice(4,6)==='00'){
+   excludedCodes++;excludedItems+=g.items;excludedTechnicalItems+=g.technicalItems;continue;
+  }
+  let entry=codes.get(code);
+  if(!entry){entry={code,items:0,technicalItems:0,years:[]};codes.set(code,entry);}
+  entry.items+=g.items;entry.technicalItems+=g.technicalItems;
+  entry.years.push({year,items:g.items,technicalItems:g.technicalItems});
+ }
+ const ordered=[...codes.values()].sort((a,b)=>b.technicalItems-a.technicalItems||b.items-a.items||a.code.localeCompare(b.code));
+ const selected=ordered.slice(0,6).map(r=>({...r,years:r.years.sort((a,b)=>a.year-b.year)}));
+ const sum=(rows,key)=>rows.reduce((n,r)=>n+r[key],0);
+ return {scope:'candidate_codes_across_identity_years',distinctCodes:ordered.length,
+  items:sum(ordered,'items'),technicalItems:sum(ordered,'technicalItems'),
+  excludedParent00:{yearCodes:excludedCodes,items:excludedItems,technicalItems:excludedTechnicalItems},
+  selected,omittedCodes:ordered.length-selected.length,
+  omittedItems:sum(ordered.slice(6),'items'),omittedTechnicalItems:sum(ordered.slice(6),'technicalItems'),
+  independentReferenceValidated:false,monetaryAggregationAuthorized:false};
+}
 const emptyItems=()=>({commitments:0,catalog:{},nddByCommitment:{},items:0,subelement:{},candidate:{},
  subelementLabelPresent:0,itemValues:{},catalogValueEvidence:{},distinctCandidateCodes:0,monetaryPreflight:{commitments:0,historyStatus:{},referenceComparison:{},classificationStatus:{},technicalCandidates:0,technicalCandidateItems:0,ndTechnicalCandidates:0,ndTechnicalCandidateItems:0,operationCounts:{},ndOperationCounts:{},excludedReasons:{},ndExcludedReasons:{}}});
 
@@ -152,7 +175,7 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
   row.siop??={status:'dictionary_unavailable'};
   return row;
  });
- return {schemaVersion:1,scope:'siafi_identity_year',years:rows,excluded,
+ return {schemaVersion:1,scope:'siafi_identity_year',years:rows,excluded,referenceProbePlan:planIndependentReference(byYear),
   nddProvenance:'candidate_from_document_nd_and_item_subelement',institutionalJointNdValidated:false,
   monetaryAggregationAuthorized:false,
   monetaryPreflightScope:'counts_only_closed_movement_days_structural_candidates',
