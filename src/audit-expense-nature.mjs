@@ -2,7 +2,7 @@
 import {ND_COMPONENTS,documentNature,itemSubelement,candidateDetailedNature} from '../assets/expense-nature.js';
 import {observedCode,itemNatureCatalogStatus} from '../assets/budget-classification.js';
 import {createNatureAggregationExperiment} from './expense-nature-aggregation-experiment.mjs';
-import {commitmentValueEvidence} from '../assets/siafi-movement-reconciliation.js';
+import {natureMonetaryEligibility} from '../assets/nature-monetary-eligibility.js';
 import {FIRST_YEAR,inScopeNe} from './collection-scope.mjs';
 
 const DOC=/^158459\d{5}(20\d{2})[A-Z]{2}\d{6}$/;
@@ -82,27 +82,12 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
   inc(n.catalogValueEvidence,valueStatus);
   if(!validDay(today)){inc(preflight.excludedReasons,'audit_date_unavailable');inc(preflight.ndExcludedReasons,'audit_date_unavailable');continue;}
   const observations=index.observations?.get(doc.id)||[];
-  const evidence=commitmentValueEvidence(doc,items,observations,{today,uniqueIdentity:true});
-  inc(preflight.historyStatus,evidence.itemsStatus);
-  inc(preflight.referenceComparison,evidence.comparison);
-  const classification=candidates===items.length?'all_items_candidate':candidates?'partial_candidates':'no_candidates';
-  inc(preflight.classificationStatus,classification);
-  // Gate comum: reconstrução integral da NE, referência documental inequívoca
-  // e datas conferidas. ND não depende de todos os subelementos disponíveis.
-  const common=[];
-  const refs=[{date:doc.date,cents:doc.cents},...observations];
-  const latest=refs.filter(r=>r.date===evidence.referenceDate);
-  if(!latest.length||latest.some(r=>!validDay(r.date)||!amount(r.cents)||r.cents!==evidence.referenceCents||r.amountKnown===false)||
-    refs.some(r=>!validDay(r.date)||r.date>today))common.push('ambiguous_or_invalid_reference');
-  if(evidence.itemsStatus!=='internally_reconciled')common.push('history_'+evidence.itemsStatus);
-  if(evidence.comparison!=='matching'||doc.amountKnown===false)common.push('reference_not_confirmed');
-  if(items.some(i=>!validDay(i.historyCheckedAt)||i.historyCheckedAt<evidence.referenceDate||i.historyCheckedAt>today))
-   common.push('history_reference_date_unverified');
-  if(items.some(i=>!Array.isArray(i.movements)||i.movements.some(m=>!validDay(m?.date)||m.date>=today||m.date>i.historyCheckedAt)))
-   common.push('movement_window_unverified');
-  const ndBlockers=[...common],nddBlockers=[...common];
-  if(nd.status!=='complete')ndBlockers.push('classification_incomplete');
-  if(classification!=='all_items_candidate')nddBlockers.push('classification_incomplete');
+  const {evidence,classification,ndBlockers,nddBlockers}=natureMonetaryEligibility(doc,items,{today,observations,uniqueIdentity:true});
+  if(evidence){
+   inc(preflight.historyStatus,evidence.itemsStatus);
+   inc(preflight.referenceComparison,evidence.comparison);
+   inc(preflight.classificationStatus,classification);
+  }
   for(const b of ndBlockers)inc(preflight.ndExcludedReasons,b);
   for(const b of nddBlockers)inc(preflight.excludedReasons,b);
   if(!ndBlockers.length){
