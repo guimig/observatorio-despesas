@@ -63,6 +63,70 @@ jobs:
         run: npm run audit:four-fronts
       - name: Validar planejamento do historico orcamentario sem API
         run: npm run budget-history:plan
-      - name: Sondar catalogos NDD uma unica vez
+      - name: Verificar controle positivo e formato dos codigos de catalogo
         if: github.event_name == 'pull_request' && github.head_ref == 'diagnostico/ndd-catalogos-pontual'
-        run: npm run probe:ndd-reference
+        run: |
+          node --input-type=module <<'JS'
+          const sources={
+            material:['https://dadosabertos.compras.gov.br/modulo-material/5_consultarMaterialNaturezaDespesa','33903000'],
+            service:['https://dadosabertos.compras.gov.br/modulo-servico/8_consultarNaturezaDespesaServico','33903900']
+          };
+          const maxBytes=256*1024,results=[];
+          let halted=false,failures=0;
+          function codeOf(row){
+            const c=row?.codigoNaturezaDespesa;
+            const raw=typeof c==='string'?c:typeof c==='number'&&Number.isSafeInteger(c)?String(c):'';
+            return /^\d{6}(\d{2})?$/.test(raw)?raw:null;
+          }
+          async function inspect(source,endpoint,kind,code){
+            const url=new URL(endpoint);url.searchParams.set('pagina','1');
+            if(source==='material')url.searchParams.set('tamanhoPagina','10');
+            if(code)url.searchParams.set('codigoNaturezaDespesa',code);
+            let r={source,kind,code:code??null},observed=null;
+            try{
+              const response=await fetch(url,{headers:{accept:'application/json'},signal:AbortSignal.timeout(15000),redirect:'error'});
+              r.http=response.status;
+              if(!response.ok){await response.body?.cancel();throw Error('http_'+response.status);}
+              const reader=response.body.getReader(),decoder=new TextDecoder();
+              let bytes=0,raw='';
+              try{
+                while(true){
+                  const {done,value}=await reader.read();if(done)break;
+                  bytes+=value.byteLength;
+                  if(bytes>maxBytes){await reader.cancel();throw Error('response_too_large');}
+                  raw+=decoder.decode(value,{stream:true});
+                }
+                raw+=decoder.decode();
+              }finally{reader.releaseLock();}
+              let payload;try{payload=JSON.parse(raw);}catch{throw Error('unexpected_schema');}
+              if(!Array.isArray(payload?.resultado))throw Error('unexpected_schema');
+              const rows=payload.resultado,codes=rows.map(codeOf).filter(Boolean);
+              observed=codes[0]??null;
+              const types={},lengths={};
+              for(const row of rows){
+                const c=row?.codigoNaturezaDespesa,t=typeof c;
+                types[t]=(types[t]||0)+1;
+                const key=codeOf(row)?.length??'unrecognized';lengths[key]=(lengths[key]||0)+1;
+              }
+              r={...r,status:'observed_page',rows:rows.length,types,lengths,
+                suffix00:codes.filter(c=>c.length===8&&c.endsWith('00')).length,
+                sampleCodes:[...new Set(codes)].slice(0,10),
+                exact:code?codes.filter(c=>c===code).length:null};
+              failures=0;
+            }catch(e){
+              r.status=/^http_\d{3}$/.test(e?.message)||['unexpected_schema','response_too_large'].includes(e?.message)?e.message:'network_or_unavailable';
+              failures=r.status==='network_or_unavailable'||/^http_5\d\d$/.test(r.status)?failures+1:0;
+              if(/^http_(401|403|429)$/.test(r.status)||failures>=2)halted=true;
+            }
+            results.push(r);return observed;
+          }
+          for(const [source,[url,generic]] of Object.entries(sources)){
+            if(halted)break;
+            const observed=await inspect(source,url,'unfiltered');
+            if(halted)break;
+            if(observed)await inspect(source,url,'positive_control',observed);
+            if(halted)break;
+            if(generic!==observed)await inspect(source,url,'generic_nd8',generic);
+          }
+          console.log(JSON.stringify({maxCalls:6,executed:results.length,firstPageOnly:true,results,annualReference:false,independentReferenceValidated:false,monetaryAggregationAuthorized:false},null,2));
+          JS
