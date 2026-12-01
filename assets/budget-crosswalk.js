@@ -226,7 +226,7 @@ export function auditBudgetCrosswalk({index,annual,details,coverageByYear={},dia
 /** Recorte exato exportado pelo painel institucional, sem produto cartesiano.
  * Usa classificação direta e exercício do ID; não usa valores nem infere origem. */
 export function prepareDocumentBudgetScope(detail,annual,filters={}){
- if(!detailMatchesAnnual(detail,annual))return null;
+ if(!detailMatchesAnnual(detail,annual)||Object.keys(filters).some(d=>!DIMENSIONS.includes(d)))return null;
  const selected=filterDetailRows(detail.rows,filters);
  const complete=selected.filter(r=>DIMENSIONS.every(d=>r[d]!==null));
  if(!complete.length)return null;
