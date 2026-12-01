@@ -268,7 +268,12 @@ export function prepareDocumentBudgetScope(detail,annual,filters={}){
  if(!detailMatchesAnnual(detail,annual)||Object.keys(filters).some(d=>!detailFilterDimensions(detail).includes(d)))return null;
  const dimension=Object.hasOwn(filters,'nd6')?'nd6':Object.hasOwn(filters,'nd4')?'nd4':null;
  const selected=filterDetailRows(detail.rows,filters);
- const complete=selected.filter(r=>DIMENSIONS.every(d=>r[d]!==null));
+ const complete=selected.filter(r=>{
+  if(!DIMENSIONS.every(d=>r[d]!==null))return false;
+  if(!dimension)return true;
+  const code=detailNatureCode(r,dimension);
+  return code!==null&&(dimension!=='nd6'||!code.endsWith('00'));
+ });
  if(!complete.length)return null;
  const reference={tuples:new Set(complete.map(detailGroupKey)),codes:Object.fromEntries(DIMENSIONS.map(d=>[d,new Set(complete.map(r=>r[d]))]))};
  const codes=Object.fromEntries(DIMENSIONS.map(d=>[d,[...reference.codes[d]].sort()]));
