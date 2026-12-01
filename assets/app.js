@@ -1,5 +1,5 @@
 import {buildIntegratedIndex,neEvidenceLevel,instrumentAssociations,scopeFinancialEvidence,trajectoryMatches,itemReferenceCandidates,ataControlFor,scopeItemReferences,noticeAtaItemReferences,ataFilesUrl,contextualEvidenceMatches,cguContractExecutionEvidence} from './integrated-trajectory.js';
-import {BUDGET_DIMENSIONS,SIOP_DIMENSIONS,budgetBucket,referenceFor,summarizeBudget,matchesBudgetFilters,budgetFacetOptions,documentNature,ND_STATUS_LABELS,toggleVisibleBudgetOptions,budgetValueMetricAllowed} from './budget-classification.js';
+import {BUDGET_DIMENSIONS,SIOP_DIMENSIONS,budgetBucket,referenceFor,summarizeBudget,matchesBudgetFilters,budgetFacetOptions,documentNature,ND_STATUS_LABELS,toggleVisibleBudgetOptions,budgetValueMetricAllowed,ITEM_NATURE_DIMENSIONS,ITEM_NATURE_STATUS_LABELS,isItemNatureDimension,itemNatureCatalogStatus,itemNatureRows,matchingItemNatureRows,itemNatureCoverage} from './budget-classification.js';
 import {filterStructuredNotice,filterStructuredContract,filterStructuredAta,filterStructuredTenderItem,validRange,validityStatus,matchesCatalogSearch,compareCatalogDates,parseReaisFilter,isIfcAdhesion,isAraquariAdhesion} from './procurement-structured-filters.js';
 import { matchDocumentContract, assessContractAttribution, assessNoticeAttribution } from './procurement-links.js';
 import {procurementFinancialEvidence,procurementEvidenceDetails} from './procurement-financial-evidence.js';
@@ -391,7 +391,18 @@ function searchText(value) {
 function confirmedPi(doc){
  return pncpCommitmentEvidence(doc).map(({detail})=>detail.pi).filter(Boolean);
 }
-function budgetMatches(doc,except=null){return matchesBudgetFilters(doc,state.budgetSelections,{confirmedPi:confirmedPi(doc),except});}
+function itemNatureContext(entry){
+ return {items:entry.data?.itemsByDocument?.[entry.doc.id],ambiguousIdentity:entry.ambiguousIdentity===true};
+}
+function budgetMatches(entry,except=null){
+ return matchesBudgetFilters(entry.doc,state.budgetSelections,{confirmedPi:confirmedPi(entry.doc),except,...itemNatureContext(entry)});
+}
+function itemNatureFiltersActive(){return ITEM_NATURE_DIMENSIONS.some(d=>state.budgetSelections[d]?.length);}
+function loadedNeOwners(){
+ const counts=new Map();
+ for(const m of cache.values())for(const d of m.documents)if(d.phase===1)counts.set(d.id,(counts.get(d.id)||0)+1);
+ return counts;
+}
 function toggleBudgetSelection(dimension,key){
  const current=state.budgetSelections[dimension]||[];
  const next=current.includes(key)?current.filter(k=>k!==key):[...current,key];
@@ -404,6 +415,12 @@ function documentNatureLabel(doc){
 }
 function budgetSelectionLabel(dimension,key){
  if(dimension==='nd'&&Object.hasOwn(ND_STATUS_LABELS,key))return ND_STATUS_LABELS[key];
+ if(isItemNatureDimension(dimension)&&Object.hasOwn(ITEM_NATURE_STATUS_LABELS,key))return ITEM_NATURE_STATUS_LABELS[key];
+ if(dimension==='subelement'){
+  try{const [year,,element,code,description]=JSON.parse(key);
+   return year+' · '+code+(description?' — '+description:'')+' · '+(element?'Elemento '+element:'Elemento não confirmado');
+  }catch{return key;}
+ }
  const labels={missing:'Não recuperado / não informado',multiple:'Múltiplas classificações (sem rateio)',context_missing:'Sem ação inequívoca'};
  if(labels[key])return labels[key];
  try{const parts=JSON.parse(key),[year,,action,code]=parts;return year+' · '+(parts.length===3?action:(action?action+' / ':'')+code);}catch{return key;}
@@ -415,7 +432,7 @@ function filteredDocuments({ignoreBudget=false}={}) {
   const query = searchText(state.search);
   const compactCode = value => searchText(value).replace(/[.\/\s-]/g, '');
   const code = compactCode(query);
-  const matches = [];
+  const matches = [],owners=loadedNeOwners();
   for (const data of months) {
     const observed = new Set((data.phaseObservations || [])
       .filter(item => String(item.phase) === state.phase).map(item => item.id));
@@ -429,7 +446,6 @@ function filteredDocuments({ignoreBudget=false}={}) {
       if(state.budgetScope&&(observation||!matchesDocumentBudgetScope(doc,state.budgetScope)))continue;
       if (state.phase !== 'all' && String(doc.phase) !== state.phase && (state.budgetScope||!observed.has(doc.id))) continue;
       if (state.day !== 'all' && listingDate !== state.day) continue;
-      if(!ignoreBudget&&!budgetMatches(doc))continue;
       const codes = [doc.id, doc.process, doc.partyRef,query?documentNature(doc).code:null].filter(Boolean).map(compactCode);
       const fields = [doc.id, doc.process, doc.cpfMasked, doc.partyRef,
         doc.partyRef && ownerData.beneficiaries?.[doc.partyRef], ...Object.values(doc.nature || {}),
@@ -437,13 +453,14 @@ function filteredDocuments({ignoreBudget=false}={}) {
       const exactCode = code && codes.includes(code);
       if (!query || exactCode || searchText(fields.filter(Boolean).join(' ')).includes(query) ||
           (code && codes.some(value => value.includes(code)))) {
-        matches.push({doc,data:ownerData,listingDate,observation});
+        matches.push({doc,data:ownerData,listingDate,observation,ambiguousIdentity:(owners.get(doc.id)||0)>1});
       }
     }
   }
   const seen=new Set();
   return matches.sort((a,b)=>b.listingDate.localeCompare(a.listingDate)||b.doc.id.localeCompare(a.doc.id))
-    .filter(({doc})=>{if(seen.has(doc.id))return false;seen.add(doc.id);return true;});
+    .filter(({doc})=>{if(seen.has(doc.id))return false;seen.add(doc.id);return true;})
+    .filter(entry=>ignoreBudget||budgetMatches(entry));
 }
 function renderActiveFilters() {
   const root = $('active-filters');
@@ -512,8 +529,9 @@ function renderDocumentPagination(totalPages) {
 }
 function renderBudgetPanel(base){
  const dimension=state.budgetDimension,selected=state.budgetSelections[dimension]||[];
- const contextual=base.filter(({doc})=>budgetMatches(doc,dimension));
- const groups=summarizeBudget(contextual,dimension,{confirmedPi});
+ const itemDimension=isItemNatureDimension(dimension);
+ const contextual=base.filter(entry=>budgetMatches(entry,dimension));
+ const groups=summarizeBudget(contextual,dimension,{confirmedPi,filters:state.budgetSelections});
  const facet=budgetFacetOptions(base,dimension,state.budgetSelections,{confirmedPi});
  const known=new Set(facet.map(g=>g.key));
  for(const key of selected)if(!known.has(key))facet.push({key,label:budgetSelectionLabel(dimension,key),compatible:0,count:0});
@@ -527,12 +545,12 @@ function renderBudgetPanel(base){
  const hostOptions=$('budget-options'),focusKey=document.activeElement?.dataset?.budgetKey,previousScroll=hostOptions.scrollTop;
  hostOptions.replaceChildren();
  const q=searchText(state.budgetOptionSearch);
- const visible=facet.filter(g=>!q||searchText(g.label+' '+(referenceFor(siopCatalog,g,dimension)||'')).includes(q)).sort((x,y)=>Number(selected.includes(y.key))-Number(selected.includes(x.key))||y.compatible-x.compatible||x.label.localeCompare(y.label,'pt-BR'));
+ const visible=facet.filter(g=>!q||searchText(g.label+' '+(g.searchLabels||'')+' '+(referenceFor(siopCatalog,g,dimension)||'')).includes(q)).sort((x,y)=>Number(selected.includes(y.key))-Number(selected.includes(x.key))||y.compatible-x.compatible||x.label.localeCompare(y.label,'pt-BR'));
  for(const g of visible){
   const label=element('label','facet-option'),check=element('input');check.type='checkbox';check.checked=selected.includes(g.key);check.dataset.budgetKey=g.key;
   check.addEventListener('change',()=>toggleBudgetSelection(dimension,g.key));
-  const caption=element('span','',g.label);const count=element('span','facet-count',fmtCount(g.compatible));
-  count.title='Documentos compatíveis com os outros filtros; total antes desses filtros: '+fmtCount(g.count);
+  const caption=element('span','',g.label);const count=element('span','facet-count',fmtCount(g.compatible)+(itemDimension?' NE · '+fmtCount(g.compatibleItems||0)+' itens':''));
+  count.title=itemDimension?'NEs distintas e itens compatíveis; uma NE pode aparecer em mais de um grupo':'Documentos compatíveis com os outros filtros; total antes desses filtros: '+fmtCount(g.count);
   label.append(check,caption,count);hostOptions.append(label);
   if(focusKey===g.key)check.focus({preventScroll:true});
  }
@@ -562,9 +580,15 @@ function renderBudgetPanel(base){
  $('budget-coverage').textContent=fmtCount(contextual.length)+' documentos compatíveis com as outras dimensões · '+
   fmtCount(knownCount)+(dimension==='nd'?' com ND estrutural completa':' classificados')+' · '+fmtCount(missing)+' não recuperados/sem contexto · '+fmtCount(multiple)+' múltiplos'+
   (dimension==='nd'?' · '+fmtCount(partial)+' incompletos · '+fmtCount(invalid)+' inválidos':'')+
-  (dimension==='nd'||state.budgetSelections.nd?.length?' · somente contagens; classificação não homologada contabilmente':'')+
+  (dimension==='nd'||state.budgetSelections.nd?.length||itemNatureFiltersActive()?' · somente contagens; classificação não homologada contabilmente':'')+
   (state.loadingHistory?' · cobertura em carregamento':' · somente competências carregadas')+
   (state.budgetDimension==='pi'?' · somente identidade SIAFI integral declarada no PNCP':'');
+ if(itemDimension){
+  const c=itemNatureCoverage(contextual,dimension,state.budgetSelections);
+  $('budget-coverage').textContent=fmtCount(c.documents)+' NEs distintas compatíveis · '+fmtCount(c.withCode)+' com código observado'+
+   (dimension==='ndd'?' (NDD candidata)':'')+' · '+fmtCount(c.withoutCode)+' sem código · '+fmtCount(c.withPartial)+' com cobertura parcial · '+
+   fmtCount(c.notApplicable)+' documentos fora da dimensão · somente competências carregadas. Grupos podem compartilhar NEs; contagens não são aditivas. Sem totais financeiros.';
+ }
  const host=$('budget-bars');host.replaceChildren();
  const byValue=state.budgetMetric==='value'&&allowValue;
  const metric=g=>byValue?Math.abs(g.phase[Number(state.phase)].cents):g.count;
@@ -576,7 +600,7 @@ function renderBudgetPanel(base){
   const title=element('span','budget-bar-label',g.label);
   const ref=referenceFor(siopCatalog,g,state.budgetDimension);
   if(ref)title.append(element('span','small-muted','SIOP: '+ref));
-  const amount=element('span','budget-bar-value',fmtCount(g.count)+' doc.');
+  const amount=element('span','budget-bar-value',itemDimension?fmtCount(g.count)+' NE · '+fmtCount(g.itemCount||0)+' itens':fmtCount(g.count)+' doc.');
   if(single&&allowValue){
    const p=g.phase[Number(state.phase)];
    amount.textContent=p.known?fmtMoney(p.cents)+' · '+fmtCount(p.known)+' com valor': 'Valor indisponível';
@@ -630,7 +654,7 @@ function renderTable() {
   renderBudgetBridge();
   const base=filteredDocuments({ignoreBudget:true});
   renderBudgetPanel(base);
-  const all=base.filter(({doc})=>budgetMatches(doc));
+  const all=base.filter(entry=>budgetMatches(entry));
   const totalPages = Math.max(1, Math.ceil(all.length / pageSize));
   state.page = Math.min(Math.max(0, state.page), totalPages - 1);
   const shown = all.slice(state.page * pageSize, (state.page + 1) * pageSize);
@@ -1352,8 +1376,13 @@ function summarizeItemOperations(items,issueDate){
    (others.length>12?' e mais '+(others.length-12)+' operação(ões) nos itens.':'')+
    '. A data da listagem não comprova a emissão original do empenho.';
 }
-function renderSiafiItems(target,items){
+function renderSiafiItems(target,items,doc=null,{markMatches=false,ambiguousIdentity=false}={}){
  target.replaceChildren();
+ const opts={items,ambiguousIdentity},natureRows=itemNatureRows(doc,opts);
+ const bySeq=new Map(natureRows.filter(r=>r.seq!==null).map(r=>[r.seq,r]));
+ const highlight=markMatches&&itemNatureFiltersActive();
+ const matched=highlight?new Set(matchingItemNatureRows(doc,state.budgetSelections,opts).filter(r=>r.seq!==null).map(r=>r.seq)):null;
+ if(natureRows.length)target.append(element('p','small-muted','NDD candidata = ND estrutural da NE + subelemento observado. Não é classificação contábil homologada.'+(highlight?' Todos os itens da NE são exibidos; os correspondentes ao filtro estão identificados.':'')));
  const groups=new Map();
  for(const item of items||[]){
    const key=(item.sub||'sem-codigo')+'|'+(item.subdesc||'');
@@ -1372,6 +1401,10 @@ function renderSiafiItems(target,items){
      const title='Seq. '+String(item.seq).padStart(3,'0')+
        (item.purchaseItem?' · Compra '+item.purchaseItem:'');
      block.append(element('strong','',title));
+     const n=bySeq.get(item.seq);
+     if(n?.ndd.code)block.append(element('span','small-muted','NDD candidata: '+n.ndd.code));
+     else if(n)block.append(element('span','small-muted','NDD: '+n.ndd.label));
+     if(matched?.has(item.seq))block.append(element('strong','small-muted','Item correspondente ao filtro'));
      block.append(element('p','item-full-description',
        item.description||'Descrição específica não disponibilizada pela fonte'));
      block.append(element('span','small-muted','Valor atual informado do item: '+
@@ -1567,7 +1600,7 @@ function showDocument(doc, monthData = state.data) {
     } else if(!items.length) {
       details.append(element('p','small-muted','Consulta concluída: nenhum item disponível para esta NE.'));
     } else {
-      renderSiafiItems(details,items);
+      renderSiafiItems(details,items,doc,{markMatches:true,ambiguousIdentity:(index.owners.get(doc.id)?.length||0)>1});
     }
   }
   showContractAssociations(doc);
@@ -1843,7 +1876,7 @@ function showCommitmentTrajectory(entry){
   $('dialog-relations').replaceChildren();
   $('dialog-items-section').hidden=!entry.itemsChecked;
   const items=$('dialog-items');items.replaceChildren();
-  renderSiafiItems(items,entry.items||[]);
+  renderSiafiItems(items,entry.items||[],doc,{ambiguousIdentity:(integratedIndex().owners.get(entry.id)?.length||0)>1});
   renderTrajectoryLinks($('dialog-liquidations'),entry.liquidations,
     'Nenhuma liquidação vinculada identificada no acervo consultado.');
   renderTrajectoryLinks($('dialog-payments'),entry.payments,
@@ -1979,15 +2012,19 @@ function csvCell(value) {
 }
 function exportCsv() {
   const rows = filteredDocuments();
-  const data = ['documento,data_listagem_cgu,data_referencia_documental,data_primeira_inclusao_item,fase,valor_documental_centavos,valor_reconsulta_centavos,favorecido,processo,valor_documental_referencia_centavos,data_valor_documental_referencia,valor_atual_catalogo_centavos,valor_inicial_itens_reconstruido_centavos,valor_atual_itens_reconstruido_centavos,situacao_reconstrucao_itens,comparacao_valores,nd_cgu_estrutural,situacao_nd_cgu'];
-  for (const {doc:row, data:monthData,listingDate,observation} of rows) {
+  const data = ['documento,data_listagem_cgu,data_referencia_documental,data_primeira_inclusao_item,fase,valor_documental_centavos,valor_reconsulta_centavos,favorecido,processo,valor_documental_referencia_centavos,data_valor_documental_referencia,valor_atual_catalogo_centavos,valor_inicial_itens_reconstruido_centavos,valor_atual_itens_reconstruido_centavos,situacao_reconstrucao_itens,comparacao_valores,nd_cgu_estrutural,situacao_nd_cgu,subelementos_itens_correspondentes,ndd_candidatas_itens_correspondentes,quantidade_itens_correspondentes,situacao_catalogo_itens'];
+  for (const entry of rows) {
+    const {doc:row,data:monthData,listingDate,observation}=entry;
     const chronology=row.phase===1?commitmentChronologyEvidence(row,monthData.itemsByDocument?.[row.id],loadedCommitmentObservations(row.id)):null;
     const v=row.phase===1?loadedCommitmentValues(row,monthData.itemsByDocument?.[row.id]):null;
-    const nd=documentNature(row);
+    const nd=documentNature(row),opts=itemNatureContext(entry);
+    const catalog=itemNatureCatalogStatus(row,opts.items,opts);
+    const itemRows=matchingItemNatureRows(row,state.budgetSelections,opts).filter(r=>r.seq!==null);
+    const codes=d=>[...new Set(itemRows.map(r=>r[d].code).filter(Boolean))].sort().join(';');
     data.push([row.id,listingDate,row.date,chronology?.status==='reconciled'?chronology.originalDate:'',phaseNames[row.phase],
       row.cents === null ? '' : row.cents,observation?.cents??'',
       beneficiaryLabel(row,monthData), row.process || '',v?.referenceCents??'',v?.referenceDate??'',
-      v?.catalogCents??'',v?.initialCents??'',v?.updatedCents??'',v?.itemsStatus??'',v?.comparison??'',nd.code??'',nd.status].map(csvCell).join(','));
+      v?.catalogCents??'',v?.initialCents??'',v?.updatedCents??'',v?.itemsStatus??'',v?.comparison??'',nd.code??'',nd.status,codes('subelement'),codes('ndd'),catalog==='observed_catalog'?itemRows.length:'',catalog].map(csvCell).join(','));
   }
   const blob = new Blob(['\uFEFF' + data.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
