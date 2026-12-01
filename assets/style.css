@@ -600,3 +600,24 @@ html[data-theme=dark] .budget-workspace{--history-real:#c3a9ff}
 /* Contagens de itens e NEs não devem comprimir o rótulo da classificação. */
 .facet-count-items{white-space:normal;max-width:8rem;text-align:right;line-height:1.35}
 @media(max-width:420px){.facet-option:has(.facet-count-items){grid-template-columns:20px minmax(0,1fr)}.facet-count-items{grid-column:2;justify-self:start;max-width:none;text-align:left}}
+
+/* Piloto ND: valores exatos, grupos expansíveis e tabelas com rolagem. */
+.nd-pilot-panel h3{font-size:.95rem;margin:1.1rem 0 .6rem}
+.nd-pilot-coverage{margin:.6rem 0}
+.nd-pilot-totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:.5rem;margin:.65rem 0}
+.nd-pilot-totals .quality-metric strong{font-size:1.05rem;overflow-wrap:anywhere;font-weight:720}
+.nd-pilot-group{border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.nd-pilot-group-title{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.25rem .6rem;align-items:center;cursor:pointer;padding:.65rem;list-style:none}
+.nd-pilot-group-title::-webkit-details-marker{display:none}
+.nd-pilot-group-title .budget-bar-label:before{content:"+ ";color:var(--brand);font-weight:750}
+.nd-pilot-group[open]>.nd-pilot-group-title .budget-bar-label:before{content:"− "}
+.nd-pilot-members{padding:.5rem .65rem;border-top:1px solid var(--border)}
+.nd-pilot-member{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:.35rem .6rem;padding:.45rem 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+.nd-pilot-member:last-child{border-bottom:0}
+.nd-pilot-member .relation-link{text-align:left;overflow-wrap:anywhere}
+.nd-pilot-table{margin:.75rem 0}
+.nd-pilot-table tbody tr{cursor:default}
+.nd-pilot-table th,.nd-pilot-table td{white-space:nowrap}
+.nd-pilot-reasons{margin:.65rem 0;font-size:.83rem}
+.nd-pilot-reasons summary{cursor:pointer}
+@media(max-width:600px){.nd-pilot-group-title{grid-template-columns:minmax(0,1fr)}.nd-pilot-group-title .budget-bar-value{text-align:left}.nd-pilot-member{display:grid;grid-template-columns:minmax(0,1fr)}}
