@@ -19,7 +19,7 @@ import {buildCommitmentChronology,indexCommitmentChronology,summarizeCommitmentV
 import {currentDateInBrazil} from './backfill.mjs';
 import {summarizeStoredValueMeanings} from './cgu-value-semantics.mjs';
 import {planDivergenceProbes,runDivergenceProbes} from './cgu-divergence-probe.mjs';
-import {planChronologyEnrichment,chronologyAttemptKey,requiresCanonicalHistoryCheckpoint,promoteCatalogHistories,summarizeCatalogDivergences,summarizeCatalogBacklog,needsInitialCatalog,catalogPaginationKey,catalogPageLimit,summarizeHistoryBacklog,historyPaginationKey,historyPageLimit,rememberStableCatalogReview} from './chronology-enrichment.mjs';
+import {planChronologyEnrichment,chronologyAttemptKey,requiresCanonicalHistoryCheckpoint,promoteCatalogHistories,summarizeCatalogDivergences,summarizeCatalogBacklog,needsInitialCatalog,catalogPaginationKey,catalogPageLimit,summarizeHistoryBacklog,historyPaginationKey,historyPageLimit,rememberStableCatalogReview,summarizeNdHistoryRecovery} from './chronology-enrichment.mjs';
 
 function bounded(value,fallback,max){
   const n=Number(value||fallback);
@@ -534,7 +534,7 @@ async function main(){
   console.log('Impactos priorizados por relação CGU: '+JSON.stringify({selected:impactPlan.selected,contractPriority:impactPlan.contractPriority,paymentPriority:impactPlan.paymentPriority,contractPendingDocuments:impactPlan.contractPendingDocuments,contractPendingPaymentPairs:impactPlan.contractPendingPaymentPairs}));
   const {tasks:plannedTasks,summary:chronologyPlan}=planChronologyEnrichment(base,months,{
     slot,state:historyState,now,review:Boolean(statePath),maxItems:args.maxItems,
-    maxItemHistories:args.maxItemHistories,maxHistoryRechecks:args.maxHistoryRechecks,cguContracts,rapTrajectories
+    maxItemHistories:args.maxItemHistories,maxHistoryRechecks:args.maxHistoryRechecks,cguContracts,rapTrajectories,ndHistoryPriority:!selected
   });
   const beforeImpacts=summarizeImpactBacklog(months);
   const {tasks,summary:paymentPriority}=prioritizePaymentBacklog(plannedTasks,beforeImpacts,{
@@ -703,6 +703,7 @@ async function main(){
   console.log('Evidencia RAP depois da rodada (somente contagens): '+JSON.stringify(summarizeRapEvidence(comparedMonths)));
   console.log('Cobertura de inscricao RAP depois da rodada (somente contagens): '+JSON.stringify(summarizeRapInscriptionCoverage(comparedMonths)));
   console.log('Execucao de historicos RAP por prioridade e origem (somente contagens): '+JSON.stringify(summarizeHistoryExecution(tasks,historyExecution)));
+  console.log('Recuperacao dirigida ND (somente contagens): '+JSON.stringify(summarizeNdHistoryRecovery(tasks,historyExecution,comparedMonths,{today})));
   console.log('Revisao de catalogos com medida alternativa compativel (somente contagens): '+JSON.stringify({deferred:chronologyPlan.compatibleCatalogReviewsDeferred,verifiedUnchanged:stableCatalogReviews}));
   const afterHistories=summarizeHistoryBacklog(comparedMonths),afterValues=summarizeCommitmentValues(comparedMonths,{today});
   console.log('Resultado da recuperacao de historicos de itens (somente contagens): '+JSON.stringify({before:beforeHistories,after:afterHistories,reconstruction:{before:beforeValues.internal,after:afterValues.internal,documentDifferentBefore:beforeValues.documentDifferent,documentDifferentAfter:afterValues.documentDifferent},...historyRecovery}));

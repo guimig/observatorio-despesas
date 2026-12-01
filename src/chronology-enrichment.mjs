@@ -3,10 +3,11 @@
  * Nenhum ID ou retorno bruto aparece na telemetria. */
 import {indexCommitmentChronology,commitmentChronologyEvidence,reconcileSiafiItem,commitmentValueEvidence} from '../assets/siafi-movement-reconciliation.js';
 import {stateKey,validDay} from './operational-state.mjs';
+import {natureMonetaryEligibility} from '../assets/nature-monetary-eligibility.js';
 import {currentDateInBrazil} from './backfill.mjs';
 
 const DAY=86400000,STABLE_CATALOG_REVIEW_DAYS=30;
-const MAX_GROUP=6,MAX_FOLLOWUP=4,MAX_REPAIRS=2,MAX_RAP_HISTORY_RESERVE=4,MAX_RAP_CATALOG_RESERVE=2;
+const MAX_GROUP=6,MAX_FOLLOWUP=4,MAX_REPAIRS=2,MAX_RAP_HISTORY_RESERVE=4,MAX_RAP_CATALOG_RESERVE=2,MAX_ND_HISTORY_RESERVE=4;
 const isNeTask=t=>t.kind==='items'||t.kind==='itemHistory';
 const key=t=>[t.kind,t.id,t.seq||0].join('/');
 const rotate=(rows,slot)=>rows.length?rows.slice(slot%rows.length).concat(rows.slice(0,slot%rows.length)):[];
@@ -243,6 +244,76 @@ export function classifyChronologyWork(record,{state={},now=new Date()}={}){
  if(deferredRepair)return {kind:'cooldown'};
  return {kind:'blocked',reason:evidence.reason};
 }
+/** Identifica oportunidade, não uma NE elegível. Não inventa movimentos
+ * dos itens pendentes. Confere catálogo, referência e itens já consultados. */
+export function ndPartialHistoryOpportunity(record,{today}={}){
+ if(!hasValidHistoryCatalog(record)||!validDay(today))return {status:'not_partial'};
+ const {doc,items}=record.owners[0],observations=record.observations||[];
+ const pending=items.filter(i=>i.historyChecked!==true);
+ if(!pending.length)return {status:'not_partial'};
+ const gate=natureMonetaryEligibility(doc,items,{today,observations,uniqueIdentity:true});
+ if(!gate.ndBlockers.includes('history_partial'))return {status:'not_partial'};
+ const result={pendingItems:pending.length,checkedItems:items.length-pending.length};
+ if(gate.nd.status!=='complete')return {...result,status:'classification_pending'};
+ if(gate.ndBlockers.some(b=>!['history_partial','reference_not_confirmed','history_reference_date_unverified','movement_window_unverified'].includes(b))||
+    doc.amountKnown===false||gate.evidence?.referenceCents===null||gate.evidence?.referenceCents!==safeSum(items))
+  return {...result,status:'reference_or_catalog_unverified'};
+ const ref=gate.evidence.referenceDate,year=doc.id.slice(11,15);
+ if(!validDay(ref)||ref>=today||items.some(i=>i.historyChecked===true&&
+    (!validDay(i.historyCheckedAt)||i.historyCheckedAt<ref||i.historyCheckedAt>today||
+     reconcileSiafiItem(i,{commitmentYear:year}).status!=='reconciled'||
+     i.movements.some(m=>m.date<'2024-01-01'||m.date>=today||m.date>i.historyCheckedAt))))
+  return {...result,status:'checked_history_unverified'};
+ return {...result,status:'candidate'};
+}
+const ndHistoryCounts=()=>({partialNotes:0,classificationPending:0,referenceOrCatalogUnverified:0,
+ checkedHistoryUnverified:0,candidateNotes:0,candidateItems:0,smallGroups:0,smallGroupItems:0,deferredOrRepair:0,largeGroups:0});
+function countNdOpportunity(bucket,opportunity,work){
+ if(opportunity.status==='not_partial')return;
+ bucket.partialNotes++;
+ if(opportunity.status==='classification_pending')bucket.classificationPending++;
+ else if(opportunity.status==='reference_or_catalog_unverified')bucket.referenceOrCatalogUnverified++;
+ else if(opportunity.status==='checked_history_unverified')bucket.checkedHistoryUnverified++;
+ else if(opportunity.status==='candidate'){
+  bucket.candidateNotes++;bucket.candidateItems+=opportunity.pendingItems;
+  if(work.kind!=='history'||!work.canFinish||work.tasks.length!==opportunity.pendingItems||work.tasks.some(t=>t.recheck))
+   bucket.deferredOrRepair++;
+  else if(work.tasks.length>MAX_GROUP)bucket.largeGroups++;
+  else {bucket.smallGroups++;bucket.smallGroupItems+=work.tasks.length;}
+ }
+}
+/** Compara as NEs reservadas com o acervo validado depois da rodada.
+ * Todas as tarefas do grupo precisam ter terminado; o gate final é o mesmo
+ * do piloto. Nenhum ID, valor ou movimento aparece no resultado. */
+export function summarizeNdHistoryRecovery(tasks,outcomes,months,{today}={}){
+ const groups=new Map();
+ for(const t of tasks)if(t.kind==='itemHistory'&&t.chronologyPriority==='nd_finish_group'){
+  const group=groups.get(t.id)||[];group.push(t);groups.set(t.id,group);
+ }
+ const records=new Map(indexCommitmentChronology(months).entries.map(r=>[r.id,r]));
+ const counts=()=>({plannedNotes:0,plannedItems:0,completedItems:0,completedGroups:0,incompleteGroups:0,
+  eligibleAfterComplete:0,blockedAfterComplete:0,identityUnavailableAfterComplete:0});
+ const report={...counts(),byYear:{}};
+ for(const [id,group] of groups){
+  const complete=group.filter(t=>outcomes.get(t)?.status==='completed').length;
+  const year=id.slice(11,15),y=report.byYear[year]||=counts();
+  let status='incompleteGroups';
+  if(complete===group.length){
+   const r=records.get(id);
+   if(r?.owners.length!==1)status='identityUnavailableAfterComplete';
+   else{
+    const {doc,items}=r.owners[0];
+    status=natureMonetaryEligibility(doc,items,{today,observations:r.observations,uniqueIdentity:true}).ndBlockers.length?
+     'blockedAfterComplete':'eligibleAfterComplete';
+   }
+  }
+  for(const b of [report,y]){
+   b.plannedNotes++;b.plannedItems+=group.length;b.completedItems+=complete;b[status]++;
+   if(complete===group.length)b.completedGroups++;
+  }
+ }
+ return report;
+}
 function orderGroups(groups,slot){
  // Custo baixo primeiro, rodizio dentro do mesmo custo e entre exercicios.
  const costs=[...new Set(groups.map(g=>g.tasks.length))].sort((a,b)=>a-b),result=[];
@@ -270,7 +341,7 @@ const priorityTask=(t,tag)=>({...t,chronologyPriority:tag});
  * Reconsultas de casos sem conciliacao ficam limitadas a duas por tipo.
  * Os tetos de tarefas e o orcamento HTTP existente continuam soberanos. */
 export function planChronologyEnrichment(base,months,{
- slot=0,state={},now=new Date(),maxItems=7,maxItemHistories=10,maxHistoryRechecks=2,review=false,cguContracts=[],rapTrajectories=new Map()
+ slot=0,state={},now=new Date(),maxItems=7,maxItemHistories=10,maxHistoryRechecks=2,review=false,cguContracts=[],rapTrajectories=new Map(),ndHistoryPriority=true
 }={}){
  maxItems=Number(maxItems);maxItemHistories=Number(maxItemHistories);maxHistoryRechecks=Number(maxHistoryRechecks);
  if(!Number.isSafeInteger(slot)||slot<0||
@@ -283,9 +354,16 @@ export function planChronologyEnrichment(base,months,{
  for(const c of cguContracts)for(const id of new Set(c.refs||[]))contractCounts.set(id,(contractCounts.get(id)||0)+1);
  const contractual=id=>contractCounts.get(id)===1;
  const catalogs=[],groups=[],largeGroups=[],repairs=[],workById=new Map();
+ const ndHistory={enabled:ndHistoryPriority,...ndHistoryCounts(),byYear:{}};
+ const today=currentDateInBrazil(now);
  for(const record of records){
    const work=classifyChronologyWork(record,{state,now});workById.set(record.id,work);
-   const tagged={...work,id:record.id,year:record.id.slice(11,15)};
+   const year=record.id.slice(11,15);
+   const opportunity=ndHistoryPriority?ndPartialHistoryOpportunity(record,{today}):{status:'not_partial'};
+   countNdOpportunity(ndHistory,opportunity,work);
+   if(opportunity.status!=='not_partial')countNdOpportunity(ndHistory.byYear[year]||=ndHistoryCounts(),opportunity,work);
+   const tagged={...work,id:record.id,year,ndCandidate:opportunity.status==='candidate'&&
+    work.kind==='history'&&work.canFinish&&work.tasks.length===opportunity.pendingItems&&!work.tasks.some(t=>t.recheck)};
    if(work.kind==='catalog')catalogs.push(tagged);
    else if(work.kind==='history')(work.canFinish&&work.tasks.length<=MAX_GROUP?groups:largeGroups).push(tagged);
    else if(work.kind==='repair')repairs.push(tagged);
@@ -329,9 +407,9 @@ export function planChronologyEnrichment(base,months,{
  const priorityHistory=[];
  let groupsSelected=0;
  const selectedGroups=new Set();
- const addGroup=(group,limit)=>{
+ const addGroup=(group,limit,tag='finish_group')=>{
    if(catalogIds.has(group.id)||selectedGroups.has(group.id)||group.tasks.length>limit-priorityHistory.length)return;
-   priorityHistory.push(...group.tasks.map(t=>priorityTask(t,'finish_group')));groupsSelected++;selectedGroups.add(group.id);
+   priorityHistory.push(...group.tasks.map(t=>priorityTask(t,tag)));groupsSelected++;selectedGroups.add(group.id);
  };
  // Reserva pequena para contratos univocos; o restante segue rodizio geral.
  const contractHistoryQuota=Math.max(1,Math.floor(historyQuota/3));
@@ -340,6 +418,13 @@ export function planChronologyEnrichment(base,months,{
  // mesmo quando a conferencia documental permanece pendente.
  const independentQuota=Math.min(historyQuota,priorityHistory.length+Math.max(1,Math.floor(historyQuota/3)));
  for(const group of ordered.filter(g=>g.independent))addGroup(group,independentQuota);
+ // Dentro da reserva existente, até quatro itens (e no máximo um terço
+ // da reserva de fechamento). Contratos e reconstrução independente
+ // mantêm precedência. Menor grupo primeiro, rodízio entre exercícios.
+ const ndQuota=ndHistoryPriority?Math.min(MAX_ND_HISTORY_RESERVE,Math.floor(historyQuota/3)):0;
+ const ndLimit=Math.min(historyQuota,priorityHistory.length+ndQuota);
+ for(const group of orderGroups(groups.filter(g=>g.ndCandidate),slot))addGroup(group,ndLimit,'nd_finish_group');
+ const reservedNd=priorityHistory.filter(t=>t.chronologyPriority==='nd_finish_group');
  for(const group of ordered)addGroup(group,historyQuota);
  const groupTasks=priorityHistory.length;
  const repairLimit=Math.min(MAX_REPAIRS,maxHistoryRechecks,maxItemHistories-groupTasks);
@@ -387,7 +472,11 @@ export function planChronologyEnrichment(base,months,{
  const tasks=interleave([first.filter((_,i)=>i%2===0),first.filter((_,i)=>i%2===1),
    [...histories],other.filter(t=>t.kind==='liquidation'),other.filter(t=>t.kind==='payment'),
    other.filter(t=>!['liquidation','payment'].includes(t.kind)),reviews]);
+ const selectedNdGroups=groups.filter(g=>g.ndCandidate&&selectedGroups.has(g.id));
  return {tasks,summary:{groupsSelected,groupTasks,catalogTasks:priorityItems.length,repairTasks:repairTasks.length,
+   ndHistory:{...ndHistory,reserveLimit:ndQuota,reservedItems:reservedNd.length,
+    reservedNotes:new Set(reservedNd.map(t=>t.id)).size,selectedCompleteGroups:selectedNdGroups.length,
+    selectedGroupItems:selectedNdGroups.reduce((n,g)=>n+g.tasks.length,0)},
    eligibleSmallGroups:groups.length,eligibleCatalogs:catalogs.length,eligibleHistoryReviews:repairs.length,
    compatibleCatalogReviewsDeferred:[...workById.values()].filter(w=>w.reason==='compatible_catalog_reviewed').length,
    rapHistoryEligibleNotes:rapCandidates.length,rapHistoryReserved:rapSelected.length,

@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {buildRapTrajectories} from '../assets/rap-trajectory.js';
 import {buildCommitmentChronology,indexCommitmentChronology,summarizeCommitmentValues} from '../assets/siafi-movement-reconciliation.js';
-import {classifyChronologyWork,planChronologyEnrichment,chronologyAttemptKey,requiresCanonicalHistoryCheckpoint,promoteCatalogHistories,summarizeCatalogDivergences,summarizeCatalogBacklog,needsInitialCatalog,orderMissingCatalogs,catalogPaginationKey,catalogPageLimit,summarizeHistoryBacklog,historyPaginationKey,historyPageLimit,compatibleCatalogReviewKey,rememberStableCatalogReview} from '../src/chronology-enrichment.mjs';
+import {classifyChronologyWork,planChronologyEnrichment,chronologyAttemptKey,requiresCanonicalHistoryCheckpoint,promoteCatalogHistories,summarizeCatalogDivergences,summarizeCatalogBacklog,needsInitialCatalog,orderMissingCatalogs,catalogPaginationKey,catalogPageLimit,summarizeHistoryBacklog,historyPaginationKey,historyPageLimit,compatibleCatalogReviewKey,rememberStableCatalogReview,ndPartialHistoryOpportunity,summarizeNdHistoryRecovery} from '../src/chronology-enrichment.mjs';
 const now=new Date('2026-11-27T17:00:00Z'),today='2026-11-27';
 const id=(n,year=2026)=>'15845900001'+year+'NE'+String(n).padStart(6,'0');
 const doc=(n,extra={})=>({id:id(n),date:'2026-11-10',phase:1,cents:100,itemsDetailVersion:2,...extra});
@@ -406,4 +406,63 @@ test('reserva de catalogo RAP usa evidencias reais e exclui cooldown, origem dup
  assert.ok(base.every(t=>p.tasks.includes(t)));
  assert.equal(new Set(p.tasks.filter(t=>t.kind==='items').map(t=>t.id.slice(11,15))).size,3);
  assert.ok(!JSON.stringify(p.summary).includes(id(31,2025)));
+});
+
+const ndNature={economicCategory:'3',group:'3',applicationMode:'90',element:'39'};
+test('oportunidade ND exige referência compatível, classificação completa e itens já consultados válidos',()=>{
+ const good=doc(801,{nature:ndNature}),items=[checked(1,60),pending(2,40)];
+ const candidate=(d,its,obs=[])=>ndPartialHistoryOpportunity(record([{doc:d,items:its}],obs),{today});
+ assert.deepEqual(candidate(good,items),{status:'candidate',pendingItems:1,checkedItems:1});
+ assert.equal(candidate({...good,nature:{group:'3'}},items).status,'classification_pending');
+ assert.equal(candidate({...good,cents:110},items).status,'reference_or_catalog_unverified');
+ assert.equal(candidate(good,[{...items[0],movements:[{type:'original',date:'2026-11-10',cents:59}]},items[1]]).status,'checked_history_unverified');
+ assert.equal(candidate(good,[{...items[0],historyCheckedAt:undefined},items[1]]).status,'checked_history_unverified');
+ assert.equal(candidate(good,[{...items[0],movements:[{type:'original',date:today,cents:60}]},items[1]]).status,'checked_history_unverified');
+ assert.equal(candidate(good,[checked(1,100)]).status,'not_partial');
+ assert.equal(candidate(good,[pending(1,100)]).checkedItems,0);
+ assert.notEqual(candidate(good,items,[{id:good.id,date:good.date,cents:110}]).status,'candidate');
+ assert.equal(candidate(good,items,[{id:good.id,date:'2026-11-27',cents:100}]).status,'not_partial');
+});
+test('reserva ND usa grupos inteiros, respeita contrato, reconstrução independente, RAP, cooldown e demais fases',()=>{
+ const rows=[{doc:doc(1),items:[pending(1,100)]},{doc:doc(2,{cents:120}),items:[pending(1,100)]},
+  {doc:doc(3,{nature:ndNature}),items:[checked(1,50),pending(2,50)]},
+  {doc:doc(4,{nature:ndNature}),items:[pending(1,100)]},
+  {doc:doc(5,{nature:ndNature}),items:[pending(1,50),pending(2,50)]},
+  {doc:doc(6),items:[pending(1,100)]},{doc:doc(7),items:[pending(1,100)]},
+  {doc:doc(8,{nature:ndNature}),items:[pending(1,100)]}];
+ const a=month(rows),records=indexCommitmentChronology([a]).entries,blocked=records.find(r=>r.id===id(8));
+ const state={[chronologyAttemptKey(blocked,classifyChronologyWork(blocked,{now}).tasks[0])]:today};
+ const ns={kind:'liquidation',id:'ns'},ob={kind:'payment',id:'ob'};
+ const rapTrajectories=new Map([[id(7),{originStatus:'collected',originYear:2026,history:{observations:0},counts:{interannual:1},explicitRapEvidence:true}]]);
+ const options={now,slot:0,state,maxItemHistories:10,cguContracts:[{refs:[id(1)]}],rapTrajectories};
+ const {tasks,summary}=planChronologyEnrichment([ns,ob],[a],options);
+ assert.ok(tasks.includes(ns)&&tasks.includes(ob));
+ assert.ok(tasks.some(t=>t.id===id(1)&&t.chronologyPriority==='finish_group'));
+ assert.ok(tasks.some(t=>t.id===id(2)&&t.chronologyPriority==='finish_group'));
+ const reserved=tasks.filter(t=>t.chronologyPriority==='nd_finish_group');
+ assert.deepEqual(reserved.map(t=>[t.id,t.seq]),[[id(3),2],[id(4),1]]);
+ assert.equal(summary.ndHistory.reserveLimit,2);assert.equal(summary.ndHistory.reservedItems,2);
+ assert.equal(summary.ndHistory.candidateNotes,4);assert.equal(summary.ndHistory.deferredOrRepair,1);
+ assert.equal(summary.ndHistory.smallGroups,3);
+ assert.ok(tasks.some(t=>t.id===id(7)));
+ assert.ok(!tasks.some(t=>t.id===id(8)));
+ assert.ok(tasks.filter(t=>t.kind==='itemHistory').length<=12);
+ assert.ok(!JSON.stringify(summary).includes(id(3)));
+ const manual=planChronologyEnrichment([ns,ob],[a],{...options,ndHistoryPriority:false});
+ assert.equal(manual.summary.ndHistory.enabled,false);assert.equal(manual.summary.ndHistory.reservedItems,0);
+ assert.ok(!manual.tasks.some(t=>t.chronologyPriority==='nd_finish_group'));
+});
+test('telemetria de fechamento ND distingue grupo completo, bloqueio residual e execução incompleta',()=>{
+ const a=doc(901,{nature:ndNature}),b=doc(902,{nature:ndNature}),c=doc(903,{nature:ndNature});
+ const row=(d,seq)=>({kind:'itemHistory',id:d.id,seq,chronologyPriority:'nd_finish_group'});
+ const tasks=[row(a,1),row(b,1),row(c,1),row(c,2)],outcomes=new Map(tasks.slice(0,3).map(t=>[t,{status:'completed'}]));
+ const months=[month([{doc:a,items:[checked(1,100)]},{doc:b,items:[checked(1,80)]},
+  {doc:c,items:[checked(1,50),pending(2,50)]}])];
+ const r=summarizeNdHistoryRecovery(tasks,outcomes,months,{today});
+ assert.equal(r.plannedNotes,3);assert.equal(r.plannedItems,4);assert.equal(r.completedItems,3);
+ assert.equal(r.completedGroups,2);assert.equal(r.eligibleAfterComplete,1);
+ assert.equal(r.blockedAfterComplete,1);assert.equal(r.incompleteGroups,1);
+ assert.equal(r.byYear[2026].eligibleAfterComplete,1);
+ assert.ok(!JSON.stringify(r).includes(a.id));
+ assert.equal(summarizeNdHistoryRecovery(tasks,outcomes,[],{today}).identityUnavailableAfterComplete,2);
 });
