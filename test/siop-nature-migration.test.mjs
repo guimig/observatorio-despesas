@@ -24,7 +24,7 @@ const years=[2024,2025,2026];
 async function fixture(){
  const root=await mkdtemp(join(tmpdir(),'siop-nd-'));
  await mkdir(join(root,'data','siop'),{recursive:true});
- await writeFile(join(root,ANNUAL_PATH),JSON.stringify({...emptyAnnual(),years:years.map(y=>annual(y))}));
+ await writeFile(join(root,ANNUAL_PATH),JSON.stringify({...emptyAnnual(),years:Array.from({length:18},(_,i)=>annual(2009+i))}));
  await writeFile(join(root,DETAIL_PATH),JSON.stringify({...emptyDetails(),years:years.map(y=>coarse(y))}));
  return root;
 }
@@ -72,7 +72,9 @@ test('migracao utiliza referencia armazenada comparavel e consulta grossa nova s
   const repeat=await collectBudgetHistory(opts);
   assert.equal(repeat.yearsAttempted,0);assert.equal(repeat.changed,false);
   const refresh=await collectBudgetHistory({...opts,natureDetail:false,getDetail:async()=>{throw Error('must not downgrade');}});
-  assert.equal(refresh.natureDetailYears,3);assert.equal(refresh.changed,false);assert.deepEqual(coarseCalls,[2026]);
+  assert.equal(refresh.natureDetailYears,3);assert.equal(refresh.yearsAttempted,3);
+  assert.equal(refresh.changedAnnual,false);assert.equal(refresh.changedDetail,false);assert.equal(refresh.changed,false);
+  assert.deepEqual(coarseCalls,[2026]);
   assert.deepEqual(await read(root,DETAIL_PATH),d);
  }finally{await rm(root,{recursive:true,force:true});}
 });
