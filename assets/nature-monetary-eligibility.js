@@ -47,3 +47,8 @@ export function ndRecoveryCohort({nd,ndBlockers}){
  }
  return 'history_or_reference';
 }
+
+/** Diagnóstico de referência: nenhum outro gate ND está pendente. */
+export function ndReferenceOnly(gate){
+ return gate.nd?.status==='complete'&&gate.ndBlockers.length===1&&gate.ndBlockers[0]==='reference_not_confirmed';
+}
