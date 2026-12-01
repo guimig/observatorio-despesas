@@ -64,6 +64,8 @@
     "probe:siop-nature": "node src/probe-siop-nature.mjs",
     "siop-nature:plan": "node src/probe-siop-nature.mjs --dry-run",
     "siop-detail:plan": "node src/probe-siop-detail.mjs --dry-run",
-    "probe:siop-precision": "node src/probe-siop-precision.mjs"
+    "probe:siop-precision": "node src/probe-siop-precision.mjs",
+    "ndd-reference:plan": "node src/probe-ndd-catalog.mjs --dry-run",
+    "probe:ndd-reference": "node src/probe-ndd-catalog.mjs"
   }
 }
