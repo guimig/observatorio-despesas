@@ -1,0 +1,56 @@
+/** Compara o mesmo mecanismo do navegador com o preflight sobre dados canônicos.
+ * Somente contagens, tamanho aproximado e tempos locais; nunca valores ou IDs. */
+import {performance} from 'node:perf_hooks';
+import {createNdPilotSession} from '../assets/nd-pilot.js';
+import {inScopeNe} from './collection-scope.mjs';
+
+const fields=['initial','issueYearReinforcement','issueYearAnnulment','priorYearReinforcement','priorYearAnnulment','priorYearCancellation'];
+const sum=(rows,field)=>rows.reduce((n,r)=>n+r[field],0n);
+const assertInvariant=ok=>{if(!ok)throw Error('ND pilot audit invariant failed');};
+const millis=t=>Math.round((performance.now()-t)*100)/100;
+function summary(result){
+ return {commitments:result.commitments,eligible:result.eligible,items:result.items,groups:result.groups.length,movementMonths:result.months.length};
+}
+function checkConservation(result){
+ const members=result.groups.flatMap(g=>g.members);
+ assertInvariant(new Set(members.map(m=>m.doc.id)).size===members.length&&members.length===result.eligible);
+ for(const g of result.groups){
+  assertInvariant(g.members.reduce((n,m)=>n+BigInt(m.referenceCents),0n)===g.updated);
+ }
+ assertInvariant(fields.every(f=>sum(result.groups,f)===sum(result.months,f))&&
+  sum(result.groups,'updated')===sum(result.months,'netMovement'));
+}
+export function auditNdPilot({months,natureAudit,today}){
+ if(!months.length)return {status:'no_published_months',parity:null};
+ // Reproduz a seleção de todos os documentos do recorte, sem filtros adicionais.
+ const entries=months.flatMap(data=>data.documents.filter(doc=>doc.phase===1&&inScopeNe(doc.id)).map(doc=>({doc,data})));
+ const compactJsonBytes=months.reduce((n,m)=>n+Buffer.byteLength(JSON.stringify(m),'utf8'),0);
+ const start=performance.now();
+ const session=createNdPilotSession({months,expectedMonths:months.map(m=>m.month),today});
+ const cold=session.run({entries,phase:'1'}),coldMs=millis(start);
+ assertInvariant(['available','no_eligible_commitments'].includes(cold.status));
+ checkConservation(cold);
+ const checked=session.stats().evaluatedIdentities;
+ const canonical=natureAudit.years.map(y=>({year:String(y.year),total:y.ndd.commitments,eligible:y.ndd.monetaryPreflight.ndTechnicalCandidates,
+  items:y.ndd.monetaryPreflight.ndTechnicalCandidateItems,codes:y.ndd.aggregationExperiment.nd.codes}));
+ const total=k=>canonical.reduce((n,y)=>n+y[k],0);
+ assertInvariant(cold.commitments===total('total')&&cold.eligible===total('eligible')&&cold.items===total('items')&&cold.groups.length===total('codes'));
+ // Consultas por exercício de identidade, com todas as observações carregadas.
+ const warmStart=performance.now(),years=[];
+ for(const y of canonical){
+  const r=session.run({entries:entries.filter(e=>e.doc.id.slice(11,15)===y.year),phase:'1'});
+  checkConservation(r);
+  assertInvariant(r.commitments===y.total&&r.eligible===y.eligible&&r.items===y.items&&r.groups.length===y.codes);
+  const groups=cold.groups.filter(g=>g.year===y.year);
+  assertInvariant(groups.length===r.groups.length&&groups.every(g=>{
+   const x=r.groups.find(k=>k.code===g.code);
+   return x&&[...fields,'updated'].every(f=>g[f]===x[f]);
+  }));
+  years.push({year:Number(y.year),...summary(r)});
+ }
+ const warmYearQueriesMs=millis(warmStart);
+ assertInvariant(session.stats().evaluatedIdentities===checked);
+ return {status:'verified',parity:true,conservation:true,publishedMonths:months.length,compactJsonBytes,
+  ...summary(cold),years,evaluatedIdentities:checked,newEligibilityChecksOnYearQueries:0,
+  timing:{coldMs,warmYearQueriesMs,yearQueries:years.length,environment:'node_ci_not_browser'}};
+}
