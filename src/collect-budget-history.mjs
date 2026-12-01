@@ -2,9 +2,10 @@
 import {pathToFileURL} from 'node:url';
 import {FIRST_YEAR,brazilMonth} from './collection-scope.mjs';
 import {probeBudget,budgetProbeError} from './probe-siop-budget.mjs';
-import {fetchDecimalDetail} from './probe-siop-detail.mjs';
+import {compareNatureDetail} from './probe-siop-nature.mjs';
+import {fetchDecimalDetail,fetchDecimalNatureDetail} from './probe-siop-detail.mjs';
 import {DECIMAL_METHOD,emptyDetails,validateDetailCatalog,reconcileDetail} from './siop-detail-data.mjs';
-import {HISTORICAL_FIRST_YEAR,validPeriod,canonicalIndex,commonReference} from '../assets/budget-history.js';
+import {HISTORICAL_FIRST_YEAR,validPeriod,canonicalIndex,commonReference,SIOP_NATURE_GRANULARITY} from '../assets/budget-history.js';
 import {ANNUAL_PATH,DETAIL_PATH,INDEX_PATH,emptyAnnual,annualStatus,validateAnnual,validateIndices,validateIndexSeries,validateBudgetHistory,writeChanged} from './budget-history-store.mjs';
 
 const INDEX_SPEC=Object.freeze({IPCA:{table:1737,variable:2266},INPC:{table:1736,variable:2289}});
@@ -116,12 +117,14 @@ export function plannedYears(annual,now=new Date(),{refresh=false,migrationOnly=
 }
 const restricted=status=>/^http_(401|403|429)$/.test(status||'');
 const temporary=status=>status==='network_or_unavailable'||/^http_5\d\d$/.test(status||'');
-export async function collectBudgetHistory({root=process.cwd(),now=new Date(),query=probeBudget,getDetail=fetchDecimalDetail,getIndices=fetchIndices,clock=Date.now,refresh=false,dryRun=false,indicesOnly=false,migrationOnly=false}={}){
+export async function collectBudgetHistory({root=process.cwd(),now=new Date(),query=probeBudget,getDetail=fetchDecimalDetail,getNatureDetail=fetchDecimalNatureDetail,getIndices=fetchIndices,clock=Date.now,refresh=false,dryRun=false,indicesOnly=false,migrationOnly=false,natureDetail=false}={}){
  const stored=await validateBudgetHistory(root,now);
  const previous=stored.annual||emptyAnnual(),oldDetails=stored.details||emptyDetails(),oldIndices=stored.indices;
- const years=indicesOnly?[]:plannedYears(previous,now,{refresh,migrationOnly});
- const collectIndices=!migrationOnly||!oldIndices||indicesOnly;
- if(dryRun)return {years,detailYears:years.filter(y=>y>=FIRST_YEAR),maxSiopCalls:years.length+years.filter(y=>y>=FIRST_YEAR).length,indices:collectIndices?Object.keys(SIDRA):[],changed:false};
+ if(natureDetail&&(indicesOnly||migrationOnly||refresh))throw Error('incompatible_migration_options');
+ const natureYears=oldDetails.years.filter(y=>y.granularity!==SIOP_NATURE_GRANULARITY).map(y=>y.year).sort((a,b)=>b-a).slice(0,18);
+ const years=indicesOnly?[]:natureDetail?natureYears:plannedYears(previous,now,{refresh,migrationOnly});
+ const collectIndices=!natureDetail&&(!migrationOnly||!oldIndices||indicesOnly);
+ if(dryRun)return {years,detailYears:years.filter(y=>y>=FIRST_YEAR),maxSiopCalls:years.length+years.filter(y=>y>=FIRST_YEAR).length+(natureDetail?years.length:0),indices:collectIndices?Object.keys(SIDRA):[],...(natureDetail?{natureMigration:true}:{}),changed:false};
  const started=clock(),byYear=new Map(previous.years.map(r=>[r.year,r])),byDetail=new Map(oldDetails.years.map(r=>[r.year,r])),statuses=[];
  let unstable=0;
  for(const year of years){
@@ -146,14 +149,34 @@ export async function collectBudgetHistory({root=process.cwd(),now=new Date(),qu
   let candidateDetail=null;
   if(year>=FIRST_YEAR){
    try{
-    const detail=await getDetail(year,{now});
-    if(detail?.year!==year||detail.source!=='SIOP'||detail.uo!=='26422')throw Error('invalid_detail_identity');
+    const priorDetail=byDetail.get(year);
+    const useNature=natureDetail||priorDetail?.granularity===SIOP_NATURE_GRANULARITY;
+    const detail=await (useNature?getNatureDetail:getDetail)(year,{now});
+    if(detail?.year!==year||detail.source!=='SIOP'||detail.uo!=='26422'||
+      (useNature?detail.granularity!==SIOP_NATURE_GRANULARITY:detail.granularity!==undefined))throw Error('invalid_detail_identity');
     const audit=reconcileDetail(detail,next);
     if(audit.status!=='reconciled_same_source'){
      statuses.push({year,status:'previous_preserved',reason:audit.status,deltaCents:audit.deltaCents||{},items:audit.items,baselineItems:audit.baselineItems});
      unstable=0;continue;
     }
-    candidateDetail={year,sourceDate:detail.sourceDate,rows:detail.rows};
+    // Uma referência já migrada nunca regride a uma granularidade menor.
+    // Na primeira migração, validar também as tuplas anteriores, usando
+    // consulta grossa nova apenas se o total armazenado não for comparável.
+    if(useNature&&priorDetail?.granularity!==SIOP_NATURE_GRANULARITY){
+     const sameReference=priorDetail&&prior?.sourceDate===next.sourceDate&&prior.items===next.items&&Object.keys(next.cents).every(k=>next.cents[k]===prior.cents[k]);
+     const coarse=sameReference?{...priorDetail,source:'SIOP',uo:'26422'}:await getDetail(year,{now});
+     if(coarse?.year!==year||coarse.source!=='SIOP'||coarse.uo!=='26422'||coarse.granularity!==undefined)throw Error('invalid_detail_identity');
+     const coarseCandidate={year,sourceDate:coarse.sourceDate,rows:coarse.rows};
+     if(reconcileDetail(coarse,next).status!=='reconciled_same_source'){
+      statuses.push({year,status:'previous_preserved',reason:'coarse_reference_not_comparable'});unstable=0;continue;
+     }
+     validateDetailCatalog({...emptyDetails(),years:[coarseCandidate]},{...emptyAnnual(),years:[next]});
+     const comparison=compareNatureDetail(detail,next,coarse);
+     if(comparison.status!=='reconciled_same_source'){
+      statuses.push({year,status:'previous_preserved',reason:comparison.status});unstable=0;continue;
+     }
+    }
+    candidateDetail={year,sourceDate:detail.sourceDate,...(useNature?{granularity:SIOP_NATURE_GRANULARITY}:{}),rows:detail.rows};
     validateDetailCatalog({...emptyDetails(),years:[candidateDetail]},{...emptyAnnual(),years:[next]});
    }catch(e){
     const status=budgetProbeError(e);
@@ -191,13 +214,13 @@ export async function collectBudgetHistory({root=process.cwd(),now=new Date(),qu
  const changedIndices=!!indices&&await writeChanged(root,INDEX_PATH,oldIndices,indices,d=>validateIndices(d,now));
  const current=Number(brazilMonth(now).slice(0,4)),decimalYears=annual.years.filter(r=>r.method===DECIMAL_METHOD).length;
  return {yearsAttempted:statuses.length,yearsStored:annual.years.length,decimalYears,remainingMigration:Math.max(0,current-HISTORICAL_FIRST_YEAR+1-decimalYears),
-  detailYears:details.years.length,detailGroups:details.years.reduce((n,y)=>n+y.rows.length,0),statuses,indexStatus,indexDiagnostics,
+  detailYears:details.years.length,detailGroups:details.years.reduce((n,y)=>n+y.rows.length,0),natureDetailYears:details.years.filter(y=>y.granularity===SIOP_NATURE_GRANULARITY).length,statuses,indexStatus,indexDiagnostics,
   reference:commonReference(indices?.series),changedAnnual,changedDetail,changedIndices,changed:changedAnnual||changedDetail||changedIndices};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
   const indicesOnly=process.argv.includes('--indices-only');
-  const r=await collectBudgetHistory({dryRun:process.argv.includes('--dry-run'),refresh:process.argv.includes('--refresh'),indicesOnly,migrationOnly:process.argv.includes('--migration-only')});
+  const r=await collectBudgetHistory({dryRun:process.argv.includes('--dry-run'),refresh:process.argv.includes('--refresh'),indicesOnly,migrationOnly:process.argv.includes('--migration-only'),natureDetail:process.argv.includes('--nature-detail')});
   console.log('Historico orcamentario (validacao tecnica, sem conciliacao independente): '+JSON.stringify(r));
   if(!process.argv.includes('--dry-run')){
    if(r.remainingMigration&&!indicesOnly)console.log('::warning::Migracao decimal parcial; exercicios anteriores preservados.');
