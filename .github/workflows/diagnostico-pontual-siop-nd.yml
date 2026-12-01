@@ -1,0 +1,48 @@
+# Diagnostico isolado: nao integrar este workflow a main.
+name: Diagnostico pontual SIOP ND e Pages
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+    paths:
+      - '.github/workflows/diagnostico-pontual-siop-nd.yml'
+permissions:
+  contents: read
+jobs:
+  siop:
+    if: github.event.pull_request.head.ref == 'diagnostico/siop-nd-2026-12-01' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Planejamento sem API
+        run: npm run siop-nature:plan
+      - name: Sondagem pontual oficial (maximo tres consultas)
+        run: npm run probe:siop-nature
+  pages:
+    if: github.event.pull_request.head.ref == 'diagnostico/siop-nd-2026-12-01' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Conferir arquivos publicos do painel ND (sem deploy)
+        run: |
+          node --input-type=module <<'NODE'
+          import {readFile} from 'node:fs/promises';
+          import {comparePublication} from './src/verify-pages.mjs';
+          const paths=['index.html','assets/app.js','assets/budget-classification.js','assets/nature-monetary-eligibility.js','assets/nature-aggregation.js','assets/nd-pilot.js','assets/nd-pilot-panel.js','assets/style.css'];
+          const expected=Object.fromEntries(await Promise.all(paths.map(async p=>[p,await readFile(p,'utf8')])));
+          const result=await comparePublication('https://guimig.github.io/observatorio-despesas/',expected);
+          console.log('Conferencia ND Pages - '+JSON.stringify(result));
+          if(!result.ok)process.exitCode=1;
+          NODE
