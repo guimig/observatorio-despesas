@@ -41,7 +41,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
    annualYearsUnderReview:budgetHistory.annual?.years?.filter(r=>r.status==='review_zero').length||0,
    legacyMonths:budgetHistory.legacy?.months?.length||0,
    indexReference:commonReference(budgetHistory.indices?.series),accountingReconciled:false},
-  integration,budgetCrosswalk,expenseNature:auditExpenseNature({index,dictionaries,years:Object.keys(coverageByYear)}),
+  integration,budgetCrosswalk,expenseNature:auditExpenseNature({index,dictionaries,years:Object.keys(coverageByYear),today:financial.asOf}),
   caveat:'Contagens do acervo examinado; nao representam cobertura total, atribuicao de campus ou saldos homologados.'};
 }
 export async function readFourFrontsAudit(root=process.cwd(),now=new Date()){
