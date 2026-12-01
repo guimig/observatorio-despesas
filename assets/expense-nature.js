@@ -56,8 +56,8 @@ export function mergeNatureNdFields(previous,incoming,merged,{date,review=false}
  }else status='prior_incomplete_or_complete_retained';
  const nature={...merged};
  for(const k of ND_COMPONENTS){
-  delete nature[k];
   if(selected?.[k]!==undefined)nature[k]=selected[k];
+  else delete nature[k];
  }
  return {nature,status};
 }
