@@ -231,9 +231,27 @@ export function applyArpUnit(detail,ata,entry){
  validateArpDetails([next],[ata]);
  return JSON.stringify(next)===JSON.stringify(detail)?detail:next;
 }
-export async function scanAtaInstruments(ata,{fetcher=requestPublicJSON,maxPages=8}={}){
+/** Observed PNCP /atas/{ata}/contratos response (I6.2, 46983670185):
+ * zero rows, zero totals, empty=true, remaining=-1 on the first page.
+ * Normalize only this redundant counter, only in this endpoint adapter.
+ * Other envelopes and later pages retain strict validation. */
+async function fetchAtaInstrumentPage(fetcher,url,onNormalizedEmpty){
+ const body=await fetcher(url);
+ const aliases=['resultado','data','dados'].filter(k=>Object.hasOwn(body??{},k));
+ const rows=aliases.length===1?body[aliases[0]]:null;
+ if(new URL(url).searchParams.get('pagina')==='1'&&Array.isArray(rows)&&rows.length===0&&
+  body.totalRegistros===0&&body.totalPaginas===0&&body.empty===true&&
+  (body.paginasRestantes===-1||body.paginasRestantes==='-1')&&
+  (body.numeroPagina===undefined||body.numeroPagina===1||body.numeroPagina==='1')){
+  onNormalizedEmpty?.();
+  return {...body,paginasRestantes:0};
+ }
+ return body;
+}
+export async function scanAtaInstruments(ata,{fetcher=requestPublicJSON,maxPages=8,onNormalizedEmpty}={}){
  officialAtaId(ata);
- const rows=await allPages(page=>ataUrl(ata.procurementId)+'/'+ata.sequence+'/contratos?pagina='+page+'&tamanhoPagina=100',{fetcher,maxPages});
+ const rows=await allPages(page=>ataUrl(ata.procurementId)+'/'+ata.sequence+'/contratos?pagina='+page+'&tamanhoPagina=100',
+  {fetcher:url=>fetchAtaInstrumentPage(fetcher,url,onNormalizedEmpty),maxPages});
  const ids=new Set(),out=[];
  for(const row of rows){
   const id=text(row.numeroControle),m=CONTROL.exec(id);
