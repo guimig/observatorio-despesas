@@ -101,9 +101,10 @@ const pageKey=(month,page)=>stateKey(['cgu-contract-discovery-v1',month,page]);
 const emptyKey=(month,page)=>stateKey(['cgu-contract-empty-v1',month,page]);
 const contractKey=id=>stateKey(['cgu-contract-related-v1',id]);
 const detailKey=id=>stateKey(['cgu-contract-identity-detail-v1',id]);
-const incomplete=c=>!c.number||!c.process||!c.supplierCnpj;
+const detailAttemptKey=id=>stateKey(['cgu-contract-identity-attempt-v1',id]);
+const incomplete=c=>!c.number||!c.process||!c.supplierCnpj||!c.signed||!c.unitCode;
 export function planCguIdentityDetails(contracts,state,now,limit=4){
- return contracts.filter(c=>incomplete(c)&&!fresh(state[detailKey(c.id)],now)).sort((a,b)=>String(state[detailKey(a.id)]||'').localeCompare(String(state[detailKey(b.id)]||''))||a.id-b.id).slice(0,limit);
+ return contracts.filter(c=>incomplete(c)&&!fresh(state[detailKey(c.id)],now)&&!fresh(state[detailAttemptKey(c.id)],now,7)).sort((a,b)=>String(state[detailKey(a.id)]||'').localeCompare(String(state[detailKey(b.id)]||''))||a.id-b.id).slice(0,limit);
 }
 const fresh=(stamp,now,days=30)=>validDay(stamp)&&stamp<=now.toISOString().slice(0,10)&&now.getTime()-Date.parse(stamp+'T00:00:00Z')<days*86400000;
 export function planCguContractDiscovery({state={},now=new Date(),limit=3}={}){
@@ -146,8 +147,11 @@ export async function collectCguContractEvidence({previous=emptyCguContractEvide
    if(!identity||identity.id!==row.id)throw Error('Identidade de detalhe divergente');
    const merged=mergeCguContractEvidence(data,identity,row.refs);data=merged.data;
    if(merged.changed){report.identityDetailsImproved++;report.changes++;}
-   nextState[detailKey(row.id)]=today;
+   nextState[detailKey(row.id)]=today;delete nextState[detailAttemptKey(row.id)];
   }catch(e){
+   // Falha de detalhe não deve monopolizar descoberta. Não registrar
+   // adiamento por orçamento/indisponibilidade global como tentativa.
+   if(!budget.stopped())nextState[detailAttemptKey(row.id)]=today;
    const k=Number.isInteger(e?.status)?'http_'+e.status:'invalid_or_unavailable';
    report.identityDetailFailures[k]=(report.identityDetailFailures[k]||0)+1;
   }

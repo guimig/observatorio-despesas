@@ -63,5 +63,7 @@ jobs:
         run: npm run audit:four-fronts
       - name: Validar planejamento relacional de itens PNCP sem API
         run: node src/collect-pncp-tender-items.mjs --dry-run
+      - name: Validar planejamento de identidade contratual PNCP sem API
+        run: npm run pncp-ne:plan
       - name: Validar planejamento do historico orcamentario sem API
         run: npm run budget-history:plan

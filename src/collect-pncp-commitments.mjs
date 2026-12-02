@@ -6,6 +6,9 @@ import {fetchLinkedCommitments} from './pncp-commitments.mjs';
 import {assessContractAttribution} from '../assets/procurement-links.js';
 import {validatePublishedData} from './store.mjs';
 import {indexLocalCommitments,emptyShortAudit,addShortAudit} from './pncp-short-identity.mjs';
+import {buildIntegratedIndex} from '../assets/integrated-trajectory.js';
+import {readCguContractEvidence} from './cgu-contract-evidence.mjs';
+import {buildContractRelationRecovery} from './contract-relation-recovery.mjs';
 
 function integer(value,fallback,max){
   const n=Number(value??fallback);
@@ -13,7 +16,7 @@ function integer(value,fallback,max){
   return n;
 }
 export function planCommitmentChecks(catalog,{
-  count=8,now=new Date(),recheck=false,state={},refreshDetails=false,refreshContext=false,documents=[]
+  count=8,now=new Date(),recheck=false,state={},refreshDetails=false,refreshContext=false,documents=[],relationPriority=new Map(),report=()=>{}
 }={}){
   const limit=integer(count,8,25);
   const due=(contract)=>{
@@ -71,11 +74,18 @@ export function planCommitmentChecks(catalog,{
   // Uma parte das consultas novas percorre o universo institucional;
   // publicacao centralizada ou processo diverso nao exclui Araquari.
   const free=limit-quota,explore=free>=4?Math.max(1,Math.floor(free/4)):0;
-  const selected=pending.slice(0,free-explore);
+  // Pequena reserva dentro da parte dirigida, sem reduzir exploração/revisão.
+  // Preferir assinatura CGU compatível; contexto local continua só uma pista.
+  const ranked=rows=>rows.filter(c=>relationPriority.has(c.id)).sort((a,b)=>relationPriority.get(b.id)-relationPriority.get(a.id));
+  const directed=ranked(pending).slice(0,Math.min(2,Math.floor((free-explore)/3)));
+  const selected=[...directed,...pending.filter(c=>!directed.includes(c))].slice(0,free-explore);
   const selectedIds=new Set(selected.map(c=>c.id));
   selected.push(...rotate(pending.filter(c=>!selectedIds.has(c.id))).slice(0,free-selected.length));
-  selected.push(...rotate(review).slice(0,limit-selected.length));
+  const reviewDirected=ranked(rotate(review)).filter(c=>relationPriority.get(c.id)===2).slice(0,Math.min(1,Math.floor(quota/2)));
+  selected.push(...[...reviewDirected,...rotate(review).filter(c=>!reviewDirected.includes(c))].slice(0,limit-selected.length));
   selected.push(...pending.filter(c=>!selected.some(s=>s.id===c.id)).slice(0,limit-selected.length));
+  report({eligible:eligible.length,pending:pending.length,review:review.length,relationEligible:eligible.filter(c=>relationPriority.has(c.id)).length,
+    relationSelected:selected.filter(c=>relationPriority.has(c.id)).length,directed:directed.length,reviewDirected:reviewDirected.length});
   return selected.map(c=>({id:c.id,pncpId:c.pncpId}));
 }
 async function main(){
@@ -88,8 +98,12 @@ async function main(){
   const state=await readOperationalState(statePath);
   const {months}=await validatePublishedData(process.cwd());
   const documents=months.flatMap(m=>m.documents);
+  const cguContracts=(await readCguContractEvidence(process.cwd())).contracts;
+  const recovery=buildContractRelationRecovery(buildIntegratedIndex({months,contracts:catalog.contracts,cguContracts}),catalog.contracts);
+  console.log('R6: lacunas de identidade contratual (somente contagens): '+JSON.stringify(recovery.report));
   const batch=planCommitmentChecks(catalog,{
-    state,refreshDetails:true,refreshContext:true,documents,
+    state,refreshDetails:true,refreshContext:true,documents,relationPriority:recovery.priority,
+    report:r=>console.log('R6: plano de recuperação contratual (somente contagens): '+JSON.stringify(r)),
     count:process.env.PNCP_COMMITMENT_BATCH||8,
     recheck:process.env.PNCP_COMMITMENT_RECHECK==='true'
   });

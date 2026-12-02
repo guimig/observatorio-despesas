@@ -64,7 +64,7 @@ export function indexCguContractEvidence(rows,contracts,{byNeDocument=new Map(),
   records.set(row.id,row);
   for(const ne of unique(row.refs))add(byNe,ne,row);
  }
- const possible=new Map(),reverse=new Map();
+ const possible=new Map(),reverse=new Map(),identityChecks=new Map(),signatureTargets=new Set();
  for(const row of records.values()){
   const found=new Map();
   for(const ne of unique(row.refs)){
@@ -74,7 +74,12 @@ export function indexCguContractEvidence(rows,contracts,{byNeDocument=new Map(),
   }
   const contexts=row.refs.filter(ne=>byNe.get(ne)?.length===1&&owners.get(ne)?.length===1)
    .map(ne=>byNeDocument.get(ne)).filter(Boolean);
-  for(const c of bySignature.get(signature(row))||[]){
+  const signatureMatches=bySignature.get(signature(row))||[];
+  const compatible=signatureMatches.filter(c=>!conflict(row,c));
+  identityChecks.set(row.id,{signature:!!signature(row),matches:signatureMatches.length,compatible:compatible.length});
+  // Somente para ordenar consultas, não para criar uma aresta.
+  if(compatible.length===1&&contexts.length)signatureTargets.add(instrumentKey(compatible[0]));
+  for(const c of signatureMatches){
    if(conflict(row,c)||!PROC.test(c.process||'')||!/^\d{14}$/.test(c.supplierCnpj||''))continue;
    const id=instrumentKey(c);if(found.has(id))continue;
    const direct=row.process===c.process&&row.supplierCnpj===c.supplierCnpj;
@@ -91,7 +96,17 @@ export function indexCguContractEvidence(rows,contracts,{byNeDocument=new Map(),
   if(matches.length!==1||reverse.get(matches[0].instrumentId)?.length!==1)continue;
   const match=matches[0];byCgu.set(id,match);add(byPncp,match.instrumentId,records.get(id));
  }
- return {byNe,byPncp,byCgu,records};
+ const diagnostics={records:records.size,missingIdentityFields:{},status:{}};
+ for(const row of records.values()){
+  for(const k of ['number','signed','unitCode','process','supplierCnpj'])if(!row[k])
+   diagnostics.missingIdentityFields[k]=(diagnostics.missingIdentityFields[k]||0)+1;
+  const matches=possible.get(row.id)||[],check=identityChecks.get(row.id);
+  const status=byCgu.has(row.id)?'unique_candidate':matches.length?'ambiguous_candidate':
+   !check.signature?'signature_incomplete':!check.matches?'signature_not_found':
+   !check.compatible?'signature_conflict':'corroboration_missing';
+  diagnostics.status[status]=(diagnostics.status[status]||0)+1;
+ }
+ return {byNe,byPncp,byCgu,records,diagnostics,signatureTargets};
 }
 export function buildIntegratedIndex({months=[],contracts=[],notices=[],atas=[],arpDetails=[],tender=null,cguContracts=[],totalMonths=months.length,today=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())}={}){
  const entries=buildCommitmentTrajectories(months);
