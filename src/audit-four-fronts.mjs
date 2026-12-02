@@ -5,6 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {diagnoseCoverage,auditBaseline} from './diagnose-coverage.mjs';
 import {buildIntegratedIndex,summarizeIntegratedCoverage} from '../assets/integrated-trajectory.js';
 import {inScopeMonth} from './collection-scope.mjs';
+import {validateManifest,validateMonth} from './store.mjs';
 import {validateBudgetHistory} from './budget-history-store.mjs';
 import {commonReference} from '../assets/budget-history.js';
 import {createBudgetComparisonPreflight} from './budget-comparison-preflight.mjs';
@@ -17,7 +18,7 @@ import {buildItemRelationRecovery} from './item-relation-recovery.mjs';
 import {buildContractRelationRecovery} from './contract-relation-recovery.mjs';
 import {createJointEvidenceAudit} from './joint-evidence-audit.mjs';
 import {buildRapTrajectories,summarizeRapLocalReadiness,summarizeRapReadiness} from '../assets/rap-trajectory.js';
-export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,budgetHistory={},now=new Date()}){
+export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,budgetHistory={},now=new Date(),onNdEligible=()=>{}}){
  const financial=diagnoseCoverage(months,{now});
  const index=buildIntegratedIndex({months,contracts,notices,atas,arpDetails,tender,cguContracts,totalMonths:months.length});
  const integration=summarizeIntegratedCoverage(index);
@@ -29,7 +30,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
  const items=tender.procedures.flatMap(p=>p.items);
  const expenseNature=auditExpenseNature({index,dictionaries,years:Object.keys(coverageByYear),today:financial.asOf});
  const ndEligible=new Set();
- const ndPilot=auditNdPilot({months,natureAudit:expenseNature,today:financial.asOf,onEligible:id=>ndEligible.add(id)});
+ const ndPilot=auditNdPilot({months,natureAudit:expenseNature,today:financial.asOf,onEligible:id=>{ndEligible.add(id);onNdEligible(id);}});
  const joint=createJointEvidenceAudit({months,index,ndEligible});
  const budgetCrosswalk=auditBudgetCrosswalk({index,annual:budgetHistory.annual,details:budgetHistory.details,coverageByYear,diagnoseUnmatched:true,dictionaries,
   createObserver:crosswalk=>{
@@ -68,19 +69,26 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
   rapReadiness:summarizeRapReadiness(rapTrajectories),rapLocalReadiness:summarizeRapLocalReadiness(rapTrajectories),budgetCrosswalk,expenseNature,ndPilot,jointEvidence,classificationRecoveryPlan,
   caveat:'Contagens do acervo examinado; nao representam cobertura total, atribuicao de campus ou saldos homologados.'};
 }
-export async function readFourFrontsAudit(root=process.cwd(),now=new Date()){
- const read=path=>readFile(join(root,'data',path),'utf8').then(JSON.parse);
- const manifest=await read('manifest.json');
+export async function readFourFrontsInputs(root=process.cwd(),now=new Date(),{
+ read=path=>readFile(join(root,'data',path),'utf8').then(JSON.parse),budget=()=>validateBudgetHistory(root,now)
+}={}){
+ const manifest=validateManifest(await read('manifest.json'));
  if(!Array.isArray(manifest.months)||new Set(manifest.months).size!==manifest.months.length||
   !manifest.months.every(inScopeMonth))throw Error('Manifesto invalido');
  const [months,contracts,notices,atas,arp,tender,cgu,siop,budgetHistory]=await Promise.all([
-  Promise.all(manifest.months.map(m=>read('months/'+m+'.json'))),
+  Promise.all(manifest.months.map(async m=>{
+   const data=validateMonth(await read('months/'+m+'.json'));
+   if(data.month!==m)throw Error('Competencia divergente');return data;
+  })),
   read('procurement/contracts.json'),read('procurement/notices.json'),
   read('procurement/atas.json'),read('procurement/ata-participants.json'),
   read('procurement/tender-items.json'),read('procurement/cgu-contract-links.json'),
-  read('siop/dictionaries.json'),validateBudgetHistory(root,now)]);
- return auditFourFronts({months,contracts:contracts.contracts,notices:notices.notices,
-  atas:atas.atas,arpDetails:arp.details,tender,cguContracts:cgu.contracts,dictionaries:siop.dictionaries,budgetHistory,now});
+  read('siop/dictionaries.json'),budget()]);
+ return {months,contracts:contracts.contracts,notices:notices.notices,
+  atas:atas.atas,arpDetails:arp.details,tender,cguContracts:cgu.contracts,dictionaries:siop.dictionaries,budgetHistory,now};
+}
+export async function readFourFrontsAudit(root=process.cwd(),now=new Date()){
+ return auditFourFronts(await readFourFrontsInputs(root,now));
 }
 async function main(){
  console.log(JSON.stringify(await readFourFrontsAudit(),null,2));
