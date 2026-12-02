@@ -82,3 +82,16 @@ test('vinculos por item em sentido reverso preservam compra, ata, fornecedor e i
  assert.equal(ataFilesUrl(ata,2),'https://pncp.gov.br/api/pncp/v1/orgaos/10635424000186/compras/2026/1/atas/3/arquivos/2');
  assert.equal(ataFilesUrl(ata,0),null);
 });
+
+
+test('G1 trajetória aceita termos independentes, códigos pontuados e preserva filtros de evidência',()=>{
+ const i=build({contracts:[{...baseContract,supplierName:'Comércio Educacional',object:'Material de laboratório'}]});
+ const entry=i.byNe.get(ne);
+ assert.equal(trajectoryMatches(i,entry,'laboratorio comercio'),true);
+ assert.equal(trajectoryMatches(i,entry,'90001/2026 12.345.678/0001-90'),true);
+ assert.equal(trajectoryMatches(i,entry,'23349000001202601'),true);
+ assert.equal(trajectoryMatches(i,entry,'1063542400018610000012026'),true);
+ assert.equal(trajectoryMatches(i,entry,'laboratorio inexistente'),false);
+ assert.equal(trajectoryMatches(i,entry,'   '),true);
+ assert.equal(neEvidenceLevel(i,ne),'confirmed');
+});
