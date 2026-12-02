@@ -169,3 +169,58 @@ test('I6.2: padrões não vazios separados sem flexibilizar a conciliação',asy
  assert.equal(arpRemainingPattern({remainingPattern:'empty_zero_negative_one_confirmed'}),null);
  assert.equal(arpRemainingPattern(Error('arbitrario')),null);
 });
+
+const pncpEmptyI63={data:[],totalRegistros:0,totalPaginas:0,numeroPagina:1,paginasRestantes:-1,empty:true};
+test('I6.3: formato vazio explícito observado é aceito apenas no endpoint de instrumentos',async()=>{
+ let calls=0,normalized=0;
+ const result=await scanAtaInstruments(ata,{fetcher:async url=>{
+  calls++;assert.ok(url.includes('/atas/1/contratos?pagina=1'));
+  return pncpEmptyI63;
+ },onNormalizedEmpty:()=>normalized++});
+ assert.deepEqual(result,[]);assert.equal(calls,1);assert.equal(normalized,1);
+ assert.equal(pncpEmptyI63.paginasRestantes,-1);
+ await assert.rejects(allPages(()=>'',{fetcher:async()=>pncpEmptyI63}),e=>arpFailureCategory(e)==='pagination_remaining_changed');
+ const next=applyArpDetail(null,ata,'instruments',result);
+ assert.deepEqual(next,{ataId:ata.id,instruments:[]});
+ assert.equal(applyArpDetail(next,ata,'instruments',[]),next);
+ assert.doesNotThrow(()=>validateParticipantReferences({schema_version:1,checks:[],details:[next]},[ata]));
+});
+
+test('I6.3: vazio sem evidência convergente, aliases concorrentes e metadados inválidos não passam',async()=>{
+ for(const body of [
+  {...pncpEmptyI63,empty:false},
+  {...pncpEmptyI63,empty:undefined},
+  {...pncpEmptyI63,totalRegistros:1},
+  {...pncpEmptyI63,totalPaginas:1},
+  {...pncpEmptyI63,numeroPagina:2},
+  {...pncpEmptyI63,numeroPagina:true},
+  {...pncpEmptyI63,paginasRestantes:-2},
+  {...pncpEmptyI63,data:[row]},
+  {...pncpEmptyI63,resultado:[]},
+  {...pncpEmptyI63,resultado:[],data:[row]}
+ ]){
+  let normalized=0;
+  await assert.rejects(scanAtaInstruments(ata,{fetcher:async()=>body,onNormalizedEmpty:()=>normalized++}));
+  assert.equal(normalized,0);
+ }
+});
+
+test('I6.3: segunda página vazia nunca completa lote não vazio',async()=>{
+ const link={numeroControle:'10635424000186-2-000123/2026',sequencialContrato:123,orgaoEntidade:{cnpj:'10635424000186'}};
+ let calls=0,normalized=0;
+ await assert.rejects(scanAtaInstruments(ata,{fetcher:async()=>{
+  calls++;
+  return calls===1?{data:[link],totalRegistros:2,totalPaginas:2,numeroPagina:1,paginasRestantes:1}:
+   {...pncpEmptyI63,numeroPagina:2};
+ },onNormalizedEmpty:()=>normalized++}));
+ assert.equal(calls,2);assert.equal(normalized,0);
+});
+
+test('I6.3: normalização não apaga vínculo confirmado nem transforma falha de transporte em vazio',async()=>{
+ const pncpId='10635424000186-2-000123/2026';
+ const previous=applyArpDetail(null,ata,'instruments',[{pncpId}]);
+ const empty=await scanAtaInstruments(ata,{fetcher:async()=>pncpEmptyI63});
+ assert.throws(()=>applyArpDetail(previous,ata,'instruments',empty),/Instrumento confirmado ausente/);
+ assert.deepEqual(previous.instruments,[{pncpId}]);
+ await assert.rejects(scanAtaInstruments(ata,{fetcher:async()=>{throw new HttpFailure(503)}}));
+});
