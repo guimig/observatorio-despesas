@@ -106,7 +106,7 @@ export class HttpFailure extends Error {
     super('API HTTP '+status);this.status=status;this.reason=reason;
   }
 }
-class CatalogScanFailure extends Error {
+export class CatalogScanFailure extends Error {
   constructor(reason,message){super(message);this.reason=reason;}
 }
 function failure(reason,message){return new CatalogScanFailure(reason,message);}
@@ -114,7 +114,7 @@ function withFailureContext(error,{scope,page}={}){
   const e=error instanceof HttpFailure||error instanceof CatalogScanFailure?
     error:failure('unexpected_error','Falha não classificada na consulta contratual');
   if(FAILURE_SCOPES.has(scope))e.scope=scope;
-  if(Number.isSafeInteger(page)&&page>0&&page<=40)e.page=page;
+  if(Number.isSafeInteger(page)&&page>0&&page<=50)e.page=page;
   return e;
 }
 /** Telemetria com vocabulário fechado, sem mensagem, URL, identificador ou payload. */
@@ -125,7 +125,7 @@ export function describeCatalogFailure(error){
     error.status:0;
   return {httpStatus,failureReason:reason,
     ...(known&&FAILURE_SCOPES.has(error.scope)?{failureScope:error.scope}:{}),
-    ...(known&&Number.isSafeInteger(error.page)&&error.page>0&&error.page<=40?{failurePage:error.page}:{})};
+    ...(known&&Number.isSafeInteger(error.page)&&error.page>0&&error.page<=50?{failurePage:error.page}:{})};
 }
 export async function requestPublicJSON(url,{fetcher=fetch,wait=async ms=>new Promise(r=>setTimeout(r,ms))}={}){
   // URL é construída internamente; nenhuma resposta bruta é incluída em erros.
@@ -221,25 +221,25 @@ function countValue(value,max=Number.MAX_SAFE_INTEGER){
   const n=Number(value);
   return Number.isSafeInteger(n)&&n>=0&&n<=max?n:null;
 }
-function pages(body){
+function pages(body,envelopeFields=['data','dados','resultado']){
   // PNCP publica `data`; Compras.gov.br publica `resultado`.
   // Alguns retornos intermediários usam `dados`; aceitar apenas listas.
   if(!body || typeof body!=='object' || Array.isArray(body) ||
-     ![body.data,body.dados,body.resultado].some(Array.isArray))
+     !envelopeFields.some(key=>Array.isArray(body[key])))
     throw failure('invalid_envelope','Envelope de paginação inválido');
-  const rows=[body.data,body.dados,body.resultado].find(Array.isArray);
+  const rows=envelopeFields.map(key=>body[key]).find(Array.isArray);
   const total=countValue(body.totalPaginas,1000);
   if(total===null)throw failure('invalid_page_count','Contagem de páginas desconhecida');
   if(total===0&&rows.length)throw failure('invalid_envelope','Página declarada vazia contém registros');
   return {rows,total};
 }
-export async function paginate(makeUrl,{fetcher=requestPublicJSON,maxPages=15,verifyRecordTotal=false}={}){
-  const limit=intRange(maxPages,15,40),collected=[],seen=new Set();
+export async function paginate(makeUrl,{fetcher=requestPublicJSON,maxPages=15,verifyRecordTotal=false,pncpNotices=false}={}){
+  const limit=intRange(maxPages,15,pncpNotices?50:40),collected=[],seen=new Set();
   let total=null,expectedRecords=null;
   for(let page=1;page<=limit;page++){
     try{
       const body=await fetcher(makeUrl(page));
-      const p=pages(body);
+      const p=pages(body,pncpNotices?['data','dados']:undefined);
       if(total===null)total=p.total;
       if(total!==p.total)throw failure('page_count_changed','Quantidade de páginas mudou durante a consulta');
       // O lote inteiro é descartado se exceder o teto. Não gastar as demais

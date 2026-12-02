@@ -1,5 +1,5 @@
 /** Coleção de licitações e contratações diretas publicadas pela Reitoria do IFC. */
-import {REITORIA_CNPJ,monthBounds,requestPublicJSON} from './procurement.mjs';
+import {REITORIA_CNPJ,monthBounds,requestPublicJSON,paginate,CatalogScanFailure} from './procurement.mjs';
 import {parseMoneyCents} from './cgu.mjs';
 import {publicItemDescription} from './enrich-cgu.mjs';
 import {publicNarrativeText} from './public-narrative.mjs';
@@ -77,31 +77,15 @@ export async function scanNotices(month,modality,{
 }={}){
   if(!Number.isSafeInteger(maxPages)||maxPages<1||maxPages>50)
     throw Error('Limite de paginação PNCP incorreto');
-  const collected=[];let expected=null;const signatures=new Set();
-  for(let page=1;page<=maxPages;page++){
-    const body=await fetcher(noticeUrl(month,modality,page));
-    const rows=Array.isArray(body?.data)?body.data:Array.isArray(body?.dados)?body.dados:null;
-    const count=Number(body?.totalPaginas);
-    if(!Array.isArray(rows)||!Number.isSafeInteger(count)||count<0||count>1000)
-      throw Error('Envelope PNCP inválido');
-    if(expected===null)expected=count;
-    if(count!==expected)throw Error('Paginação PNCP inconsistente');
-    if(count===0)return {records:[],skipped:0};
-    if(!rows.length)throw Error('Página PNCP vazia antes do fim');
-    const ids=rows.map(row=>row?.numeroControlePNCP??'');
-    const signature=JSON.stringify(ids);
-    if(signatures.has(signature))throw Error('Página PNCP repetida');
-    signatures.add(signature);
-    collected.push(...rows);
-    if(page===count)break;
-    if(page===maxPages)throw Error('Limite de paginação PNCP excedido');
-  }
+  const collected=await paginate(page=>noticeUrl(month,modality,page),{
+    fetcher,maxPages,verifyRecordTotal:true,pncpNotices:true
+  });
   const unique=new Map();let skipped=0;
   for(const row of collected){
     const value=normalizeNotice(row,modality);
     if(!value||value.month!==month){skipped++;continue;}
     if(unique.has(value.id)&&JSON.stringify(unique.get(value.id))!==JSON.stringify(value))
-      throw Error('Edital PNCP duplicado divergente');
+      throw new CatalogScanFailure('conflicting_identity','Edital PNCP duplicado divergente');
     unique.set(value.id,value);
   }
   return {records:[...unique.values()].sort((a,b)=>a.id.localeCompare(b.id)),skipped};

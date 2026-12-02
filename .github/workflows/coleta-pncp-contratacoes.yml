@@ -27,6 +27,7 @@ jobs:
       contents: write
     outputs:
       changed: ${{ steps.commit.outputs.changed }}
+      source_status: ${{ steps.collect.outputs.status }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,6 +43,7 @@ jobs:
           npm test
           npm run check:data
       - name: Consultar PNCP de todas as modalidades pelo CNPJ da Reitoria
+        id: collect
         env:
           PNCP_NOTICE_MONTH: ${{ inputs.month }}
           PNCP_NOTICE_HISTORICAL: ${{ github.event.schedule == '22 4,16,20 * * *' && 'true' || 'false' }}
@@ -69,3 +71,20 @@ jobs:
       pages: write
       id-token: write
     uses: ./.github/workflows/publicar-pages.yml
+
+  avaliar:
+    needs: [coletar, publicar]
+    if: ${{ always() && needs.coletar.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - name: Conferir sucesso efetivo das modalidades
+        env:
+          SOURCE_STATUS: ${{ needs.coletar.outputs.source_status }}
+        run: |
+          if [ "$SOURCE_STATUS" != "complete" ]; then
+            echo "::warning::Coleta de modalidades parcial ou indisponivel; registros validos preservados."
+            exit 1
+          fi

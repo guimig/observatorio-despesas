@@ -4,6 +4,8 @@ import {noticeUrl,normalizeNotice,scanNotices} from '../src/pncp-notices.mjs';
 import {blankNotices,validateNotices,mergeNotices} from '../src/pncp-notices-store.mjs';
 import {assessNoticeAttribution} from '../assets/procurement-links.js';
 import {MODALITIES} from '../assets/pncp-modalities.js';
+import {HttpFailure,describeCatalogFailure} from '../src/procurement.mjs';
+import {scanNoticeModalities} from '../src/collect-pncp-notices.mjs';
 
 const fixture=(modality=6)=>({
   numeroControlePNCP:'10635424000186-1-000123/2026',numeroCompra:'90024/2026',
@@ -125,4 +127,67 @@ test('schema proíbe CPF bruto e chaves não autorizadas no catálogo',()=>{
  }]).data;
  const bad=structuredClone(data);bad.notices[0].cpf='000.123.456-78';
  assert.throws(()=>validateNotices(bad));
+});
+
+test('R17: editais usam fechamento do R16, sem zero contraditório ou truncamento',async()=>{
+ for(const [body,reason] of [
+  [{data:[fixture()],totalPaginas:0},'invalid_envelope'],
+  [{data:[],totalPaginas:null},'invalid_page_count'],
+  [{data:[fixture()],totalPaginas:1,totalRegistros:2},'record_count_mismatch'],
+  [{resultado:[fixture()],totalPaginas:1},'invalid_envelope']
+ ]){
+  await assert.rejects(scanNotices('2026-11',6,{fetcher:async()=>body}),
+   e=>describeCatalogFailure(e).failureReason===reason);
+ }
+ let calls=0;
+ await assert.rejects(scanNotices('2026-11',6,{maxPages:20,fetcher:async()=>{
+  calls++;return {data:[fixture()],totalPaginas:21};
+ }}),e=>describeCatalogFailure(e).failureReason==='page_limit');
+ assert.equal(calls,1);
+ const result=await scanNotices('2026-11',6,{fetcher:async()=>({
+  data:[fixture()],totalPaginas:1,totalRegistros:1
+ })});
+ assert.equal(result.records.length,1);
+});
+test('R17: bloqueio global interrompe modalidades sem gravar adiamentos',async()=>{
+ for(const status of [401,403,429]){
+  const calls=[];
+  const result=await scanNoticeModalities('2026-11',[6,8,9,10],{closedMonth:true,
+   scan:async(_,m)=>{calls.push(m);if(m===8)throw new HttpFailure(status);
+    return {records:[normalizeNotice(fixture(m),m)],skipped:0};}
+  });
+  assert.deepEqual(calls,[6,8]);
+  assert.equal(result.summary.status,'partial');assert.equal(result.summary.complete,1);
+  assert.equal(result.summary.unavailable,1);assert.equal(result.summary.deferred,2);
+  assert.equal(result.summary.stopReason,'source_restricted');
+  const merged=mergeNotices(null,result.scans);
+  assert.equal(merged.data.notices.length,1);
+  assert.deepEqual(merged.data.coverage.map(c=>c.modality),[6,8]);
+ }
+});
+test('R17: três falhas transitórias consecutivas interrompem a rodada sem perder sucessos',async()=>{
+ const calls=[];
+ const result=await scanNoticeModalities('2026-11',[1,2,3,4,5,6],{closedMonth:true,
+  scan:async(_,m)=>{calls.push(m);if(m===1)return {records:[],skipped:0};
+   throw m===2?new HttpFailure(0,'timeout_or_abort'):new HttpFailure(503);}
+ });
+ assert.deepEqual(calls,[1,2,3,4]);
+ assert.equal(result.summary.stopReason,'consecutive_transient_failures');
+ assert.deepEqual(result.summary.failureReasons,{timeout_or_abort:1,http:2});
+ assert.equal(result.summary.deferred,2);assert.equal(result.summary.complete,1);
+});
+test('R17: sucesso ou erro estrutural interrompe sequência transitória, sem falsa completude',async()=>{
+ const calls=[];
+ const result=await scanNoticeModalities('2026-11',[1,2,3,4,5,6,7,8],{closedMonth:true,
+  scan:async(_,m)=>{calls.push(m);
+   if(m===3)return {records:[],skipped:0};
+   if(m===6)throw Error('texto externo privado');
+   if(m===8)return {records:[],skipped:1};
+   throw new HttpFailure(0);}
+ });
+ assert.equal(calls.length,8);assert.equal(result.summary.deferred,0);
+ assert.equal(result.summary.stopReason,null);assert.equal(result.summary.partial,1);
+ assert.equal(result.summary.status,'partial');
+ assert.ok(!JSON.stringify(result.summary).includes('texto externo privado'));
+ assert.equal((await scanNoticeModalities('2026-11',[],{scan:async()=>{throw Error('não chamar')}})).summary.status,'complete');
 });
