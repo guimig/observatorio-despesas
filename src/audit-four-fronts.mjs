@@ -15,6 +15,7 @@ import {auditBudgetCrosswalk} from '../assets/budget-crosswalk.js';
 import {auditFinancialRelations} from './financial-relation-audit.mjs';
 import {buildItemRelationRecovery} from './item-relation-recovery.mjs';
 import {buildContractRelationRecovery} from './contract-relation-recovery.mjs';
+import {createJointEvidenceAudit} from './joint-evidence-audit.mjs';
 import {buildRapTrajectories,summarizeRapLocalReadiness,summarizeRapReadiness} from '../assets/rap-trajectory.js';
 export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,budgetHistory={},now=new Date()}){
  const financial=diagnoseCoverage(months,{now});
@@ -25,11 +26,19 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
   const year=m.month.slice(0,4),c=coverageByYear[year]??={closedDays:0,completeDays:0,partialDays:0,missingDays:0};
   c.closedDays+=m.expectedDays;c.completeDays+=m.fullyCoveredDays;c.partialDays+=m.partialDays;c.missingDays+=m.missingDays;
  }
- const budgetCrosswalk=auditBudgetCrosswalk({index,annual:budgetHistory.annual,details:budgetHistory.details,coverageByYear,diagnoseUnmatched:true,dictionaries,
-  createObserver:crosswalk=>createBudgetComparisonPreflight({months,index,crosswalk,coverageByYear,today:financial.asOf})});
  const items=tender.procedures.flatMap(p=>p.items);
  const expenseNature=auditExpenseNature({index,dictionaries,years:Object.keys(coverageByYear),today:financial.asOf});
- const ndPilot=auditNdPilot({months,natureAudit:expenseNature,today:financial.asOf});
+ const ndEligible=new Set();
+ const ndPilot=auditNdPilot({months,natureAudit:expenseNature,today:financial.asOf,onEligible:id=>ndEligible.add(id)});
+ const joint=createJointEvidenceAudit({months,index,ndEligible});
+ const budgetCrosswalk=auditBudgetCrosswalk({index,annual:budgetHistory.annual,details:budgetHistory.details,coverageByYear,diagnoseUnmatched:true,dictionaries,
+  createObserver:crosswalk=>{
+   const preflight=createBudgetComparisonPreflight({months,index,crosswalk,coverageByYear,today:financial.asOf});
+   return {observe:r=>{preflight.observe(r);joint.observe(r);},report:()=>preflight.report()};
+  }});
+ const jointEvidence=joint.report();
+ if(ndPilot.status==='verified'&&(jointEvidence.total.commitments!==ndPilot.commitments||
+    jointEvidence.total.ndEligible!==ndPilot.eligible))throw Error('Joint evidence audit population mismatch');
  const rapTrajectories=buildRapTrajectories(months,{today:financial.asOf,totalMonths:months.length});
  // Simulação sobre checkpoints canônicos, sem cache operacional ou exclusões
  // das filas textuais. Não é previsão de chamadas nem resultado da coleta.
@@ -56,7 +65,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
    legacyMonths:budgetHistory.legacy?.months?.length||0,
    indexReference:commonReference(budgetHistory.indices?.series),accountingReconciled:false},
   integration,financialRelations:auditFinancialRelations(months,index),itemRelationRecovery:buildItemRelationRecovery(index).report,contractRelationRecovery:buildContractRelationRecovery(index,contracts).report,
-  rapReadiness:summarizeRapReadiness(rapTrajectories),rapLocalReadiness:summarizeRapLocalReadiness(rapTrajectories),budgetCrosswalk,expenseNature,ndPilot,classificationRecoveryPlan,
+  rapReadiness:summarizeRapReadiness(rapTrajectories),rapLocalReadiness:summarizeRapLocalReadiness(rapTrajectories),budgetCrosswalk,expenseNature,ndPilot,jointEvidence,classificationRecoveryPlan,
   caveat:'Contagens do acervo examinado; nao representam cobertura total, atribuicao de campus ou saldos homologados.'};
 }
 export async function readFourFrontsAudit(root=process.cwd(),now=new Date()){
