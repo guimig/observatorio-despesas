@@ -223,3 +223,11 @@ test('B1: conflito de identidade entre modalidades e duplicatas não alteram cat
  const dup=mergeNotices(base,[{month:'2026-11',modality:6,status:'complete',records:[a,a]}]);
  assert.equal(dup.changed,false);assert.equal(dup.rejected[0].reason,'listing_duplicate_identity');
 });
+
+test('B3: editais também rejeitam identidade repetida em páginas distintas',async()=>{
+ const a=fixture(),b={...fixture(),numeroControlePNCP:'10635424000186-1-000124/2026'},c={...fixture(),numeroControlePNCP:'10635424000186-1-000125/2026'};
+ await assert.rejects(scanNotices('2026-11',6,{fetcher:async u=>({
+  data:Number(new URL(u).searchParams.get('pagina'))===1?[a,b]:[a,c],
+  totalPaginas:2,totalRegistros:4
+ })}),e=>describeCatalogFailure(e).failureReason==='duplicate_identity');
+});

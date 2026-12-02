@@ -316,3 +316,28 @@ test('B1: conflito de escopo ou identidade duplicada não substitui lote e outra
   assert.equal(report.sources[0].status,'merge_conflict');assert.equal(report.sources[1].status,'complete');
  }
 });
+
+test('B3: sobreposição parcial de identidades PNCP não pode satisfazer contagem bruta',async()=>{
+ const url=page=>pncpUrl('2026-11',REITORIA_CNPJ,page);
+ const a=fixture(),b=fixture(REITORIA_CNPJ+'-2-000002/2026'),c=fixture(REITORIA_CNPJ+'-2-000003/2026');
+ await assert.rejects(paginate(url,{verifyRecordTotal:true,fetcher:async u=>({
+  data:Number(new URL(u).searchParams.get('pagina'))===1?[a,b]:[b,c],
+  totalPaginas:2,totalRegistros:4
+ })}),e=>{assert.equal(describeCatalogFailure(e).failureReason,'duplicate_identity');
+  assert.equal(describeCatalogFailure(e).failurePage,2);return true;});
+ await assert.rejects(paginate(url,{verifyRecordTotal:true,fetcher:async()=>({data:[a,a],totalPaginas:1,totalRegistros:2})}),
+  e=>describeCatalogFailure(e).failureReason==='duplicate_identity');
+});
+test('B3: presença de total de registros tem de ser consistente em todas as páginas',async()=>{
+ const url=page=>pncpUrl('2026-11',REITORIA_CNPJ,page);
+ for(const firstHas of [true,false])
+  await assert.rejects(paginate(url,{verifyRecordTotal:true,fetcher:async u=>{
+   const first=Number(new URL(u).searchParams.get('pagina'))===1;
+   return {data:[first?fixture():fixture(REITORIA_CNPJ+'-2-000002/2026')],totalPaginas:2,
+    ...(first===firstHas?{totalRegistros:2}:{})};
+  }}),e=>describeCatalogFailure(e).failureReason==='record_count_presence_changed');
+});
+test('B3: recuperação integral não trata resposta de outro CNPJ como evidência do escopo',async()=>{
+ const result=await scanPncp('2026-11',{fetcher:async()=>({data:[fixture()],totalPaginas:1,totalRegistros:1})});
+ assert.equal(result.records.length,1);assert.equal(result.skipped,1);
+});
