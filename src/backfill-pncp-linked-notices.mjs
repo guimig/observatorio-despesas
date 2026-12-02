@@ -9,7 +9,35 @@ import {HttpFailure} from './procurement.mjs';
 import {readNotices,writeDirectNotice} from './pncp-notices-store.mjs';
 import {planMissingNotices,fetchNoticeDetailWithRetry} from './pncp-notices-detail.mjs';
 import {recoverLinkedInstruments} from './recover-pncp-linked-instruments.mjs';
+import {pncpRestricted} from './pncp-recovery-control.mjs';
 
+export async function recoverMissingNotices(selected,{fetchDetail=fetchNoticeDetailWithRetry,
+ write=result=>writeDirectNotice(process.cwd(),result),pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
+  let recovered=0,unavailable=0,attempted=0,stopReason=null;
+  const failures={};
+  const byYear={};
+  for(let i=0;i<selected.length;i++){
+    const id=selected[i];
+    // Limite conservador de ~10 chamadas/minuto; a própria API também aplica
+    // backoff e, em 429 persistente, a consulta não é considerada ausente.
+    if(i>0)await pause(5500);
+    attempted++;
+    try{
+      const result=await fetchDetail(id);
+      await write(result);
+      recovered++;
+      byYear[result.published.slice(0,4)]=(byYear[result.published.slice(0,4)]||0)+1;
+    }catch(error){
+      unavailable++;
+      const kind=error instanceof HttpFailure ?
+        'HTTP '+error.status : 'formato/validação';
+      failures[kind]=(failures[kind]||0)+1;
+      if(pncpRestricted(error)){stopReason='http_'+error.status;break;}
+      // Não há garantia de que contratação não exista em outro sistema/escopo.
+    }
+  }
+  return {recovered,unavailable,byYear,failures,stopReason,attempted};
+}
 async function main(){
   const total=Number(process.env.PNCP_NOTICES_DETAIL_BATCH||30),dryRun=process.argv.includes('--dry-run');
   if(!Number.isSafeInteger(total)||total<1||total>35)throw Error('Lote PNCP inválido');
@@ -41,28 +69,8 @@ async function main(){
     return;
   }
   if(Object.keys(reverse.failures||{}).some(k=>['http_401','http_403','http_429'].includes(k))){console.log('Consultas restantes adiadas por bloqueio da fonte.');return;}
-  let recovered=0,unavailable=0;
-  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-  const failures={};
-  const byYear={};
-  for(let i=0;i<selected.length;i++){
-    const id=selected[i];
-    // Limite conservador de ~10 chamadas/minuto; a própria API também aplica
-    // backoff e, em 429 persistente, a consulta não é considerada ausente.
-    if(i>0)await pause(5500);
-    try{
-      const result=await fetchNoticeDetailWithRetry(id);
-      await writeDirectNotice(process.cwd(),result);
-      recovered++;
-      byYear[result.published.slice(0,4)]=(byYear[result.published.slice(0,4)]||0)+1;
-    }catch(error){
-      unavailable++;
-      const kind=error instanceof HttpFailure ?
-        'HTTP '+error.status : 'formato/validação';
-      failures[kind]=(failures[kind]||0)+1;
-      // Não há garantia de que contratação não exista em outro sistema/escopo.
-    }
-  }
+  const {recovered,unavailable,byYear,failures,stopReason,attempted}=await recoverMissingNotices(selected);
+  console.log('R13: recuperação direta PNCP (somente contagens): '+JSON.stringify({attempted,deferred:selected.length-attempted,stopReason}));
   console.log('PNCP recuperação direta: '+recovered+' publicação(ões) validada(s); '+
     unavailable+' consulta(s) indisponível(is); por exercício de publicação '+
     JSON.stringify(byYear)+'; falhas por tipo '+JSON.stringify(failures)+
