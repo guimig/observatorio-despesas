@@ -9,6 +9,7 @@ import { readNotices } from './pncp-notices-store.mjs';
 import { readAtas } from './pncp-atas-store.mjs';
 import {readCguContractEvidence,CGU_CONTRACT_PATH} from './cgu-contract-evidence.mjs';
 import {buildCoverageIndex} from './coverage-index.mjs';
+import {readFreshnessState} from './cgu-freshness-state.mjs';
 import {buildRelationshipLocator} from '../assets/integrated-trajectory.js';
 import {assertPublicSafe} from './privacy.mjs';
 import {validateParticipantReferences} from './collect-pncp-ata-participants.mjs';
@@ -76,7 +77,9 @@ export async function buildSite(root = process.cwd(), destination = 'dist') {
   }
   const cgu=await readCguContractEvidence(base);
   if(cgu.contracts.length){await mkdir(join(output,'data','procurement'),{recursive:true});await copyFile(join(base,CGU_CONTRACT_PATH),join(output,CGU_CONTRACT_PATH));}
-  const index=buildCoverageIndex({months,manifest,procurement,notices,atas,tender,participants,cguContracts:cgu.contracts,budgetHistory:budget});
+  const freshnessState=await readFreshnessState(base);
+  const index=buildCoverageIndex({months,manifest,procurement,notices,atas,tender,participants,cguContracts:cgu.contracts,budgetHistory:budget,freshnessState});
+  assertPublicSafe(index.cgu.freshness);
   if(index.budgetCrosswalk)assertPublicSafe(index.budgetCrosswalk);
   await writeFile(join(output,'data','coverage-index.json'),JSON.stringify(index)+'\n');
   const locator=JSON.stringify(assertPublicSafe(buildRelationshipLocator(months,{manifestWrite:manifest.updated_at||null})))+'\n';

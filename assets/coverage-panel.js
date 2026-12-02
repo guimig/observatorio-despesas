@@ -2,6 +2,8 @@
 import {RAP_REASON_LABELS} from './rap-trajectory.js';
 const fmt=n=>new Intl.NumberFormat('pt-BR').format(n);
 const dt=v=>v?String(v).slice(0,10).split('-').reverse().join('/'):'Não registrado';
+const freshnessReason={not_recorded:'Sem observação registrada',http_405:'Página oficial inacessível à rotina (HTTP 405)',date_regression:'Regressão da data declarada',stale_or_invalid_metadata:'Observação vencida ou inválida',transport_or_timeout:'Falha de comunicação'};
+const stamp=v=>v?new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short',timeZone:'America/Sao_Paulo'}).format(new Date(v))+' (Brasília)':'Não registrado';
 const status={complete:'Encerrado conferido',open:'Consulta no mês aberto',unsealed:'Fechamento pendente',partial:'Parcial',unavailable:'Indisponível',missing:'Não consultado'};
 const elem=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n};
 function metricGrid(container,items){
@@ -16,10 +18,39 @@ function table(container,headers,rows){
 }
 function fraction(n,d){return fmt(n)+' / '+fmt(d)}
 function bar(n,d,unit='dias completos'){const box=elem('div');const p=elem('progress');p.max=d||1;p.value=n;p.setAttribute('aria-label',fraction(n,d)+' '+unit);box.append(elem('span','',fraction(n,d)),p);return box}
+let indexPromise=null;
+export function loadCoverageIndex(){
+ if(!indexPromise)indexPromise=fetch('./data/coverage-index.json',{cache:'no-store'}).then(async response=>{
+  if(!response.ok)throw Error('http');
+  const x=await response.json();
+  if(x.schemaVersion!==1||x.unit!=='158459'||x.from!=='2024-01-01'||!Array.isArray(x.months)||!Array.isArray(x.years)||!x.cgu||!x.procurement)throw Error('schema');
+  return x;
+ }).catch(e=>{indexPromise=null;throw e;});
+ return indexPromise;
+}
+function showFreshnessNotice(x){
+ const node=document.getElementById('cgu-freshness-notice');if(!node)return;
+ const f=x.cgu.freshness;
+ if(!f){node.textContent='Atualidade oficial da CGU não registrada neste índice. Consulte Cobertura e fontes; ausência de documentos não significa despesa zero.';node.className='notice warning';node.hidden=false;return;}
+ if(f.status==='observed'&&!f.pendingDays){node.hidden=true;return;}
+ const headline=f.status==='observed'?'CGU declarou dados até '+dt(f.declaredThrough)+'.':'Atualidade oficial da CGU não confirmada.';
+ const pending=f.pendingDays?fmt(f.pendingDays)+' dia(s) encerrado(s) pendente(s) desde '+dt(f.incidentStart)+'. ':'';
+ node.textContent=headline+' '+pending+'Último documento recuperado: '+dt(x.cgu.lastDocumentDate)+'. Ausência de documentos não significa despesa zero. Consulte Cobertura e fontes para detalhes.';
+ node.className='notice warning';node.hidden=false;
+}
 function render(root,x){
  const c=x.cgu,p=x.procurement;
  root.replaceChildren(elem('p','helper','Referência: '+dt(x.asOf)+' · UG 158459 (CGU). PNCP inclui publicações do IFC; não presume execução por Araquari. Dias encerrados no fuso de Brasília.'));
  metricGrid(root,[['Dias completos (três fases)',fraction(c.completeDays,c.days)],['Cobertura diária',c.completePercent===null?'—':fmt(c.completePercent)+'%'],['Dias parcialmente consultados',fmt(c.partialDays)],['Dias sem consulta',fmt(c.missingDays)],['NEs de origem pendentes desde 2024',fmt(c.missingOrigins)],['Documentos recuperados',fmt(c.documents)]]);
+ if(c.freshness){
+  const f=c.freshness;
+  root.append(elem('h3','','Disponibilidade temporal da CGU'));
+  root.append(elem('p','helper',f.status==='observed'?'Data geral declarada pela fonte: '+dt(f.declaredThrough)+' (não comprova por si só a cobertura da UG).':'Atualidade não confirmada: '+(freshnessReason[f.reason]||'Metadados indisponíveis ou inválidos')+'. Nenhuma data nova é confirmada por esta observação.'));
+  metricGrid(root,[['Último documento recuperado',dt(c.lastDocumentDate)],['Último dia com três fases completas',dt(c.lastFullyCoveredDate)],['Última data geral declarada',dt(f.lastDeclaredThrough)],['Dias encerrados pendentes desde '+dt(f.incidentStart),fmt(f.pendingDays)],['Fases pendentes no intervalo',fmt(f.pendingPhases)],['Dias elegíveis pela data declarada',fmt(f.eligibleDays)],['Dias sem autorização temporal',fmt(f.deferredDays)],['Fases consultadas provisoriamente (dias encerrados)',fmt(f.provisionalPhases)]]);
+  root.append(elem('p','helper','Observação registrada: '+stamp(f.checkedAt)+'. Última observação positiva: '+stamp(f.lastObservedAt)+'. O dia corrente não entra no denominador de dias encerrados; '+fmt(f.openPhases)+' fase(s) provisória(s) registrada(s) neste dia. Os indicadores refletem a referência do índice publicado, não uma consulta em tempo real.'));
+  if(f.nextPlannedDate||f.processingThrough)root.append(elem('p','helper','Na última observação positiva: próxima atualização prevista '+dt(f.nextPlannedDate)+' · dados em processamento até '+dt(f.processingThrough)+'. Nenhuma dessas datas confirma disponibilização.'));
+  const source=elem('a','inline-link','Consultar a página oficial de origem dos dados da CGU');source.href='https://portaldatransparencia.gov.br/origem-dos-dados';source.target='_blank';source.rel='noopener noreferrer';root.append(source);
+ }
  root.append(elem('h3','','Cobertura por exercício'));
  table(root,['Exercício','Dias completos','Empenhos (dias)','Liquidações (dias)','Pagamentos (dias)','Pendências de enriquecimento'],x.years.map(y=>[y.year,bar(y.completeDays,y.days),fraction(y.completePhases[0],y.days),fraction(y.completePhases[1],y.days),fraction(y.completePhases[2],y.days),fmt(y.pending)]));
  root.append(elem('h3','','Pendências de detalhamento CGU'));
@@ -113,10 +144,12 @@ const panel=document.getElementById('historical-coverage'),root=document.getElem
 async function load(){
  if(loaded||loading||!panel?.open||!root)return;
  loading=true;root.replaceChildren(elem('p','helper','Carregando resumo de cobertura…'));
- try{const response=await fetch('./data/coverage-index.json',{cache:'no-store'});if(!response.ok)throw Error('http');
-  const x=await response.json();if(x.schemaVersion!==1||x.unit!=='158459'||x.from!=='2024-01-01'||!Array.isArray(x.months)||!Array.isArray(x.years)||!x.cgu||!x.procurement)throw Error('schema');
-  render(root,x);loaded=true;
+ try{const x=await loadCoverageIndex();render(root,x);showFreshnessNotice(x);loaded=true;
  }catch{const retry=elem('button','button button-secondary','Tentar novamente');retry.type='button';retry.addEventListener('click',load);root.replaceChildren(elem('p','helper','Resumo de cobertura indisponível. Os dados mensais continuam acessíveis.'),retry)}
  finally{loading=false}
 }
 panel?.addEventListener('toggle',load);if(panel?.open)load();
+
+if(document.getElementById('cgu-freshness-notice'))loadCoverageIndex().then(showFreshnessNotice).catch(()=>{
+ const node=document.getElementById('cgu-freshness-notice');node.textContent='Índice de cobertura indisponível. Os documentos publicados permanecem consultáveis, sem garantia de atualidade.';node.className='notice warning';node.hidden=false;
+});

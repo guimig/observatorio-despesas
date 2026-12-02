@@ -4,6 +4,8 @@ import {auditBudgetCrosswalk} from '../assets/budget-crosswalk.js';
 import {isIfcAdhesion} from '../assets/procurement-structured-filters.js';
 import {scopeMonths,brazilMonth,FIRST_DATE,inScopeNe,closedCatalogCoverage} from './collection-scope.mjs';
 import {currentDateInBrazil} from './backfill.mjs';
+import {INCIDENT_START,reopenUnverifiedMonth,isAvailabilityPending,planAvailabilityRecovery} from './cgu-availability.mjs';
+import {currentFreshness} from './cgu-freshness-state.mjs';
 import {auditMonth,closedDaysInMonth} from '../assets/quality.js';
 import {buildCommitmentChronology,summarizeCommitmentValues} from '../assets/siafi-movement-reconciliation.js';
 import {MODALITIES} from '../assets/pncp-modalities.js';
@@ -16,7 +18,23 @@ function status(c,closed){
  if(c.status!=='complete')return c.status;
  return closed&&!closedCatalogCoverage(c)?'unsealed':closed?'complete':'open';
 }
-export function buildCoverageIndex({months,manifest,procurement,notices,atas,tender,participants,cguContracts=[],budgetHistory=null,now=new Date()}){
+export function buildCoverageIndex({months,manifest,procurement,notices,atas,tender,participants,cguContracts=[],budgetHistory=null,freshnessState=null,now=new Date()}){
+ const today=currentDateInBrazil(now);
+ // Se o build anteceder a migracao do coletor, a visao publica ja e conservadora.
+ months=months.map(m=>reopenUnverifiedMonth(m,{today}).data);
+ const observation=currentFreshness(freshnessState,{now});
+ const queue=planAvailabilityRecovery(months,{today,declaredThrough:observation.declaredThrough});
+ const checkpoints=months.flatMap(m=>m.coverage);
+ const completeByDay=new Map();
+ for(const c of checkpoints)if(c.date<today&&c.complete&&c.invalid===0)
+  completeByDay.set(c.date,(completeByDay.get(c.date)||0)|(1<<(c.phase-1)));
+ const provisional=checkpoints.filter(c=>c.date<today&&isAvailabilityPending(c));
+ const freshness={status:observation.status,reason:observation.reason||null,checkedAt:freshnessState?.checkedAt||null,
+  declaredThrough:observation.declaredThrough,lastDeclaredThrough:freshnessState?.lastObserved?.declaredThrough||null,
+  lastObservedAt:freshnessState?.lastObserved?.checkedAt||null,delayDays:observation.delayDays,
+  nextPlannedDate:freshnessState?.lastObserved?.nextPlannedDate||null,processingThrough:freshnessState?.lastObserved?.processingThrough||null,
+  incidentStart:INCIDENT_START,pendingDays:queue.pendingDays,pendingPhases:queue.pendingPhases,eligibleDays:queue.eligibleDays,deferredDays:queue.deferredDays,
+  provisionalPhases:provisional.length,openPhases:checkpoints.filter(c=>c.date===today&&isAvailabilityPending(c)).length};
  const calendar=scopeMonths(now),current=brazilMonth(now),known=new Map(months.map(m=>[m.month,m]));
  const origin=new Set(),refs=new Set();
  const all=months.flatMap(m=>m.documents);
@@ -76,7 +94,8 @@ export function buildCoverageIndex({months,manifest,procurement,notices,atas,ten
    missingOrigins:missing.filter(inScopeNe).length,originsBeforeCutoff:missing.filter(id=>!inScopeNe(id)).length,
    pendingLiquidations:sum('pendingLiquidations'),pendingPayments:sum('pendingPayments'),pendingItems:sum('pendingItems'),
    pendingHistories:sum('itemHistories')-sum('checkedHistories'),missingDescriptions:sum('missingDescriptions'),phaseObservations:sum('phaseObservations'),liquidationReviews:sum('liquidationReviews'),
-   lastCoveredDate:latest(months.flatMap(m=>m.coverage.filter(c=>c.complete&&c.invalid===0).map(c=>c.date))),
+   lastCoveredDate:latest(checkpoints.filter(c=>c.date<today&&c.complete&&c.invalid===0).map(c=>c.date)),
+   lastFullyCoveredDate:latest([...completeByDay].filter(([,mask])=>mask===7).map(([date])=>date)),lastDocumentDate:latest(all.filter(d=>d.date<=today).map(d=>d.date)),freshness,
    lastDataWrite:latest(months.map(m=>m.updated_at)),manifestWrite:manifest?.updated_at||null},
   procurement:{closedMonths:closed.length,pncpMonths:closed.filter(r=>r.pncp==='complete').length,comprasMonths:closed.filter(r=>r.compras==='complete').length,
    modalitiesTotal:closed.length*Object.keys(MODALITIES).length,modalitiesComplete:closed.reduce((n,r)=>n+r.modalities.complete,0),

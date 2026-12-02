@@ -19,6 +19,7 @@ import { buildCommitmentTrajectories, filterCommitmentTrajectories, auditCommitm
 import {matchesDocumentBudgetScope} from './budget-crosswalk.js';
 import {createNdPilotSession} from './nd-pilot.js';
 import {renderNdPilotView} from './nd-pilot-panel.js';
+import {loadCoverageIndex} from './coverage-panel.js';
 const $ = id => document.getElementById(id);
 const fmtMoney = cents => Number.isSafeInteger(cents)
   ? new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100)
@@ -306,7 +307,6 @@ function monthName(month) {
   const date = new Date(month + '-15T12:00:00Z');
   return new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(date);
 }
-let chronologyIndexPromise=null;
 function loadedCommitmentObservations(id){
  return [...cache.values()].flatMap(m=>(m.commitmentObservations||[]).filter(o=>o.id===id));
 }
@@ -314,10 +314,7 @@ async function renderCommitmentPeriod(month){
  const amount=$('amount-1'),note=$('count-1'),details=$('commitment-period-details');
  amount.textContent='Consultando movimentos…';note.textContent='Somente operações conciliadas';details.textContent='';
  try{
-  chronologyIndexPromise ||= fetch('./data/coverage-index.json',{cache:'no-store'}).then(r=>{
-   if(!r.ok)throw Error('Indice indisponivel');return r.json();
-  }).catch(e=>{chronologyIndexPromise=null;throw e;});
-  const summary=(await chronologyIndexPromise).commitmentChronology;
+  const summary=(await loadCoverageIndex()).commitmentChronology;
   if(state.month!==month)return;
   if(!summary)throw Error('Cronologia indisponivel');
   const row=summary.periods[month];
