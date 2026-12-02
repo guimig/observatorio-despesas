@@ -10,6 +10,7 @@ import {auditMonth,closedDaysInMonth} from '../assets/quality.js';
 import {buildCommitmentChronology,summarizeCommitmentValues} from '../assets/siafi-movement-reconciliation.js';
 import {MODALITIES} from '../assets/pncp-modalities.js';
 import {buildRapTrajectories,summarizeRapReadiness} from '../assets/rap-trajectory.js';
+import {comprasAtaUrls} from './arp-details.mjs';
 const ratio=(n,d)=>d?Number((100*n/d).toFixed(2)):null;
 const latest=values=>values.filter(Boolean).sort().at(-1)||null;
 const checked=(items,field)=>items.filter(x=>Boolean(x[field])).length;
@@ -27,6 +28,37 @@ function arpInstrumentCoverage(atas,details){
  }
  const eligible=atas.length-outsideScope;
  return {eligible,outsideScope,checked:withLinks+empty,withLinks,empty,unchecked:eligible-withLinks-empty,links};
+}
+// I8: structural eligibility, not cooldown, API availability or a new data source.
+function arpDetailCoverage(atas,details,participationIds,noticeById){
+ const coverage={eligible:0,outsideScope:0,
+  participation:{checked:0,pending:0,preservedOutsideScope:0},
+  files:{checked:0,withFiles:0,empty:0,pending:0,preservedOutsideScope:0},
+  items:{eligible:0,matched:0,pending:0,preservedOutsideEligible:0,
+   blocked:{missingStart:0,missingNotice:0,missingBoth:0,invalidParameters:0}}};
+ const {participation,files,items}=coverage;
+ for(const ata of atas){
+  const detail=details.get(ata.id),hasParticipation=participationIds.has(ata.id);
+  const hasFiles=Array.isArray(detail?.files),matched=Boolean(detail?.compras);
+  if(!inScopePurchaseId(ata.procurementId)){
+   coverage.outsideScope++;
+   participation.preservedOutsideScope+=Number(hasParticipation);
+   files.preservedOutsideScope+=Number(hasFiles);
+   items.preservedOutsideEligible+=Number(matched);
+   continue;
+  }
+  coverage.eligible++;
+  participation[hasParticipation?'checked':'pending']++;
+  if(hasFiles){files.checked++;files[detail.files.length?'withFiles':'empty']++;}
+  else files.pending++;
+  const notice=noticeById.get(ata.procurementId);
+  let reason=!ata.starts&&!notice?'missingBoth':!ata.starts?'missingStart':!notice?'missingNotice':null;
+  // Use the same pure parameter validation as the collector; no requests.
+  if(!reason){try{comprasAtaUrls(ata,notice);}catch{reason='invalidParameters';}}
+  if(reason){items.blocked[reason]++;items.preservedOutsideEligible+=Number(matched);}
+  else{items.eligible++;items[matched?'matched':'pending']++;}
+ }
+ return coverage;
 }
 function status(c,closed){
  if(!c)return 'missing';
@@ -65,6 +97,8 @@ export function buildCoverageIndex({months,manifest,procurement,notices,atas,ten
  const arpDetails=new Map((participants?.details||[]).map(d=>[d.ataId,d]));
  const allAtas=atas?.atas||[];
  const instrumentCoverage=arpInstrumentCoverage(allAtas,arpDetails);
+ const noticeById=new Map(publications.map(n=>[n.pncpId,n]));
+ const detailCoverage=arpDetailCoverage(allAtas,arpDetails,participationIds,noticeById);
  const arpByYear=[...new Set(allAtas.map(a=>a.procurementId.slice(-4)))].sort().map(year=>{
   const rows=allAtas.filter(a=>a.procurementId.endsWith('/'+year));
   const ds=rows.map(a=>arpDetails.get(a.id)).filter(Boolean);
@@ -73,7 +107,8 @@ export function buildCoverageIndex({months,manifest,procurement,notices,atas,ten
    items:ds.filter(d=>d.compras).length,instruments:instrument.checked,
    instrumentsWithLinks:instrument.withLinks,instrumentsEmpty:instrument.empty,instrumentsUnchecked:instrument.unchecked,
    instrumentsEligible:instrument.eligible,instrumentsOutsideScope:instrument.outsideScope,
-   files:ds.filter(d=>Object.hasOwn(d,'files')).length,fileLinks:ds.reduce((n,d)=>n+(d.files?.length||0),0)};
+   files:ds.filter(d=>Object.hasOwn(d,'files')).length,fileLinks:ds.reduce((n,d)=>n+(d.files?.length||0),0),
+   detailCoverage:arpDetailCoverage(rows,arpDetails,participationIds,noticeById)};
  });
  const contractCoverage=new Map((procurement?.coverage||[]).map(c=>[c.month+'/'+c.source,c]));
  const noticeCoverage=new Map((notices?.coverage||[]).map(c=>[c.month+'/'+c.modality,c]));
@@ -140,7 +175,7 @@ export function buildCoverageIndex({months,manifest,procurement,notices,atas,ten
    arpFilesChecked:(participants?.details||[]).filter(d=>Object.hasOwn(d,'files')).length,
    arpFilesAvailable:(participants?.details||[]).filter(d=>d.files?.length).length,
    arpFileLinks:(participants?.details||[]).reduce((n,d)=>n+(d.files?.length||0),0),
-   arpByYear,
+   arpByYear,arpDetailCoverage:detailCoverage,
    lastAtaCheck:latest((atas?.checks||[]).map(c=>c.checkedAt)),lastParticipationCheck:latest((participants?.checks||[]).map(c=>c.checkedAt)),
    atas:atas?.atas?.length||0,ataParticipationChecked:(atas?.atas||[]).filter(a=>participationIds.has(a.id)).length},
   integrated:summarizeIntegratedCoverage(integratedIndex),
