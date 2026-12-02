@@ -8,8 +8,9 @@ import {fetchNoticeDetail} from './pncp-notices-detail.mjs';
 import {contractDetailUrl} from './pncp-contract-link.mjs';
 import {requestPublicJSON} from './procurement.mjs';
 import {createCguBudget} from './cgu-budget.mjs';
+import {currentDateInBrazil} from './backfill.mjs';
 import {collectDayPhase} from './cgu.mjs';
-import {planClassificationReview,applyClassificationPatch} from './cgu-classification-review.mjs';
+import {planClassificationReview,applyClassificationPatch,classificationAttemptKey} from './cgu-classification-review.mjs';
 import {persistWindow,validateMonth,validatePublishedData} from './store.mjs';
 import {planNarrativeReviews,applyNarrativeReview,planCommitmentNarratives,planOtherDocumentNarratives,narrativeKey} from './narrative-review.mjs';
 import {readOperationalState,saveOperationalState} from './operational-state.mjs';
@@ -50,7 +51,7 @@ export async function refreshNarratives({
     commitmentDates:commitmentPlan.length,otherDocumentDates:otherPlan.length,
     reviewedNotices:0,reviewedContracts:0,
     reviewedCommitmentDates:0,reviewedOtherDocumentDates:0,failures:0};
-  if(classificationDays)Object.assign(report,{classificationSelection,classificationDates:classificationPlan.length,reviewedClassificationDates:0,classifiedDocuments:0,classificationSkipped:0,ndRecovered:0,ndConflicts:0});
+  if(classificationDays)Object.assign(report,{classificationSelection,classificationDates:classificationPlan.length,reviewedClassificationDates:0,classifiedDocuments:0,classificationSkipped:0,ndRecovered:0,ndConflicts:0,classificationFailedAttempts:0,classificationUnmatchedDates:0});
   if(dryRun)return report;
   let nextNotices=notices,nextContracts=contracts;
   for(const item of noticePlan){
@@ -115,9 +116,21 @@ export async function refreshNarratives({
       if(outcome.changed)await atomicJson(path,outcome.data);
       report.reviewedClassificationDates++;report.classifiedDocuments+=outcome.updated;
       report.classificationSkipped+=outcome.skipped;
-       report.ndRecovered+=outcome.ndRecovered;
-       report.ndConflicts+=outcome.ndConflicts;
-    }catch{report.failures++;}
+      report.ndRecovered+=outcome.ndRecovered;
+      report.ndConflicts+=outcome.ndConflicts;
+      const key=classificationAttemptKey(item.date,item.phase);
+      // Uma resposta que não pôde reencontrar documentos não confirma
+      // ausência nem justifica insistir na mesma data em toda rodada.
+      if(outcome.skipped>0){state[key]=currentDateInBrazil(now);report.classificationUnmatchedDates++;}
+      else delete state[key];
+    }catch(e){
+      report.failures++;
+      // Não penalizar adiamento por orçamento/restrição global.
+      if(e?.code!=='CGU_BUDGET_STOP'&&!budget?.stopped()){
+       state[classificationAttemptKey(item.date,item.phase)]=currentDateInBrazil(now);
+       report.classificationFailedAttempts++;
+      }
+    }
   }
   await validatePublishedData(root);
   await saveOperationalState(statePath,state,{now});

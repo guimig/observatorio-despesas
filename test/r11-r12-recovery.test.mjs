@@ -1,0 +1,77 @@
+import {test} from 'node:test';
+import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {emptyMonth,mergeMonth} from '../src/store.mjs';
+import {refreshNarratives} from '../src/collect-public-narratives.mjs';
+import assert from 'node:assert/strict';
+import {compareEvidenceSnapshots,readRevisionInputs} from '../src/compare-evidence-snapshots.mjs';
+import {classificationAttemptKey,classificationAttemptCooling,planClassificationReview} from '../src/cgu-classification-review.mjs';
+const now=new Date('2026-12-02T12:00:00Z');
+const id=(p,n)=>'158459264222026'+p+String(n).padStart(6,'0');
+const ne=id('NE',1),p=id('OB',1),q=id('OB',2),date='2026-11-01',nd={economicCategory:'3',group:'3',applicationMode:'90',element:'39'};
+const doc=(id,phase,extra={})=>({id,phase,date,cents:100,...extra});
+const cov=(date,phase,complete=true)=>({date,phase,complete,invalid:0});
+const old={month:'2026-11',documents:[doc(ne,1,{nature:{group:'3'}}),doc(p,3)],relations:[],coverage:[cov(date,1),cov(date,2)]};
+const fresh={...old,documents:[doc(ne,1,{nature:nd}),doc(p,3,{paymentLinksChecked:true}),doc(q,3)],relations:[{from:p,to:ne,cents:100}],coverage:[...old.coverage,cov(date,3),cov('2026-11-02',1)]};
+const snap=(m,extra={})=>({months:[m],contracts:[],notices:[],atas:[],tender:{procedures:[]},...extra});
+test('R11 distingue transições de cobertura, ND, impactos e elegibilidade em identidades comuns',()=>{
+ const a=snap(old),b=snap(fresh),before=JSON.stringify([a,b]);
+ const r=compareEvidenceSnapshots(a,b,{now,eligibleAfter:new Set([ne])});
+ assert.deepEqual(r.coverage.days,{before:0,after:1,added:1,removed:0});
+ assert.deepEqual(r.coverage.phases,{before:2,after:4,added:2,removed:0});
+ assert.deepEqual(r.documents.ndByPhase,{1:{'partial>complete':1}});
+ assert.deepEqual(r.documents.checkedByPhase,{3:{pending_to_checked:1}});
+ assert.equal(r.documents.added,1);assert.equal(r.relations.added,1);assert.equal(r.ndEligible.added,1);
+ assert.ok(!JSON.stringify(r).includes(ne));assert.equal(JSON.stringify([a,b]),before);
+ const back=compareEvidenceSnapshots(b,a,{now,eligibleBefore:new Set([ne])});
+ assert.equal(back.coverage.days.removed,1);assert.equal(back.documents.removed,1);assert.equal(back.relations.removed,1);
+ assert.equal(back.ndEligible.removed,1);
+});
+test('R11 diferencia checkpoint, resultado vazio, perda e retificação de par',async()=>{
+ const purchase='10635424000186-1-000001/2026',item={number:1};
+ const tender=i=>({procedures:[{pncpId:purchase,items:[i]}]});
+ const a=snap({...fresh,relations:[{from:p,to:ne,cents:100}]},{tender:tender(item),contracts:[{id:'c',commitmentStatus:'unavailable'}]});
+ const b=snap({...fresh,relations:[{from:p,to:ne,cents:99,impactComponents:{rowCount:1}}]},{tender:tender({...item,results:[]}),contracts:[{id:'c',commitmentStatus:'complete'}]});
+ const r=compareEvidenceSnapshots(a,b,{now});
+ assert.equal(r.relations.changedCents,1);assert.equal(r.relations.componentsFirstObserved,1);
+ assert.deepEqual(r.pncp.items.transitions,{'pending>empty':1});
+ assert.deepEqual(r.pncp.contracts.transitions,{'unavailable>complete':1});
+ assert.deepEqual(compareEvidenceSnapshots(b,b,{now}).pncp.items.transitions,{});
+ await assert.rejects(readRevisionInputs('.', '--help',now),/SHA/);
+});
+test('R12 falha por data/fase tem cooldown curto sem bloquear outras fases e sem expor identidade',()=>{
+ const a=doc(ne,1),b=doc(p,3),c=doc(q,3,{date:'2026-11-02'});
+ const month={...old,documents:[a,b,c]};
+ const state={[classificationAttemptKey(date,3)]:'2026-12-01'};
+ let report;const plan=planClassificationReview([month],{now,batch:8,state,report:r=>report=r});
+ assert.ok(!plan.some(x=>x.date===date&&x.phase===3));assert.ok(plan.some(x=>x.date===date&&x.phase===1));
+ assert.ok(plan.some(x=>x.date===c.date&&x.phase===3));assert.equal(report.failedAttemptCooldownDates,1);
+ assert.equal(classificationAttemptCooling(date,3,state,new Date('2026-12-03T12:00:00Z')),false);
+ assert.equal(classificationAttemptCooling(date,3,{[classificationAttemptKey(date,3)]:'2026-12-10'},now),false);
+ assert.ok(!JSON.stringify(report).includes(ne));
+});
+
+test('R12 registra falha individual real da rotina, não grava mês nem penaliza bloqueio global',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'observatorio-r12-')),statePath=join(root,'state.json');
+ try{
+  await mkdir(join(root,'data','months'),{recursive:true});
+  const patch={documents:[doc(ne,1,{description:'Material de consumo para atividades acadêmicas.'})],links:[],coverage:{date,phase:1,complete:true,count:1,invalid:0}};
+  const m=mergeMonth(emptyMonth('2026-11'),'2026-11',[patch],now).data;
+  const file=join(root,'data','months','2026-11.json'),raw=JSON.stringify(m);
+  await writeFile(file,raw);await writeFile(join(root,'data','manifest.json'),JSON.stringify({schema_version:1,unit:'158459',status:'dados_publicados',months:['2026-11']}));
+  const opts={root,now,token:'dummy',scope:'cgu',commitmentDays:1,otherPhaseDays:1,classificationDays:1,statePath};
+  const fail=await refreshNarratives({...opts,collect:async()=>{throw Error('indisponível')}});
+  assert.equal(fail.classificationFailedAttempts,1);
+  assert.equal(await readFile(file,'utf8'),raw);
+  assert.equal((await refreshNarratives({...opts,dryRun:true})).classificationDates,0);
+  const next={...opts,now:new Date('2026-12-04T12:00:00Z')};
+  const block=await refreshNarratives({...next,collect:async()=>{throw Object.assign(Error('global'),{code:'CGU_BUDGET_STOP'})}});
+  assert.equal(block.classificationFailedAttempts,0);
+  assert.equal((await refreshNarratives({...next,dryRun:true})).classificationDates,1);
+  const mismatch=await refreshNarratives({...next,collect:async()=>({...patch,documents:[{...patch.documents[0],cents:999}]})});
+  assert.equal(mismatch.classificationUnmatchedDates,1);
+  assert.equal(await readFile(file,'utf8'),raw);
+  assert.equal((await refreshNarratives({...next,dryRun:true})).classificationDates,0);
+ }finally{await rm(root,{recursive:true,force:true});}
+});

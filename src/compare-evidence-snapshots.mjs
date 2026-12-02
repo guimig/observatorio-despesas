@@ -1,0 +1,152 @@
+/** R11: comparação de revisões canônicas com a MESMA régua e data de corte.
+ * Sem nova base, consultas a fontes, valores ou identificadores nos logs. */
+import {execFileSync} from 'node:child_process';
+import {pathToFileURL} from 'node:url';
+import {readFourFrontsInputs,auditFourFronts} from './audit-four-fronts.mjs';
+import {validateBudgetHistory} from './budget-history-store.mjs';
+import {closedDaysInMonth} from '../assets/quality.js';
+import {documentNature,itemNatureCatalogStatus} from '../assets/budget-classification.js';
+import {inScopeNe} from './collection-scope.mjs';
+import {validDay} from './operational-state.mjs';
+
+const inc=(o,k)=>{o[k]=(o[k]||0)+1;};
+const setOf=x=>new Set(x);
+const intersection=(a,b)=>[...a].filter(k=>b.has(k));
+const difference=(a,b)=>[...a].filter(k=>!b.has(k));
+function sets(before,after){
+ return {before:before.size,after:after.size,added:difference(after,before).length,removed:difference(before,after).length};
+}
+function mapDelta(before,after){
+ return sets(setOf(before.keys()),setOf(after.keys()));
+}
+function uniqueMap(rows,key){
+ const map=new Map();
+ for(const row of rows){const k=key(row);if(map.has(k))throw Error('Identidade duplicada na comparacao');map.set(k,row);}
+ return map;
+}
+function coverage(months,now){
+ const completeDays=new Set(),completePhases=new Set();
+ for(const m of months){
+  const phases=new Map(),last=m.month+'-'+String(closedDaysInMonth(m.month,now)).padStart(2,'0');
+  for(const c of m.coverage)if(c.date.startsWith(m.month+'-')&&c.date<=last&&c.complete===true&&c.invalid===0){
+   if(!phases.has(c.date))phases.set(c.date,new Set());
+   phases.get(c.date).add(c.phase);completePhases.add(c.date+'/'+c.phase);
+  }
+  for(const [date,p] of phases)if([1,2,3].every(n=>p.has(n)))completeDays.add(date);
+ }
+ return {completeDays,completePhases};
+}
+function indexDocs(months){
+ const map=new Map();
+ for(const m of months)for(const doc of m.documents){
+  const rows=map.get(doc.id)||[];rows.push({doc,month:m.month,items:m.itemsByDocument?.[doc.id]});map.set(doc.id,rows);
+ }
+ return map;
+}
+function documentState(rows){
+ if(rows.length!==1)return {nd:'ambiguous_identity',checked:false,kind:'ambiguous_identity',catalog:null};
+ const {doc,items}=rows[0],nd=documentNature(doc);
+ return {nd:nd.status,code:nd.code,kind:String(doc.phase),checked:doc.phase===2?doc.liquidationLinksChecked===true:
+  doc.phase===3?doc.paymentLinksChecked===true:items!==undefined,
+  catalog:doc.phase===1&&inScopeNe(doc.id)?itemNatureCatalogStatus(doc,items):null};
+}
+const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function documentTransitions(before,after){
+ const delta=mapDelta(before,after),ndByPhase={},checkedByPhase={},catalog={},changes={};
+ for(const id of intersection(setOf(before.keys()),setOf(after.keys()))){
+  const old=before.get(id),fresh=after.get(id),a=documentState(old),b=documentState(fresh);
+  if(a.kind!==b.kind){inc(changes,'phase_or_identity_changed');continue;}
+  const phase=b.kind;
+  if(a.nd!==b.nd)inc(ndByPhase[phase]||={},a.nd+'>'+b.nd);
+  if(a.nd==='complete'&&b.nd==='complete'&&a.code!==b.code)inc(changes,'complete_nd_code_changed');
+  if(a.checked!==b.checked)inc(checkedByPhase[phase]||={},a.checked?'checked_to_pending':'pending_to_checked');
+  if(a.catalog!==b.catalog)inc(catalog,String(a.catalog)+'>'+String(b.catalog));
+  if(old.length===1&&fresh.length===1){
+   if(old[0].doc.cents!==fresh[0].doc.cents)inc(changes,'document_value_changed');
+   if(old[0].doc.date!==fresh[0].doc.date||old[0].month!==fresh[0].month)inc(changes,'listing_relocated');
+  }
+ }
+ return {...delta,ndByPhase,checkedByPhase,catalog,changes};
+}
+function pairTransitions(before,after){
+ const a=uniqueMap(before.flatMap(m=>m.relations),r=>r.from+'/'+r.to),b=uniqueMap(after.flatMap(m=>m.relations),r=>r.from+'/'+r.to);
+ const out={...mapDelta(a,b),changedCents:0,componentsFirstObserved:0,componentsLost:0,componentsChanged:0};
+ for(const [key,v] of a)if(b.has(key)){
+  const w=b.get(key);
+  if(v.cents!==w.cents)out.changedCents++;
+  if(!v.impactComponents&&w.impactComponents)out.componentsFirstObserved++;
+  else if(v.impactComponents&&!w.impactComponents)out.componentsLost++;
+  else if(!equal(v.impactComponents,w.impactComponents))out.componentsChanged++;
+ }
+ return out;
+}
+function resultTransitions(before,after){
+ const index=t=>uniqueMap(t.procedures.flatMap(p=>p.items.map(i=>({key:p.pncpId+'/'+i.number,item:i}))),r=>r.key);
+ const a=index(before),b=index(after),state=x=>!Object.hasOwn(x.item,'results')?'pending':x.item.results.length?'observed':'empty';
+ const transitions={};let changedResults=0;
+ for(const [key,r] of a)if(b.has(key)){
+  const v=b.get(key),s=state(r),t=state(v);
+  if(s!==t)inc(transitions,s+'>'+t);
+  else if(s==='observed'&&!equal(r.item.results,v.item.results))changedResults++;
+ }
+ return {...mapDelta(a,b),transitions,changedResults};
+}
+function contractTransitions(before,after){
+ const a=uniqueMap(before,x=>x.id),b=uniqueMap(after,x=>x.id),transitions={};
+ for(const [id,v] of a)if(b.has(id)){
+  const w=b.get(id),s=v.commitmentStatus||'not_collected',t=w.commitmentStatus||'not_collected';
+  if(s!==t)inc(transitions,s+'>'+t);
+ }
+ return {...mapDelta(a,b),transitions};
+}
+export function compareEvidenceSnapshots(before,after,{now,eligibleBefore=new Set(),eligibleAfter=new Set()}={}){
+ const a=coverage(before.months,now),b=coverage(after.months,now);
+ const years=setOf([...a.completeDays,...b.completeDays].map(d=>d.slice(0,4)));
+ return {scope:'same_closed_day_reference',coverage:{days:sets(a.completeDays,b.completeDays),
+  phases:sets(a.completePhases,b.completePhases),byYear:Object.fromEntries([...years].sort().map(y=>[y,
+    sets(setOf([...a.completeDays].filter(d=>d.startsWith(y))),setOf([...b.completeDays].filter(d=>d.startsWith(y))))]))},
+  documents:documentTransitions(indexDocs(before.months),indexDocs(after.months)),
+  relations:pairTransitions(before.months,after.months),ndEligible:sets(eligibleBefore,eligibleAfter),
+  pncp:{contracts:contractTransitions(before.contracts,after.contracts),
+   notices:mapDelta(uniqueMap(before.notices,n=>n.pncpId),uniqueMap(after.notices,n=>n.pncpId)),
+   atas:mapDelta(uniqueMap(before.atas,n=>n.id),uniqueMap(after.atas,n=>n.id)),
+   items:resultTransitions(before.tender,after.tender)}};
+}
+function summary(r){
+ return {financial:r.financial,contractual:r.contractual,nd:{eligible:r.ndPilot.eligible||0,items:r.ndPilot.items||0,commitments:r.ndPilot.commitments||0,
+   years:r.ndPilot.years||[]},joint:r.jointEvidence.total,rap:r.rapLocalReadiness.localStatus,
+   rapGlobalGaps:r.rapLocalReadiness.withGlobalCoverageGap,
+   itemRelations:r.itemRelationRecovery,contractRelations:r.contractRelationRecovery,
+   ndCohorts:r.expenseNature.years.map(y=>({year:y.year,cohorts:y.ndd.monetaryPreflight.ndRecovery.cohorts})),
+   phaseRelations:Object.fromEntries([2,3].map(p=>[p,r.financialRelations.byPhase[p].relationStatus]))};
+}
+export function compareAuditedSnapshots(before,after,{now,beforeRevision,afterRevision}){
+ const eligibleBefore=new Set(),eligibleAfter=new Set();
+ const a=auditFourFronts({...before,now,onNdEligible:id=>eligibleBefore.add(id)});
+ const b=auditFourFronts({...after,now,onNdEligible:id=>eligibleAfter.add(id)});
+ const transitions=compareEvidenceSnapshots(before,after,{now,eligibleBefore,eligibleAfter});
+ if(transitions.coverage.days.before!==a.financial.completeDays||transitions.coverage.days.after!==b.financial.completeDays||
+    transitions.documents.before!==a.financial.documents||transitions.documents.after!==b.financial.documents||
+    transitions.ndEligible.before!==(a.ndPilot.eligible||0)||transitions.ndEligible.after!==(b.ndPilot.eligible||0))
+  throw Error('Comparacao diverge da auditoria canonica');
+ return {schemaVersion:1,asOf:a.asOf,beforeRevision,afterRevision,before:summary(a),after:summary(b),transitions,
+  causalityEstablished:false,accountingReconciled:false};
+}
+const SHA=/^[a-f0-9]{40}$/;
+export async function readRevisionInputs(root,revision,now){
+ if(!SHA.test(revision))throw Error('Revisao deve ser SHA completo');
+ const git=args=>execFileSync('git',['--no-pager',...args],{cwd:root,encoding:'utf8',maxBuffer:32*1024*1024,stdio:['ignore','pipe','pipe']});
+ if(git(['cat-file','-t',revision]).trim()!=='commit')throw Error('Revisao indisponivel');
+ const read=async path=>JSON.parse(git(['show',revision+':data/'+path]));
+ const budget=()=>validateBudgetHistory(root,now,{load:async(path,validate)=>validate(await read(path.slice(5)))});
+ return readFourFrontsInputs(root,now,{read,budget});
+}
+async function main(){
+ const [beforeRevision,afterRevision,asOf,...rest]=process.argv.slice(2);
+ if(!SHA.test(beforeRevision||'')||!SHA.test(afterRevision||'')||!validDay(asOf)||rest.length)throw Error('Argumentos invalidos');
+ const now=new Date(asOf+'T12:00:00Z'),root=process.cwd();
+ const before=await readRevisionInputs(root,beforeRevision,now),after=await readRevisionInputs(root,afterRevision,now);
+ console.log(JSON.stringify(compareAuditedSnapshots(before,after,{now,beforeRevision,afterRevision}),null,2));
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
+ main().catch(()=>{console.error('Comparacao indisponivel: confira SHAs locais, recorte e esquemas; nenhum dado publicado.');process.exitCode=1;});
