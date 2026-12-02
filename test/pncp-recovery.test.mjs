@@ -8,7 +8,7 @@ import {CAMPUS_CNPJ,REITORIA_CNPJ,normalizePncp,HttpFailure,CatalogScanFailure}
 import {blankProcurement,mergeProcurement,validateProcurement}
  from '../src/procurement-store.mjs';
 import {planPncpDelta,applyPncpDelta} from '../src/pncp-delta.mjs';
-import {planPncpRecovery,recoverPncpPending}
+import {planPncpRecovery,recoverPncpPending,scanRecoveryMonth}
  from '../src/recover-pncp-publications.mjs';
 
 const NOW=new Date('2026-11-23T16:00:00Z');
@@ -311,4 +311,23 @@ test('I5.2: fila exclusivamente do campus seleciona apenas seu orgao',()=>{
  const data=queued().data;
  data.pncpDelta.pendingPublications[0].id='pncp:'+CAMPUS_CNPJ+'-2-000999/2026';
  assert.equal(planPncpRecovery(data,{now:NOW}).scope,'campus');
+});
+
+test('I5.2: adaptador consulta somente CNPJ selecionado e valida identidade por escopo',async()=>{
+ const requests=[];
+ const fetcher=async url=>{
+   const org=new URL(url).searchParams.get('cnpjOrgao');requests.push(org);
+   if(org===CAMPUS_CNPJ)throw new HttpFailure(0,'timeout_or_abort');
+   return {data:[raw(UNKNOWN_ID,{published:'2026-09-08'})],totalPaginas:1,totalRegistros:1};
+ };
+ const result=await scanRecoveryMonth('2026-09',{maxPages:25,scope:'reitoria',fetcher});
+ assert.deepEqual(requests,[REITORIA_CNPJ]);
+ assert.equal(result.skipped,0);assert.equal(result.records[0].id,'pncp:'+UNKNOWN_ID);
+ await assert.rejects(scanRecoveryMonth('2026-09',{maxPages:25,scope:'all',fetcher}),
+   e=>e.reason==='timeout_or_abort'&&e.scope==='campus');
+ assert.deepEqual(requests,[REITORIA_CNPJ,CAMPUS_CNPJ]);
+ const mismatch=await scanRecoveryMonth('2026-09',{maxPages:25,scope:'campus',fetcher:async()=>({
+   data:[raw(UNKNOWN_ID,{published:'2026-09-08'})],totalPaginas:1,totalRegistros:1
+ })});
+ assert.deepEqual(mismatch,{records:[],skipped:1});
 });
