@@ -69,3 +69,5 @@ jobs:
         run: npm run pncp-related:plan
       - name: Validar planejamento do historico orcamentario sem API
         run: npm run budget-history:plan
+      - name: Validar preflight local NDD com acervo canonico
+        run: node src/check-ndd-reference.mjs --dry-run "$(TZ=America/Sao_Paulo date +%F)"
