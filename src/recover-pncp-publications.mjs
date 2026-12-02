@@ -44,10 +44,12 @@ function safeCode(error){
  return failureReason==='unexpected_error'?'network_or_schema_failure':failureReason;
 }
 function atomicPath(root){return join(root,'data','procurement','contracts.json');}
-async function scanRecoveryMonth(month,{maxPages,scope}){
- if(scope==='all')return scanPncp(month,{maxPages});
+export async function scanRecoveryMonth(month,{maxPages,scope,fetcher}){
+ if(!['all','campus','reitoria'].includes(scope))throw Error('Escopo PNCP invalido');
+ const options={maxPages,...(fetcher?{fetcher}:{})};
+ if(scope==='all')return scanPncp(month,options);
  const org=scope==='campus'?CAMPUS_CNPJ:REITORIA_CNPJ;
- return scanPncpScope(month,org,{maxPages,requireOrgMatch:true});
+ return scanPncpScope(month,org,{...options,requireOrgMatch:true});
 }
 /**
  * Se todas as pendencias do mes forem do mesmo orgao, consulta somente
