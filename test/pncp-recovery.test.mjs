@@ -67,7 +67,7 @@ test('ID desconhecido gera pendencia por mes sem criar instrumento/NE no catalog
    id:'pncp:'+UNKNOWN_ID,publishedMonth:'2026-09'
  }]);
  assert.deepEqual(planPncpRecovery(x.data,{now:NOW}),{
-   status:'ready',month:'2026-09',pendingInMonth:1
+   status:'ready',month:'2026-09',pendingInMonth:1,scope:'reitoria'
  });
  assert.equal(JSON.stringify(x.summary).includes(UNKNOWN_ID),false);
  assert.doesNotThrow(()=>validateProcurement(x.data));
@@ -85,12 +85,13 @@ test('a mesma pendencia na janela seguinte nao duplica fila de publicacoes',()=>
  assert.equal(next.summary.newlyQueued,0);
  assert.equal(next.data.pncpDelta.pendingPublications.length,1);
 });
-test('recuperacao completa confirma o mesmo ID oficial e preserva acervo e cobertura',async()=>{
+test('recuperacao do orgao confirma o ID oficial sem fechar a competencia',async()=>{
  await withCatalog(queued().data,async(root,file)=>{
    let scans=0;
-   const scanFn=async(month,{maxPages})=>{
+   const scanFn=async(month,{maxPages,scope})=>{
      assert.equal(month,'2026-09');
      assert.equal(maxPages,25);
+     assert.equal(scope,'reitoria');
      scans++;
      return scanned();
    };
@@ -100,13 +101,15 @@ test('recuperacao completa confirma o mesmo ID oficial e preserva acervo e cober
    const result=await recoverPncpPending({root,now:NOW,scanFn});
    assert.equal(result.status,'recovered');
    assert.equal(result.recoveredIds,1);
+   assert.equal(result.scope,'reitoria');
    assert.equal(result.remainingPending,0);
    const data=validateProcurement(JSON.parse(await readFile(file,'utf8')));
    assert.equal(data.contracts.length,2);
    assert.deepEqual(data.contracts.map(x=>x.pncpId).sort(),[OLD_ID,UNKNOWN_ID].sort());
    assert.equal(data.pncpDelta.through,'2026-11-22');
    assert.equal(data.pncpDelta.pendingPublications,undefined);
-   assert.equal(data.coverage.find(x=>x.source==='pncp'&&x.month==='2026-09').status,'complete');
+   assert.equal(data.coverage.find(x=>x.source==='pncp'&&x.month==='2026-09').status,'partial');
+   assert.equal(data.coverage.find(x=>x.source==='pncp'&&x.month==='2026-09').closedMonth,undefined);
    assert.equal(data.coverage.find(x=>x.source==='pncp'&&x.month==='2026-11').count,1);
    const again=await recoverPncpPending({root,now:NOW,scanFn});
    assert.equal(again.status,'no_pending');
@@ -244,12 +247,68 @@ test('I5: recuperacao mensal classifica falhas sem alterar fila nem divulgar exc
      [new HttpFailure(503),'http_503',503,'http'],
      [new CatalogScanFailure('page_limit','CPF 123.456.789-00 segredo'),'page_limit',0,'page_limit']
    ]){
-     error.scope='campus';error.page=1;
+     error.scope='reitoria';error.page=1;
      const result=await recoverPncpPending({root,now:NOW,scanFn:async()=>{throw error;}});
      assert.deepEqual(result,{status:'unavailable',reason,month:'2026-09',
-       httpStatus,failureReason,failureScope:'campus',failurePage:1,changed:false,pendingInMonth:1});
+       httpStatus,failureReason,failureScope:'reitoria',failurePage:1,changed:false,pendingInMonth:1});
      assert.equal(JSON.stringify(result).includes('segredo'),false);
      assert.equal(await readFile(file,'utf8'),before);
    }
  });
+});
+
+test('I5.2: recuperacao de um orgao conserva outro e reabre fechamento sem criar duplicata',async()=>{
+ const campus=normalizePncp(raw(CAMPUS_CNPJ+'-2-000333/2026',{published:'2026-09-08'}));
+ const existing=mergeProcurement(queued().data,[{source:'pncp',month:'2026-09',
+   status:'complete',closedMonth:true,records:[campus]}],NOW).data;
+ await withCatalog(existing,async(root,file)=>{
+   let calls=0;
+   const result=await recoverPncpPending({root,now:NOW,scanFn:async(month,{scope})=>{
+     calls++;assert.equal(scope,'reitoria');return scanned();
+   }});
+   assert.equal(calls,1);assert.equal(result.status,'recovered');
+   const after=validateProcurement(JSON.parse(await readFile(file,'utf8')));
+   assert.deepEqual(after.contracts.find(r=>r.id===campus.id),campus);
+   assert.equal(after.contracts.length,3);
+   assert.equal(after.coverage.find(r=>r.month==='2026-09').status,'partial');
+   assert.equal(after.coverage.find(r=>r.month==='2026-09').closedMonth,undefined);
+   assert.equal(after.coverage.find(r=>r.month==='2026-09').count,2);
+   assert.equal(after.pncpDelta.pendingPublications,undefined);
+ });
+});
+
+test('I5.2: escopo divergente nao consome fila nem modifica acervo',async()=>{
+ const campus=normalizePncp(raw(CAMPUS_CNPJ+'-2-000333/2026',{published:'2026-09-08'}));
+ await withCatalog(queued().data,async(root,file)=>{
+   const before=await readFile(file,'utf8');
+   const result=await recoverPncpPending({root,now:NOW,scanFn:async()=>({
+     records:[...scanned().records,campus],skipped:0
+   })});
+   assert.equal(result.status,'invalid_reconciliation');
+   assert.equal(result.reason,'listing_scope_conflict');
+   assert.equal(await readFile(file,'utf8'),before);
+ });
+});
+
+test('I5.2: fila com os dois orgaos exige consulta integral e permite fechar mes',async()=>{
+ const campus=normalizePncp(raw(CAMPUS_CNPJ+'-2-000333/2026',{published:'2026-09-08'}));
+ const data=queued().data;
+ data.pncpDelta.pendingPublications.push({id:campus.id,publishedMonth:'2026-09'});
+ data.pncpDelta.pendingPublications.sort((a,b)=>a.id.localeCompare(b.id));
+ assert.equal(planPncpRecovery(data,{now:NOW}).scope,'all');
+ await withCatalog(data,async(root,file)=>{
+   const result=await recoverPncpPending({root,now:NOW,scanFn:async(month,{scope})=>{
+     assert.equal(scope,'all');return {records:[...scanned().records,campus],skipped:0};
+   }});
+   assert.equal(result.status,'recovered');assert.equal(result.recoveredIds,2);
+   const after=validateProcurement(JSON.parse(await readFile(file,'utf8')));
+   assert.equal(after.coverage.find(r=>r.month==='2026-09').closedMonth,true);
+   assert.equal(after.pncpDelta.pendingPublications,undefined);
+ });
+});
+
+test('I5.2: fila exclusivamente do campus seleciona apenas seu orgao',()=>{
+ const data=queued().data;
+ data.pncpDelta.pendingPublications[0].id='pncp:'+CAMPUS_CNPJ+'-2-000999/2026';
+ assert.equal(planPncpRecovery(data,{now:NOW}).scope,'campus');
 });
