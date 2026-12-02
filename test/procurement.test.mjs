@@ -6,6 +6,7 @@ import {
  paginate,requestPublicJSON,describeCatalogFailure,HttpFailure
 } from '../src/procurement.mjs';
 import {blankProcurement,mergeProcurement,validateProcurement} from '../src/procurement-store.mjs';
+import {scanPncpMonthly} from '../src/collect-procurement.mjs';
 
 const idReitoria=REITORIA_CNPJ+'-2-000001/2026';
 const idCampus=CAMPUS_CNPJ+'-2-000001/2026';
@@ -221,4 +222,63 @@ test('R16: diagnóstico fechado de HTTP, transporte e timeout sem mensagens exte
  await assert.rejects(requestPublicJSON(url,{wait,fetcher:async()=>({ok:true,status:200,
    json:async()=>{throw Error('dado privado simulado');}})}),
   e=>describeCatalogFailure(e).failureReason==='invalid_json');
+});
+
+test('R18: timeout do campus não impede Reitoria e sucesso parcial não equivale a mês completo',async()=>{
+ const calls=[];
+ const result=await scanPncpMonthly('2026-11',{fetcher:async url=>{
+  const org=new URL(url).searchParams.get('cnpjOrgao');calls.push(org);
+  if(org===CAMPUS_CNPJ)throw new HttpFailure(0,'timeout_or_abort');
+  return {data:[fixture()],totalPaginas:1,totalRegistros:1};
+ }});
+ assert.deepEqual(calls,[CAMPUS_CNPJ,REITORIA_CNPJ]);
+ assert.equal(result.status,'partial');
+ assert.deepEqual(result.scopeEvidence,[REITORIA_CNPJ]);
+ assert.equal(result.scopeResults[0].failureReason,'timeout_or_abort');
+ assert.equal(result.scopeResults[1].status,'complete');
+ const merged=mergeProcurement(null,[{source:'pncp',month:'2026-11',...result}]);
+ assert.equal(merged.data.contracts.length,1);
+ assert.equal(merged.data.coverage[0].status,'partial');
+ assert.equal(merged.data.coverage[0].closedMonth,undefined);
+});
+test('R18: restrição global impede consulta do segundo escopo e não declara cobertura',async()=>{
+ for(const status of [401,403,429]){
+  let calls=0;
+  const r=await scanPncpMonthly('2026-11',{scanScope:async()=>{
+   calls++;throw new HttpFailure(status);
+  }});
+  assert.equal(calls,1);assert.equal(r.status,'unavailable');
+  assert.equal(r.scopeResults[1].status,'deferred');assert.equal(r.scopeEvidence,undefined);
+ }
+});
+test('R18: escopo não coincidente é rejeitado; duas consultas íntegras preservam completude',async()=>{
+ const wrong=await scanPncpMonthly('2026-11',{fetcher:async url=>
+  new URL(url).searchParams.get('cnpjOrgao')===CAMPUS_CNPJ?
+   {data:[fixture()],totalPaginas:1,totalRegistros:1}:{data:[],totalPaginas:0}});
+ assert.equal(wrong.status,'partial');assert.equal(wrong.records.length,0);assert.equal(wrong.skipped,1);
+ const ok=await scanPncpMonthly('2026-11',{fetcher:async url=>{
+  const org=new URL(url).searchParams.get('cnpjOrgao');
+  return {data:[fixture(org+'-2-000001/2026')],totalPaginas:1,totalRegistros:1};
+ }});
+ assert.equal(ok.status,'complete');assert.equal(ok.records.length,2);assert.equal(ok.scopeEvidence,undefined);
+});
+test('R18: inclusão parcial preserva identidades, campos e vínculos anteriores; não duplica',()=>{
+ const old=normalizePncp(fixture(idCampus,'158459'));
+ const base=mergeProcurement(null,[{source:'pncp',month:'2026-11',status:'complete',
+  records:[old],closedMonth:true}]).data;
+ const newer=normalizePncp(fixture());
+ const scan={source:'pncp',month:'2026-11',status:'partial',scopeEvidence:[REITORIA_CNPJ],
+  records:[newer],skipped:0};
+ const outcome=mergeProcurement(base,[scan]);
+ assert.equal(outcome.data.contracts.length,2);
+ assert.deepEqual(outcome.data.contracts.find(r=>r.id===old.id),old);
+ assert.equal(outcome.data.coverage[0].status,'partial');
+ assert.equal(outcome.data.coverage[0].count,2);
+ assert.equal(outcome.data.coverage[0].closedMonth,undefined);
+ assert.equal(mergeProcurement(outcome.data,[{...scan,records:[{...newer,object:'Texto novo'}]}]).changed,false);
+ assert.throws(()=>mergeProcurement(base,[{...scan,records:[old]}]),/escopo/);
+ assert.throws(()=>mergeProcurement(base,[{...scan,records:[newer,newer]}]),/escopo/);
+ const noAdd=mergeProcurement(base,[{...scan,scopeEvidence:[CAMPUS_CNPJ],records:[old]}]);
+ assert.equal(noAdd.changed,false);
+ assert.equal(noAdd.data.coverage[0].status,'complete');
 });

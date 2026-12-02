@@ -271,17 +271,29 @@ export async function paginate(makeUrl,{fetcher=requestPublicJSON,maxPages=15,ve
   }
   throw failure('page_limit','Paginação incompleta: limite excedido');
 }
+/** Um CNPJ por lote integral; usado também pelo modo mensal parcial. */
+export async function scanPncpScope(month,org,{fetcher=requestPublicJSON,maxPages=15,requireOrgMatch=false}={}){
+  if(![CAMPUS_CNPJ,REITORIA_CNPJ].includes(org))throw Error('CNPJ institucional não autorizado');
+  try{
+    const batch=await paginate(page=>pncpUrl(month,org,page),{fetcher,maxPages,verifyRecordTotal:true});
+    const records=new Map();let skipped=0;
+    for(const row of batch){
+      const value=normalizePncp(row);
+      if(!value||value.publishedMonth!==month||
+        (requireOrgMatch&&(value.orgCnpj!==org||!value.pncpId.startsWith(org+'-2-')||
+          Number(value.pncpId.slice(-4))<2024))){skipped++;continue;}
+      if(records.has(value.id)&&JSON.stringify(records.get(value.id))!==JSON.stringify(value))
+        throw failure('conflicting_identity','Contrato PNCP duplicado com divergência');
+      records.set(value.id,value);
+    }
+    return {records:[...records.values()],skipped};
+  }catch(error){throw withFailureContext(error,{scope:org===CAMPUS_CNPJ?'campus':'reitoria'});}
+}
 export async function scanPncp(month,{fetcher=requestPublicJSON,maxPages=15}={}){
-  const records=[],skipped=[];
+  const records=[];let skipped=0;
   for(const org of [CAMPUS_CNPJ,REITORIA_CNPJ]){
-    try{
-      const batch=await paginate(page=>pncpUrl(month,org,page),{fetcher,maxPages,verifyRecordTotal:true});
-      for(const row of batch){
-        const value=normalizePncp(row);
-        if(!value || value.publishedMonth!==month){skipped.push(1);continue;}
-        records.push(value);
-      }
-    }catch(error){throw withFailureContext(error,{scope:org===CAMPUS_CNPJ?'campus':'reitoria'});}
+    const batch=await scanPncpScope(month,org,{fetcher,maxPages});
+    records.push(...batch.records);skipped+=batch.skipped;
   }
   const unique=new Map();
   for(const contract of records){
@@ -291,7 +303,7 @@ export async function scanPncp(month,{fetcher=requestPublicJSON,maxPages=15}={})
     }
     unique.set(contract.id,contract);
   }
-  return {records:[...unique.values()],skipped:skipped.length};
+  return {records:[...unique.values()],skipped};
 }
 export async function scanCompras(month,{fetcher=requestPublicJSON,maxPages=15}={}){
   let org;

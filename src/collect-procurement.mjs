@@ -3,7 +3,8 @@ import {readCguContractEvidence} from './cgu-contract-evidence.mjs';
 /** Coleta independente de PNCP e Compras.gov, sem chave ou documentos brutos. */
 import {fileURLToPath} from 'node:url';
 import {appendFile} from 'node:fs/promises';
-import {CAMPUS_UG,monthBounds,scanPncp,scanCompras,describeCatalogFailure} from './procurement.mjs';
+import {CAMPUS_UG,CAMPUS_CNPJ,REITORIA_CNPJ,monthBounds,scanPncpScope,scanCompras,describeCatalogFailure} from './procurement.mjs';
+import {pncpRestricted} from './pncp-recovery-control.mjs';
 import {writeProcurement,readProcurement} from './procurement-store.mjs';
 
 function selectedMonth(){
@@ -14,13 +15,35 @@ function selectedMonth(){
 }
 async function reportSourceStatus(scans){
   const status=scans.every(scan=>scan.status==='complete')?'complete':'partial';
-  const summary={status,sources:scans.map(({source,month,status,httpStatus,failureReason,failureScope,failurePage})=>({
+  const summary={status,sources:scans.map(({source,month,status,httpStatus,failureReason,failureScope,failurePage,scopeResults})=>({
     source,month,status,...(httpStatus!==undefined?{httpStatus,failureReason,
-      ...(failureScope?{failureScope}:{}),...(failurePage?{failurePage}:{})}:{})
+      ...(failureScope?{failureScope}:{}),...(failurePage?{failurePage}:{})}:{}),
+    ...(scopeResults?{scopeResults}:{})
   }))};
   console.log('Estado efetivo das fontes contratuais: '+JSON.stringify(summary));
   if(process.env.GITHUB_OUTPUT)await appendFile(process.env.GITHUB_OUTPUT,'status='+status+'\n');
   if(process.env.GITHUB_STEP_SUMMARY)await appendFile(process.env.GITHUB_STEP_SUMMARY,JSON.stringify(summary)+'\n');
+}
+/** A coleta mensal pode aproveitar evidência explícita de um CNPJ mesmo
+ * quando o outro falhar. A recuperação de checkpoint usa scanPncp integral. */
+export async function scanPncpMonthly(month,{maxPages=15,scanScope=scanPncpScope,fetcher}={}){
+ const scopes=[[CAMPUS_CNPJ,'campus'],[REITORIA_CNPJ,'reitoria']];
+ const scopeResults=[],scopeEvidence=[],records=[];let skipped=0,stop=false;
+ for(const [org,scope] of scopes){
+  if(stop){scopeResults.push({scope,status:'deferred'});continue;}
+  try{
+   const result=await scanScope(month,org,{maxPages,requireOrgMatch:true,...(fetcher?{fetcher}:{})});
+   scopeEvidence.push(org);records.push(...result.records);skipped+=result.skipped;
+   scopeResults.push({scope,status:result.skipped?'partial':'complete',count:result.records.length,skipped:result.skipped});
+  }catch(error){
+   scopeResults.push({scope,status:'unavailable',...describeCatalogFailure(error)});
+   stop=pncpRestricted(error);
+  }
+ }
+ const status=scopeResults.every(r=>r.status==='complete')?'complete':scopeEvidence.length?'partial':'unavailable';
+ const firstFailure=scopeResults.find(r=>r.status==='unavailable');
+ const d=firstFailure?Object.fromEntries(Object.entries(firstFailure).filter(([k])=>k!=='scope'&&k!=='status')):{};
+ return {status,records,skipped,scopeResults,...d,...(status==='partial'?{scopeEvidence}:{})};
 }
 /** Uma rodada a cada quatro privilegia meses de assinatura CGU e seguintes ainda
  * sem cobertura PNCP. Assinatura nao e publicacao: trata-se de busca
@@ -62,12 +85,12 @@ async function main(){
   }
   const closedMonth=month<brazilMonth();
   const scans=[];
-  for(const [source,action] of [['pncp',scanPncp],['compras',scanCompras]]){
+  for(const [source,action] of [['pncp',scanPncpMonthly],['compras',scanCompras]]){
     if(plan&&!plan.pending.includes(source))continue;
     try{
       const result=await action(month,{maxPages:15});
-      const status=result.skipped?'partial':'complete';
-      scans.push({source,month,status,records:result.records,skipped:result.skipped,...(status==='complete'&&closedMonth?{closedMonth:true}:{})});
+      const status=result.status||(result.skipped?'partial':'complete');
+      scans.push({source,month,...result,status,...(status==='complete'&&closedMonth?{closedMonth:true}:{})});
       console.log('Fonte '+source+': '+result.records.length+' contrato(s) normalizados; '+
         result.skipped+' registro(s) fora do esquema; estado '+status+'.');
     }catch(error){

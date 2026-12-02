@@ -214,6 +214,30 @@ export function mergeProcurement(current,scans,now=new Date()){
        !['complete','partial','unavailable'].includes(status)||
        !Number.isSafeInteger(skipped)||skipped<0)throw Error('Lote contratual inválido');
     const before=next.coverage.find(item=>item.source===source&&item.month===month);
+    // R18: lote mensal com apenas um escopo institucional observado, ou linhas
+    // rejeitadas. Incorporar somente novas identidades, nunca substituir/remover
+    // o acervo ou promover a cobertura do mês inteiro a completa.
+    if(scan.scopeEvidence!==undefined){
+      const scopes=scan.scopeEvidence;
+      if(source!=='pncp'||status!=='partial'||!Array.isArray(scopes)||!scopes.length||
+        new Set(scopes).size!==scopes.length||
+        scopes.some(org=>![CAMPUS_CNPJ,REITORIA_CNPJ].includes(org))||
+        new Set(records.map(r=>r?.id)).size!==records.length||
+        records.some(r=>r?.source!=='pncp'||r.publishedMonth!==month||
+          !scopes.includes(r.orgCnpj)||typeof r.pncpId!=='string'||
+          !r.pncpId.startsWith(r.orgCnpj+'-2-')||r.id!=='pncp:'+r.pncpId||
+          r.publishedMonth<'2024-01'||Number(r.pncpId.slice(-4))<2024))
+        throw Error('Evidência parcial por escopo PNCP inválida');
+      const known=new Set(next.contracts.map(r=>r.id));
+      const additions=records.filter(r=>!known.has(r.id));
+      if(!additions.length&&['complete','partial'].includes(before?.status))continue;
+      next.contracts.push(...structuredClone(additions));
+      next.coverage=next.coverage.filter(item=>item.source!==source||item.month!==month);
+      next.coverage.push({source,month,status:'partial',
+        count:next.contracts.filter(r=>r.source===source&&r.publishedMonth===month).length,
+        skipped:Math.max(skipped,before?.skipped||0)});
+      continue;
+    }
     if(before?.status==='complete' && status!=='complete')continue;
     if(status==='unavailable'&&before?.status==='partial')continue;
     if(status==='partial'&&before?.status==='partial'&&
