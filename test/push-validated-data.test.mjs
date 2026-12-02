@@ -72,3 +72,16 @@ test('B5 rejeita arquivo nao pertencente ao acervo antes do primeiro push',async
  const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});
  assert.notEqual(r.status,0);assert.equal(git(bare,'rev-parse','main'),oldHead);
 });
+
+test('A8/B5 bloqueia perda de uma copia legada mesmo com os dois meses no commit',async t=>{
+ const {bare,a}=await fixture(t),first='data/months/2024-01.json',second='data/months/2024-02.json';
+ await writeFile(join(a,second),JSON.stringify({revision:'initial',documents:[{id:'NE001'}],relations:[]}));
+ git(a,'add',second);git(a,'commit','-m','legacy duplicated identity');git(a,'push','origin','HEAD:main');
+ const oldHead=git(bare,'rev-parse','main');
+ await writeFile(join(a,first),JSON.stringify({revision:'modified',documents:[{id:'NE001'},{id:'NE002'}],relations:[]}));
+ await writeFile(join(a,second),JSON.stringify({revision:'modified',documents:[],relations:[]}));
+ git(a,'add',first,second);git(a,'commit','-m','would drop one occurrence');
+ const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});
+ assert.notEqual(r.status,0);assert.match(r.stdout,/"blocked":\["duplicateDocumentCopies"\]/);
+ assert.doesNotMatch(r.stdout,/NE001|NE002/);assert.equal(git(bare,'rev-parse','main'),oldHead);
+});

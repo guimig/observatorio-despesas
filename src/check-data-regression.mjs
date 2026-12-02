@@ -4,9 +4,9 @@
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 
-const protectedKeys=new Set(['documents','contracts','notices','atas','ataChecks','tenderProcedures','tenderItems','tenderResults','cguContracts','cguContractRefs']);
+const protectedKeys=new Set(['documents','duplicateDocumentCopies','contracts','notices','atas','ataChecks','tenderProcedures','tenderItems','tenderResults','cguContracts','cguContractRefs']);
 const groups=[...protectedKeys,'financialPairs'];
-const createSets=()=>Object.fromEntries(groups.map(k=>[k,new Set()]));
+const createSets=()=>({...Object.fromEntries(groups.map(k=>[k,new Set()])),documentMultiplicity:new Map()});
 function rows(value,optional=false){
  if(optional&&value===undefined)return [];
  if(!Array.isArray(value))throw Error('Colecao invalida');
@@ -16,10 +16,19 @@ function add(sets,group,...identity){
  if(identity.some(k=>!(typeof k==='string'&&k.length>0)&&!Number.isSafeInteger(k)))throw Error('Identidade invalida');
  sets[group].add(JSON.stringify(identity));
 }
+/** A uniao de IDs permite realocacao, mas nao pode esconder perda de
+ * uma ocorrencia legada quando o mesmo ID consta em dois meses alterados.
+ * Contar apenas copias alem da primeira conserva a metrica original. */
+function addDocument(sets,id){
+ add(sets,'documents',id);
+ const key=JSON.stringify([id]),n=(sets.documentMultiplicity.get(key)||0)+1;
+ sets.documentMultiplicity.set(key,n);
+ if(n>1)add(sets,'duplicateDocumentCopies',id,n);
+}
 function collect(sets,path,data){
  if(!data||typeof data!=='object'||Array.isArray(data))throw Error('JSON invalido');
  if(/^data\/months\/\d{4}-\d{2}\.json$/.test(path)){
-  for(const d of rows(data.documents))add(sets,'documents',d.id);
+  for(const d of rows(data.documents))addDocument(sets,d.id);
   for(const r of rows(data.relations))add(sets,'financialPairs',r.from,r.to);
  }else if(path==='data/procurement/contracts.json'){
   for(const c of rows(data.contracts))add(sets,'contracts',c.id);
