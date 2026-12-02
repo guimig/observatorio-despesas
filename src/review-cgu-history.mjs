@@ -12,6 +12,7 @@ import {inScopeDate} from './collection-scope.mjs';
 import {stateKey,readOperationalState,saveOperationalState,validDay} from './operational-state.mjs';
 import {mergeMonth,persistWindow,validatePublishedData,indexCommitmentOwners} from './store.mjs';
 import {safeFailureCategory} from './historical-collector.mjs';
+import {auditLegacyIdentities} from './cgu-legacy-identity-audit.mjs';
 const DAY=86400000;
 const dateBefore=(date,days)=>new Date(Date.parse(date+'T00:00:00Z')-days*DAY).toISOString().slice(0,10);
 const br=date=>date.slice(8,10)+'/'+date.slice(5,7)+'/'+date.slice(0,4);
@@ -136,13 +137,13 @@ export function prepareHistoricalReview(month,task,patch,owners=new Map(),{allow
  }
  return {ok:true,patch:next};
 }
-export async function reviewHistoricalCgu({root=process.cwd(),token,now=new Date(),limit=4,statePath,collect=collectDayPhase,dryRun=false,budget=createCguBudget(BACKFILL_LIMITS)}={}){
+export async function reviewHistoricalCgu({root=process.cwd(),token,now=new Date(),limit=4,statePath,collect=collectDayPhase,dryRun=false,budget=createCguBudget(BACKFILL_LIMITS),probeLegacyIdentities=false}={}){
  const {months}=await validatePublishedData(root);
  const state=await readOperationalState(statePath,{now});
  const plan=planHistoricalReviews(months,{now,state,limit});
  const summary={eligible:plan.eligible,active:plan.active,planned:plan.selected.length,completed:0,changedPhases:0,failures:{},
   zeroAudit:{...plan.zeroAudit,attempted:0,completed:0,recoveredPhases:0,observedDocuments:0,stillEmpty:0,failures:0}};
- if(dryRun||!plan.selected.length)return summary;
+ if(dryRun||(!plan.selected.length&&!probeLegacyIdentities))return summary;
  if(!token)throw Error('CGU_API_KEY ausente');
  const byMonth=new Map(months.map(m=>[m.month,m])),owners=new Map();
  for(const m of months)for(const d of m.documents)owners.set(d.id,d.date);
@@ -184,14 +185,15 @@ export async function reviewHistoricalCgu({root=process.cwd(),token,now=new Date
     else summary.zeroAudit.stillEmpty++;
    }
  }
- await validatePublishedData(root);
+ const validated=await validatePublishedData(root);
+ if(probeLegacyIdentities)summary.legacyIdentityAudit=await auditLegacyIdentities(validated.months,{token,parent:budget,state,now});
  await saveOperationalState(statePath,state,{now});
  return {...summary,budget:budget.snapshot()};
 }
 async function main(){
  const summary=await reviewHistoricalCgu({token:process.env.CGU_API_KEY,
   limit:Number(process.env.CGU_REVIEW_LIMIT||4),statePath:process.env.CGU_REVIEW_STATE_PATH,
-  dryRun:process.argv.includes('--dry-run')});
+  dryRun:process.argv.includes('--dry-run'),probeLegacyIdentities:true});
  console.log('Revisao historica CGU (somente contagens): '+JSON.stringify(summary));
  if(summary.planned&&!summary.completed&&!process.argv.includes('--dry-run'))process.exitCode=1;
 }
