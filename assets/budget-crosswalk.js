@@ -289,7 +289,7 @@ export function auditBudgetCrosswalk({index,annual,details,coverageByYear={},dia
   const origin=resolveBudgetOrigin(doc,index,crosswalk);
   natureMismatch?.observe(doc,listedYear,direct,ndResults.nd4,ndResults.nd6,origin);
   unmatched?.observe(doc,listedYear,direct,origin);
-  observer?.observe({doc,listedYear,ownYear,direct,origin});
+  observer?.observe({doc,listedYear,ownYear,direct,origin,ndResults});
   increment(p.origin,origin.status);increment(p.originEvidence,origin.evidence);
   increment(p.originTemporal,origin.temporal);increment(p.agreement,origin.classificationAgreement);
   if(origin.origins>1)p.multipleOrigins++;
