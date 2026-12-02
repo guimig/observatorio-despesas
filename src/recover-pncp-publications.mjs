@@ -57,18 +57,18 @@ export async function recoverPncpPending({
  if(dryRun)return {...plan,status:'dry_run',changed:false};
  let batch;
  try{batch=await scanFn(plan.month,{maxPages});}
- catch(error){return {status:'unavailable',reason:safeCode(error),
+ catch(error){return {status:'unavailable',reason:safeCode(error),month:plan.month,
    changed:false,pendingInMonth:plan.pendingInMonth};}
  if(!batch||!Array.isArray(batch.records)||
     !Number.isSafeInteger(batch.skipped)||batch.skipped!==0||
     batch.records.some(x=>x?.source!=='pncp'||x.publishedMonth!==plan.month))
-   return {status:'invalid_month_scan',changed:false,
+   return {status:'invalid_month_scan',changed:false,month:plan.month,
      pendingInMonth:plan.pendingInMonth};
  const pendingIds=new Set(existing.pncpDelta.pendingPublications
    .filter(x=>x.publishedMonth===plan.month).map(x=>x.id));
  const present=new Set(batch.records.map(x=>x.id));
  const missing=[...pendingIds].filter(id=>!present.has(id)).length;
- if(missing)return {status:'unresolved_publications',changed:false,
+ if(missing)return {status:'unresolved_publications',changed:false,month:plan.month,
    pendingInMonth:plan.pendingInMonth,missingCount:missing};
  let merged;
  try{
@@ -77,12 +77,12 @@ export async function recoverPncpPending({
      records:batch.records,skipped:0,...(plan.month<brazilMonth(now)?{closedMonth:true}:{})
    }],now);
  }catch{
-   return {status:'invalid_reconciliation',changed:false,
+   return {status:'invalid_reconciliation',changed:false,month:plan.month,
      pendingInMonth:plan.pendingInMonth};
  }
  // A recuperação mensal por checkpoint não pode limpar a fila quando uma
  // identidade canônica previamente conhecida desapareceu da mesma listagem.
- if(merged.rejected?.length)return {status:'invalid_reconciliation',changed:false,
+ if(merged.rejected?.length)return {status:'invalid_reconciliation',changed:false,month:plan.month,
    pendingInMonth:plan.pendingInMonth,reason:merged.rejected[0].reason};
  const next=structuredClone(merged.data);
  const remaining=next.pncpDelta.pendingPublications.filter(x=>

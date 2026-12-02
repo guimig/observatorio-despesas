@@ -217,6 +217,7 @@ test('I4: mes indisponivel nao impede recuperar outro no dia seguinte; pendencia
    throw Error('fonte indisponivel');
   }});
   assert.equal(failed.status,'unavailable');
+  assert.equal(failed.month,first.month);
   assert.equal(await readFile(file,'utf8'),before);
   const selected=data.pncpDelta.pendingPublications.filter(x=>x.publishedMonth===second.month);
   const outcome=await recoverPncpPending({root,now:nextDay,scanFn:async(month,{maxPages})=>{
@@ -224,6 +225,7 @@ test('I4: mes indisponivel nao impede recuperar outro no dia seguinte; pendencia
    return {records:selected.map(x=>normalizePncp(raw(x.id.slice(5),{published:month+'-08'}))),skipped:0};
   }});
   assert.equal(outcome.status,'recovered');
+  assert.equal(outcome.month,second.month);
   assert.equal(outcome.recoveredIds,selected.length);
   assert.equal(calls,2);
   const after=validateProcurement(JSON.parse(await readFile(file,'utf8')));
