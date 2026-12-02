@@ -56,11 +56,11 @@ test('R12 registra falha individual real da rotina, não grava mês nem penaliza
  const root=await mkdtemp(join(tmpdir(),'observatorio-r12-')),statePath=join(root,'state.json');
  try{
   await mkdir(join(root,'data','months'),{recursive:true});
-  const patch={documents:[doc(ne,1)],links:[],coverage:{date,phase:1,complete:true,count:1,invalid:0}};
+  const patch={documents:[doc(ne,1,{description:'Material de consumo para atividades acadêmicas.'})],links:[],coverage:{date,phase:1,complete:true,count:1,invalid:0}};
   const m=mergeMonth(emptyMonth('2026-11'),'2026-11',[patch],now).data;
   const file=join(root,'data','months','2026-11.json'),raw=JSON.stringify(m);
   await writeFile(file,raw);await writeFile(join(root,'data','manifest.json'),JSON.stringify({schema_version:1,unit:'158459',status:'dados_publicados',months:['2026-11']}));
-  const opts={root,now,token:'dummy',scope:'cgu',commitmentDays:0,otherPhaseDays:0,classificationDays:1,statePath};
+  const opts={root,now,token:'dummy',scope:'cgu',commitmentDays:1,otherPhaseDays:1,classificationDays:1,statePath};
   const fail=await refreshNarratives({...opts,collect:async()=>{throw Error('indisponível')}});
   assert.equal(fail.classificationFailedAttempts,1);
   assert.equal(await readFile(file,'utf8'),raw);
