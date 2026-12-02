@@ -323,21 +323,29 @@ export function trajectoryMatches(index,entry,query){
 }
 /** Cruzamento de itens: sequencial extraido de descricao CGU e referencia
  * a catalogo exato; nao prova identidade do item, consumo ou saldo. */
-export function itemReferenceCandidates(index,entry){
+/** Mesmos gates da navegação por item, também usados para orientar coleta.
+ * Contexto qualificado não confirma o vínculo do item nem seu valor. */
+export function itemReferenceContext(index,entry){
  const edges=index.neEdges.get(entry?.id)||[];
  const strict=unique(edges.filter(e=>e.level==='confirmed').map(e=>e.instrumentId));
  const candidates=unique(edges.filter(e=>['high_confidence','contextual_candidate'].includes(e.level)).map(e=>e.instrumentId));
  const selected=strict.length?strict:candidates;
- if(selected.length!==1||!entry?.document||entry.issues?.length||index.owners.get(entry.id)?.length!==1)return [];
+ if(!entry?.document||entry.issues?.length||index.owners.get(entry.id)?.length!==1)
+  return {status:'ambiguous_or_missing_ne'};
+ if(selected.length!==1)return {status:selected.length?'multiple_instruments':'no_qualified_instrument'};
  const id=selected[0],instrument=index.instruments.get(id),evidence=strict.length?'confirmed':'candidate';
  const aa=index.ataEdges.get(id)||[];
- if(aa.length>1)return [];
- const purchase=instrument.procurementId;
- if(!PURCHASE.test(purchase||''))return [];
- const tender=index.tenderByPurchase.get(purchase);
- const ata=aa[0]?.ata;
- // Se a ata e de outra compra (adesao), nao igualar numeros de item.
+ if(aa.length>1)return {status:'multiple_atas'};
+ const purchase=instrument?.procurementId;
+ if(!PURCHASE.test(purchase||''))return {status:'invalid_purchase'};
+ const tender=index.tenderByPurchase.get(purchase),ata=aa[0]?.ata;
  const arp=ata?.procurementId===purchase?index.details.get(ata.id):null;
+ return {status:'qualified',id,instrument,evidence,purchase,tender,ata,arp};
+}
+export function itemReferenceCandidates(index,entry){
+ const context=itemReferenceContext(index,entry);
+ if(context.status!=='qualified')return [];
+ const {id,instrument,evidence,purchase,tender,ata,arp}=context;
  const result=[];
  for(const item of entry.items||[]){
   const raw=String(item.purchaseItem??'');

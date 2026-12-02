@@ -13,6 +13,7 @@ import {auditExpenseNature} from './audit-expense-nature.mjs';
 import {planClassificationReview} from './cgu-classification-review.mjs';
 import {auditBudgetCrosswalk} from '../assets/budget-crosswalk.js';
 import {auditFinancialRelations} from './financial-relation-audit.mjs';
+import {buildItemRelationRecovery} from './item-relation-recovery.mjs';
 export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,budgetHistory={},now=new Date()}){
  const financial=diagnoseCoverage(months,{now});
  const index=buildIntegratedIndex({months,contracts,notices,atas,arpDetails,tender,cguContracts,totalMonths:months.length});
@@ -51,7 +52,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
    annualYearsUnderReview:budgetHistory.annual?.years?.filter(r=>r.status==='review_zero').length||0,
    legacyMonths:budgetHistory.legacy?.months?.length||0,
    indexReference:commonReference(budgetHistory.indices?.series),accountingReconciled:false},
-  integration,financialRelations:auditFinancialRelations(months,index),budgetCrosswalk,expenseNature,ndPilot,classificationRecoveryPlan,
+  integration,financialRelations:auditFinancialRelations(months,index),itemRelationRecovery:buildItemRelationRecovery(index).report,budgetCrosswalk,expenseNature,ndPilot,classificationRecoveryPlan,
   caveat:'Contagens do acervo examinado; nao representam cobertura total, atribuicao de campus ou saldos homologados.'};
 }
 export async function readFourFrontsAudit(root=process.cwd(),now=new Date()){
