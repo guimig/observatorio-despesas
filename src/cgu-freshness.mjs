@@ -80,6 +80,7 @@ async function main(){
  const observation=await fetchCguFreshness();
  const result={observation,summary:freshnessSummary(observation)};
  console.log('CGU atualidade oficial (somente metadados): '+JSON.stringify(result));
+ if(process.env.GITHUB_OUTPUT)await appendFile(process.env.GITHUB_OUTPUT,'declared_through='+(result.summary.declaredThrough||'')+'\n');
  if(process.env.GITHUB_STEP_SUMMARY)await appendFile(process.env.GITHUB_STEP_SUMMARY,'CGU atualidade declarada: '+JSON.stringify(result)+'\n');
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
