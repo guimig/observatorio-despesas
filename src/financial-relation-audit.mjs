@@ -1,5 +1,6 @@
 /** R3: prova documental de impactos, sem homologar valores ou inferir NS -> pagamento. */
 import {inScopeMonth,inScopeNe,FIRST_YEAR} from './collection-scope.mjs';
+import {documentNature} from '../assets/expense-nature.js';
 import {RAP_IMPACT_KEYS} from '../assets/rap-trajectory.js';
 const documentId=id=>typeof id==='string'&&/^158459\d{5}20\d{2}[A-Z]{2}\d{6}$/.test(id);
 const neId=id=>typeof id==='string'&&/^158459\d{5}20\d{2}NE\d{6}$/.test(id);
@@ -98,4 +99,52 @@ export function auditFinancialRelations(months,index){
    throw Error('Financial relation audit conservation failure');
  }
  return report;
+}
+
+/** Contexto relacional para RECONSULTAR ND, nunca para preencher a natureza
+ * de uma liquidação/pagamento a partir da NE. Todos os códigos são observados. */
+export function buildNdRelationReview(months){
+ const source=indexFinancialImpacts(months),hints=new Map(),candidates=new Set();
+ const count=()=>({documents:0,context:{}});
+ const report={byPhase:{2:count(),3:count()},byYear:{},candidateDocuments:0,
+  inferenceAuthorized:false,monetaryAggregationAuthorized:false};
+ for(const [id,owners] of source.owners)for(const {doc} of owners){
+  if(neId(id)){
+   for(const related of doc.relatedIds||[])if(documentId(related)&&!neId(related)){
+    if(!hints.has(related))hints.set(related,new Set());hints.get(related).add(id);
+   }
+  }else for(const related of doc.relatedIds||[])if(neId(related)){
+   if(!hints.has(id))hints.set(id,new Set());hints.get(id).add(related);
+  }
+ }
+ function classify(v,id){
+  if(v.status!=='checked_with_impacts')return v.status;
+  const {doc,links}=v,targets=new Set(links.map(l=>l.to));
+  if([...hints.get(id)||[]].some(ne=>!targets.has(ne)))return 'identity_only_gap';
+  if(!Number.isSafeInteger(doc.cents)||doc.amountKnown===false)return 'document_amount_unavailable';
+  if(links.reduce((sum,l)=>sum+BigInt(l.cents),0n)!==BigInt(doc.cents))return 'amount_differs';
+  if(links.some(l=>!knownOrigin(source,l.to)||source.overlap.has(l.to)))return 'origin_unresolved_or_out_of_scope';
+  const exercise=year(id),origins=links.map(l=>source.owners.get(l.to)[0].doc);
+  if(Number(doc.date?.slice(0,4))!==exercise||
+   origins.some(o=>year(o.id)!==exercise||Number(o.date?.slice(0,4))!==exercise))return 'different_exercise';
+  const nds=origins.map(documentNature);
+  if(nds.some(nd=>nd.status!=='complete'))return 'origin_nd_incomplete';
+  if(new Set(nds.map(nd=>nd.code)).size!==1)return 'origin_nd_multiple';
+  const own=documentNature(doc),origin=nds[0];
+  if(own.status==='complete')return own.code===origin.code?'observed_agreement':'observed_difference';
+  if(!['missing','partial'].includes(own.status))return 'own_nd_ambiguous';
+  if(Object.keys(own.components).some(k=>own.components[k]!==origin.components[k]))return 'observed_partial_difference';
+  return 'review_candidate';
+ }
+ for(const id of source.owners.keys()){
+  const v=inspectSource(source,id);if(!v)continue;
+  const y=v.doc.date?.slice(0,4)||'unknown',annual=report.byYear[y]||={2:count(),3:count()};
+  const status=classify(v,id);
+  if(status==='review_candidate')candidates.add(id);
+  for(const bucket of [report.byPhase[v.doc.phase],annual[v.doc.phase]]){
+   bucket.documents++;inc(bucket.context,status);
+  }
+ }
+ report.candidateDocuments=candidates.size;
+ return {candidates,report};
 }
