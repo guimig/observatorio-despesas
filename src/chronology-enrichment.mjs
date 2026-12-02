@@ -5,6 +5,8 @@ import {indexCommitmentChronology,commitmentChronologyEvidence,reconcileSiafiIte
 import {stateKey,validDay} from './operational-state.mjs';
 import {natureMonetaryEligibility} from '../assets/nature-monetary-eligibility.js';
 import {currentDateInBrazil} from './backfill.mjs';
+import {collectReliableImpactOrigins} from './financial-relation-audit.mjs';
+import {documentNature} from '../assets/budget-classification.js';
 
 const DAY=86400000,STABLE_CATALOG_REVIEW_DAYS=30;
 const MAX_GROUP=6,MAX_FOLLOWUP=4,MAX_REPAIRS=2,MAX_RAP_HISTORY_RESERVE=4,MAX_RAP_CATALOG_RESERVE=2,MAX_ND_HISTORY_RESERVE=4;
@@ -98,7 +100,7 @@ export function summarizeCatalogBacklog(months){
 /** Uma vaga por exercicio ativo, seguida de alocacao proporcional ao passivo.
  * Tentativas antigas primeiro dentro do exercicio, com rodizio dos empates.
  * A reserva contratual usa as mesmas vagas, sem aumentar o teto. */
-export function orderMissingCatalogs(rows,{limit,slot=0,contractual=()=>false,rapPriority=()=>false}={}){
+export function orderMissingCatalogs(rows,{limit,slot=0,contractual=()=>false,rapPriority=()=>false,relationPriority=()=>false}={}){
  if(!Number.isSafeInteger(limit)||limit<0||!Number.isSafeInteger(slot)||slot<0)throw Error('Cota de catalogos invalida');
  const years=rotate([...new Set(rows.map(x=>x.year))].sort(),slot);
  const groups=years.map(year=>{
@@ -127,6 +129,15 @@ export function orderMissingCatalogs(rows,{limit,slot=0,contractual=()=>false,ra
   take(g,g.queue.findIndex(r=>rapPriority(r.id)));
  }
  for(const g of groups)if(!g.allocated)take(g);
+ // No máximo duas vagas gerais após contratos, RAP e piso anual.
+ // Respeitar a tentativa mais antiga dentro do grupo de cada ano.
+ const relationReserve=Math.min(2,Math.floor(limit/8));
+ for(let i=0;i<relationReserve&&selected.length<limit;i++){
+  const g=groups.filter(x=>x.queue.some(r=>relationPriority(r.id)&&(r.lastAttempt||'')===(x.queue[0].lastAttempt||'')))
+   .sort((a,b)=>b.weight/(b.allocated+1)-a.weight/(a.allocated+1))[0];
+  if(!g)break;
+  take(g,g.queue.findIndex(r=>relationPriority(r.id)&&(r.lastAttempt||'')===(g.queue[0].lastAttempt||'')));
+ }
  while(selected.length<limit){
   const g=groups.filter(x=>x.queue.length).sort((a,b)=>b.weight/(b.allocated+1)-a.weight/(a.allocated+1))[0];
   if(!g)break;take(g);
@@ -341,7 +352,7 @@ const priorityTask=(t,tag)=>({...t,chronologyPriority:tag});
  * Reconsultas de casos sem conciliacao ficam limitadas a duas por tipo.
  * Os tetos de tarefas e o orcamento HTTP existente continuam soberanos. */
 export function planChronologyEnrichment(base,months,{
- slot=0,state={},now=new Date(),maxItems=7,maxItemHistories=10,maxHistoryRechecks=2,review=false,cguContracts=[],rapTrajectories=new Map(),ndHistoryPriority=true
+ slot=0,state={},now=new Date(),maxItems=7,maxItemHistories=10,maxHistoryRechecks=2,review=false,cguContracts=[],rapTrajectories=new Map(),ndHistoryPriority=true,relationalCatalogPriority=false
 }={}){
  maxItems=Number(maxItems);maxItemHistories=Number(maxItemHistories);maxHistoryRechecks=Number(maxHistoryRechecks);
  if(!Number.isSafeInteger(slot)||slot<0||
@@ -390,7 +401,13 @@ export function planChronologyEnrichment(base,months,{
   return e?.originStatus==='collected'&&e.originYear===2025&&
    e.explicitRapEvidence&&e.history.status==='unavailable'&&e.history.observations===0;
  };
- const initial=orderMissingCatalogs(missing,{limit:maxItems,slot,contractual,rapPriority:rapCatalogPriority});
+ const related=relationalCatalogPriority?collectReliableImpactOrigins(months):new Map();
+ const relationPriority=id=>{
+  const v=related.get(id),doc=byId.get(id)?.owners[0]?.doc;
+  return !!v?.liquidation&&!!v?.payment&&documentNature(doc).status==='complete'&&
+   Number.isSafeInteger(doc.cents)&&doc.amountKnown!==false;
+ };
+ const initial=orderMissingCatalogs(missing,{limit:maxItems,slot,contractual,rapPriority:rapCatalogPriority,relationPriority});
  const initialTasks=initial.map(x=>({...priorityTask(x.task,'catalog_pending'),initialCatalog:true}));
  const reviewCatalogs=rotate(catalogs.filter(x=>!x.missingCatalog).sort((a,b)=>
   Number(b.observed)-Number(a.observed)||a.id.localeCompare(b.id)),slot);
@@ -487,6 +504,10 @@ export function planChronologyEnrichment(base,months,{
    historyTasksByYear:Object.fromEntries([...new Set(histories.map(t=>t.id.slice(11,15)))].map(y=>[y,histories.filter(t=>t.id.slice(11,15)===y).length])),
    rapCatalogEligible2025:missing.filter(x=>rapCatalogPriority(x.id)).length,
    rapCatalogSelected2025:initial.filter(x=>rapCatalogPriority(x.id)).length,
+   relationalCatalog:{enabled:relationalCatalogPriority,eligible:missing.filter(x=>relationPriority(x.id)).length,
+    selected:initial.filter(x=>relationPriority(x.id)).length,byYear:Object.fromEntries([...new Set(missing.map(x=>x.year))].map(y=>[y,{
+     missing:missing.filter(x=>x.year===y).length,eligible:missing.filter(x=>x.year===y&&relationPriority(x.id)).length,
+     selected:initial.filter(x=>x.year===y&&relationPriority(x.id)).length}]))},
    initialCatalogEligible:missing.length,initialCatalogSelected:initialTasks.length,initialCatalogByYear:Object.fromEntries([...new Set(initial.map(x=>x.year))].map(y=>[y,initial.filter(x=>x.year===y).length])),
    contractCatalogTasks:items.filter(t=>contractual(t.id)).length,contractHistoryTasks:histories.filter(t=>contractual(t.id)).length,
    filledCatalogSlots:items.filter(t=>!baseItems.some(b=>key(b)===key(t))).length,
