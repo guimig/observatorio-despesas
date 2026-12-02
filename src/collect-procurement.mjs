@@ -3,7 +3,7 @@ import {readCguContractEvidence} from './cgu-contract-evidence.mjs';
 /** Coleta independente de PNCP e Compras.gov, sem chave ou documentos brutos. */
 import {fileURLToPath} from 'node:url';
 import {appendFile} from 'node:fs/promises';
-import {CAMPUS_UG,monthBounds,scanPncp,scanCompras,HttpFailure} from './procurement.mjs';
+import {CAMPUS_UG,monthBounds,scanPncp,scanCompras,describeCatalogFailure} from './procurement.mjs';
 import {writeProcurement,readProcurement} from './procurement-store.mjs';
 
 function selectedMonth(){
@@ -14,7 +14,10 @@ function selectedMonth(){
 }
 async function reportSourceStatus(scans){
   const status=scans.every(scan=>scan.status==='complete')?'complete':'partial';
-  const summary={status,sources:scans.map(({source,month,status,httpStatus})=>({source,month,status,...(httpStatus!==undefined?{httpStatus}:{})}))};
+  const summary={status,sources:scans.map(({source,month,status,httpStatus,failureReason,failureScope,failurePage})=>({
+    source,month,status,...(httpStatus!==undefined?{httpStatus,failureReason,
+      ...(failureScope?{failureScope}:{}),...(failurePage?{failurePage}:{})}:{})
+  }))};
   console.log('Estado efetivo das fontes contratuais: '+JSON.stringify(summary));
   if(process.env.GITHUB_OUTPUT)await appendFile(process.env.GITHUB_OUTPUT,'status='+status+'\n');
   if(process.env.GITHUB_STEP_SUMMARY)await appendFile(process.env.GITHUB_STEP_SUMMARY,JSON.stringify(summary)+'\n');
@@ -69,8 +72,7 @@ async function main(){
         result.skipped+' registro(s) fora do esquema; estado '+status+'.');
     }catch(error){
       // Falha externa não apaga um mês anteriormente coletado e validado.
-      scans.push({source,month,status:'unavailable',records:[],
-        httpStatus:error instanceof HttpFailure?error.status:0});
+      scans.push({source,month,status:'unavailable',records:[],...describeCatalogFailure(error)});
       console.warn('Fonte '+source+': indisponível ou resposta não conciliável; acervo preservado.');
     }
   }

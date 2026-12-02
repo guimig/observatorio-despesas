@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
  CAMPUS_CNPJ,REITORIA_CNPJ,pncpUrl,comprasUrl,uasgUrl,monthBounds,
  normalizePncp,normalizeCompras,scanPncp,scanCompras,matchDocumentContract,
- paginate,requestPublicJSON
+ paginate,requestPublicJSON,describeCatalogFailure,HttpFailure
 } from '../src/procurement.mjs';
 import {blankProcurement,mergeProcurement,validateProcurement} from '../src/procurement-store.mjs';
 
@@ -159,4 +159,66 @@ test('PNCP oficial pagina com data, não somente dados',async()=>{
  }});
  assert.equal(result.records.length,1);
  assert.equal(result.skipped,0);
+});
+
+test('R16: zero declarado com registros ou total contraditório não é ausência',async()=>{
+ const url=page=>pncpUrl('2026-11',REITORIA_CNPJ,page);
+ for(const [body,reason] of [
+  [{data:[fixture()],totalPaginas:0},'invalid_envelope'],
+  [{data:[],totalPaginas:0,totalRegistros:1},'record_count_mismatch'],
+  [{data:[],totalPaginas:null},'invalid_page_count'],
+  [{data:[],totalPaginas:0,totalRegistros:false},'invalid_record_count']
+ ]){
+  await assert.rejects(paginate(url,{fetcher:async()=>body,verifyRecordTotal:true}),
+   e=>describeCatalogFailure(e).failureReason===reason);
+ }
+ assert.deepEqual(await paginate(url,{fetcher:async()=>({data:[],totalPaginas:'0',totalRegistros:'0'}),
+  verifyRecordTotal:true}),[]);
+});
+test('R16: rejeita contagem PNCP incompleta e localiza página e escopo sem expor conteúdo',async()=>{
+ const fetcher=async url=>{
+  const p=new URL(url).searchParams;
+  if(p.get('cnpjOrgao')===CAMPUS_CNPJ)return {data:[],totalPaginas:0,totalRegistros:0};
+  const page=Number(p.get('pagina'));
+  return {data:[page===1?fixture():fixture(REITORIA_CNPJ+'-2-000002/2026')],
+    totalPaginas:2,totalRegistros:3};
+ };
+ await assert.rejects(scanPncp('2026-11',{fetcher}),e=>{
+  assert.deepEqual(describeCatalogFailure(e),{httpStatus:0,failureReason:'record_count_mismatch',
+    failureScope:'reitoria',failurePage:2});return true;
+ });
+});
+test('R16: total declarado estável permite fechamento e divergência interrompe o lote',async()=>{
+ const url=page=>pncpUrl('2026-11',REITORIA_CNPJ,page);
+ const fixturePage=url=>Number(new URL(url).searchParams.get('pagina'))===1?fixture():
+   fixture(REITORIA_CNPJ+'-2-000002/2026');
+ const good=async u=>({data:[fixturePage(u)],totalPaginas:2,totalRegistros:2});
+ assert.equal((await paginate(url,{fetcher:good,verifyRecordTotal:true})).length,2);
+ const bad=async u=>({...await good(u),totalRegistros:Number(new URL(u).searchParams.get('pagina'))+1});
+ await assert.rejects(paginate(url,{fetcher:bad,verifyRecordTotal:true}),
+  e=>describeCatalogFailure(e).failureReason==='record_count_changed');
+});
+test('R16: teto conhecido na primeira página evita chamadas sem possibilidade de fechamento',async()=>{
+ let calls=0;
+ await assert.rejects(paginate(page=>pncpUrl('2026-11',REITORIA_CNPJ,page),{
+  fetcher:async()=>{calls++;return {data:[fixture()],totalPaginas:16};},maxPages:15
+ }),e=>describeCatalogFailure(e).failureReason==='page_limit');
+ assert.equal(calls,1);
+});
+test('R16: diagnóstico fechado de HTTP, transporte e timeout sem mensagens externas',async()=>{
+ const url=uasgUrl(),wait=async()=>{};
+ for(const [name,reason] of [['TimeoutError','timeout_or_abort'],['Error','transport']]){
+  let attempts=0;
+  await assert.rejects(requestPublicJSON(url,{wait,fetcher:async()=>{
+    attempts++;const e=Error('dado privado simulado');e.name=name;throw e;
+   }}),e=>{assert.deepEqual(describeCatalogFailure(e),{httpStatus:0,failureReason:reason});return true;});
+  assert.equal(attempts,3);
+ }
+ assert.deepEqual(describeCatalogFailure(new HttpFailure(429)),{httpStatus:429,failureReason:'http'});
+ assert.deepEqual(describeCatalogFailure(Object.assign(Error('dado privado simulado'),{
+  reason:'http',scope:'reitoria',page:1,status:429
+ })),{httpStatus:0,failureReason:'unexpected_error'});
+ await assert.rejects(requestPublicJSON(url,{wait,fetcher:async()=>({ok:true,status:200,
+   json:async()=>{throw Error('dado privado simulado');}})}),
+  e=>describeCatalogFailure(e).failureReason==='invalid_json');
 });

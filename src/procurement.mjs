@@ -94,8 +94,38 @@ export function comprasUrl(orgao,month,page=1){
   });
   return COMPRAS+'/modulo-contratos/1_consultarContratos?'+params;
 }
+const FAILURE_REASONS=new Set([
+  'http','transport','timeout_or_abort','invalid_json','invalid_envelope','invalid_page_count',
+  'page_count_changed','empty_page','duplicate_page','page_limit','record_count_mismatch',
+  'invalid_record_count','record_count_changed','unconfirmed_uasg','conflicting_identity',
+  'unexpected_error'
+]);
+const FAILURE_SCOPES=new Set(['campus','reitoria','uasg','contracts']);
 export class HttpFailure extends Error {
-  constructor(status){super('API HTTP '+status);this.status=status;}
+  constructor(status,reason=status===0?'transport':'http'){
+    super('API HTTP '+status);this.status=status;this.reason=reason;
+  }
+}
+class CatalogScanFailure extends Error {
+  constructor(reason,message){super(message);this.reason=reason;}
+}
+function failure(reason,message){return new CatalogScanFailure(reason,message);}
+function withFailureContext(error,{scope,page}={}){
+  const e=error instanceof HttpFailure||error instanceof CatalogScanFailure?
+    error:failure('unexpected_error','Falha não classificada na consulta contratual');
+  if(FAILURE_SCOPES.has(scope))e.scope=scope;
+  if(Number.isSafeInteger(page)&&page>0&&page<=40)e.page=page;
+  return e;
+}
+/** Telemetria com vocabulário fechado, sem mensagem, URL, identificador ou payload. */
+export function describeCatalogFailure(error){
+  const known=error instanceof HttpFailure||error instanceof CatalogScanFailure;
+  const reason=known&&FAILURE_REASONS.has(error.reason)?error.reason:'unexpected_error';
+  const httpStatus=error instanceof HttpFailure&&Number.isInteger(error.status)&&error.status>=0&&error.status<=599?
+    error.status:0;
+  return {httpStatus,failureReason:reason,
+    ...(known&&FAILURE_SCOPES.has(error.scope)?{failureScope:error.scope}:{}),
+    ...(known&&Number.isSafeInteger(error.page)&&error.page>0&&error.page<=40?{failurePage:error.page}:{})};
 }
 export async function requestPublicJSON(url,{fetcher=fetch,wait=async ms=>new Promise(r=>setTimeout(r,ms))}={}){
   // URL é construída internamente; nenhuma resposta bruta é incluída em erros.
@@ -108,8 +138,9 @@ export async function requestPublicJSON(url,{fetcher=fetch,wait=async ms=>new Pr
     try{
       response=await fetcher(url,{headers:{Accept:'application/json'},
         signal:AbortSignal.timeout(18000)});
-    }catch{
-      if(attempt===2)throw new HttpFailure(0);
+    }catch(error){
+      if(attempt===2)throw new HttpFailure(0,
+        ['TimeoutError','AbortError'].includes(error?.name)?'timeout_or_abort':'transport');
       await wait(850*(attempt+1));continue;
     }
     if([429,500,502,503,504].includes(response.status)&&attempt<2){
@@ -118,7 +149,7 @@ export async function requestPublicJSON(url,{fetcher=fetch,wait=async ms=>new Pr
     if(response.status===204)return {dados:[],totalPaginas:0};
     if(!response.ok)throw new HttpFailure(response.status);
     try{return await response.json();}
-    catch{throw Error('Formato JSON externo inválido');}
+    catch{throw failure('invalid_json','Formato JSON externo inválido');}
   }
   throw new HttpFailure(0);
 }
@@ -185,64 +216,96 @@ export function normalizeCompras(row){
   return assertPublicSafe(Object.fromEntries(Object.entries(contract)
     .filter(([,v])=>v!==null&&v!==undefined)));
 }
+function countValue(value,max=Number.MAX_SAFE_INTEGER){
+  if(typeof value!=='number'&&!(typeof value==='string'&&/^\d+$/.test(value)))return null;
+  const n=Number(value);
+  return Number.isSafeInteger(n)&&n>=0&&n<=max?n:null;
+}
 function pages(body){
   // PNCP publica `data`; Compras.gov.br publica `resultado`.
   // Alguns retornos intermediários usam `dados`; aceitar apenas listas.
   if(!body || typeof body!=='object' || Array.isArray(body) ||
      ![body.data,body.dados,body.resultado].some(Array.isArray))
-    throw Error('Envelope de paginação inválido');
+    throw failure('invalid_envelope','Envelope de paginação inválido');
   const rows=[body.data,body.dados,body.resultado].find(Array.isArray);
-  const total=Number(body.totalPaginas);
-  if(!Number.isSafeInteger(total)||total<0||total>1000)throw Error('Contagem de páginas desconhecida');
+  const total=countValue(body.totalPaginas,1000);
+  if(total===null)throw failure('invalid_page_count','Contagem de páginas desconhecida');
+  if(total===0&&rows.length)throw failure('invalid_envelope','Página declarada vazia contém registros');
   return {rows,total};
 }
-export async function paginate(makeUrl,{fetcher=requestPublicJSON,maxPages=15}={}){
+export async function paginate(makeUrl,{fetcher=requestPublicJSON,maxPages=15,verifyRecordTotal=false}={}){
   const limit=intRange(maxPages,15,40),collected=[],seen=new Set();
-  let total=null;
+  let total=null,expectedRecords=null;
   for(let page=1;page<=limit;page++){
-    const body=await fetcher(makeUrl(page));
-    const p=pages(body);
-    if(total===null)total=p.total;
-    if(total!==p.total)throw Error('Quantidade de páginas mudou durante a consulta');
-    if(total===0)return [];
-    if(p.rows.length===0)throw Error('Página sem registros antes do término');
-    // Sem registros duplicados do mesmo lote sob paginação.
-    const signature=JSON.stringify(p.rows.map(row=>row?.numeroControlePNCP??
-      row?.numeroContrato??''));
-    if(seen.has(signature))throw Error('Página duplicada');
-    seen.add(signature);
-    collected.push(...p.rows);
-    if(page===total)return collected;
+    try{
+      const body=await fetcher(makeUrl(page));
+      const p=pages(body);
+      if(total===null)total=p.total;
+      if(total!==p.total)throw failure('page_count_changed','Quantidade de páginas mudou durante a consulta');
+      // O lote inteiro é descartado se exceder o teto. Não gastar as demais
+      // requisições quando a primeira resposta já demonstra que não há fechamento.
+      if(total>limit)throw failure('page_limit','Paginação incompleta: limite excedido');
+      if(verifyRecordTotal&&Object.hasOwn(body,'totalRegistros')){
+        const declared=countValue(body.totalRegistros);
+        if(declared===null)throw failure('invalid_record_count','Total de registros inválido');
+        if(expectedRecords!==null&&declared!==expectedRecords)
+          throw failure('record_count_changed','Total de registros mudou durante a consulta');
+        expectedRecords=declared;
+      }
+      if(total===0){
+        if(expectedRecords!==null&&expectedRecords!==0)
+          throw failure('record_count_mismatch','Total de registros diverge da lista vazia');
+        return [];
+      }
+      if(p.rows.length===0)throw failure('empty_page','Página sem registros antes do término');
+      const signature=JSON.stringify(p.rows.map(row=>row?.numeroControlePNCP??
+        row?.numeroContrato??''));
+      if(seen.has(signature))throw failure('duplicate_page','Página duplicada');
+      seen.add(signature);
+      collected.push(...p.rows);
+      if(expectedRecords!==null&&(collected.length>expectedRecords||
+        (page===total&&collected.length!==expectedRecords)))
+        throw failure('record_count_mismatch','Total de registros diverge do lote recebido');
+      if(page===total)return collected;
+    }catch(error){throw withFailureContext(error,{page});}
   }
-  throw Error('Paginação incompleta: limite excedido');
+  throw failure('page_limit','Paginação incompleta: limite excedido');
 }
 export async function scanPncp(month,{fetcher=requestPublicJSON,maxPages=15}={}){
   const records=[],skipped=[];
   for(const org of [CAMPUS_CNPJ,REITORIA_CNPJ]){
-    const batch=await paginate(page=>pncpUrl(month,org,page),{fetcher,maxPages});
-    for(const row of batch){
-      const value=normalizePncp(row);
-      if(!value || value.publishedMonth!==month){skipped.push(1);continue;}
-      records.push(value);
-    }
+    try{
+      const batch=await paginate(page=>pncpUrl(month,org,page),{fetcher,maxPages,verifyRecordTotal:true});
+      for(const row of batch){
+        const value=normalizePncp(row);
+        if(!value || value.publishedMonth!==month){skipped.push(1);continue;}
+        records.push(value);
+      }
+    }catch(error){throw withFailureContext(error,{scope:org===CAMPUS_CNPJ?'campus':'reitoria'});}
   }
   const unique=new Map();
   for(const contract of records){
     if(unique.has(contract.id) &&
        JSON.stringify(unique.get(contract.id))!==JSON.stringify(contract)) {
-      throw Error('Contrato PNCP duplicado com divergência');
+      throw failure('conflicting_identity','Contrato PNCP duplicado com divergência');
     }
     unique.set(contract.id,contract);
   }
   return {records:[...unique.values()],skipped:skipped.length};
 }
 export async function scanCompras(month,{fetcher=requestPublicJSON,maxPages=15}={}){
-  const result=await fetcher(uasgUrl());
-  const units=pages(result).rows;
-  const unit=units.find(u=>String(u.codigoUasg??'')===CAMPUS_UG);
-  const org=unit?.codigoOrgao;
-  if(!/^\d{3,9}$/.test(String(org??'')))throw Error('Código do órgão não confirmado pela UASG');
-  const batch=await paginate(page=>comprasUrl(org,month,page),{fetcher,maxPages});
+  let org;
+  try{
+    const result=await fetcher(uasgUrl());
+    const units=pages(result).rows;
+    const unit=units.find(u=>String(u.codigoUasg??'')===CAMPUS_UG);
+    org=unit?.codigoOrgao;
+    if(!/^\d{3,9}$/.test(String(org??'')))
+      throw failure('unconfirmed_uasg','Código do órgão não confirmado pela UASG');
+  }catch(error){throw withFailureContext(error,{scope:'uasg'});}
+  let batch;
+  try{batch=await paginate(page=>comprasUrl(org,month,page),{fetcher,maxPages});}
+  catch(error){throw withFailureContext(error,{scope:'contracts'});}
   const valid=[],skipped=[];
   for(const row of batch){
     const value=normalizeCompras(row);
@@ -253,7 +316,7 @@ export async function scanCompras(month,{fetcher=requestPublicJSON,maxPages=15}=
   for(const contract of valid){
     if(unique.has(contract.id) &&
        JSON.stringify(unique.get(contract.id))!==JSON.stringify(contract)) {
-      throw Error('Contrato Compras.gov duplicado com divergência');
+      throw failure('conflicting_identity','Contrato Compras.gov duplicado com divergência');
     }
     unique.set(contract.id,contract);
   }
