@@ -18,14 +18,18 @@ export function planPncpRecovery(catalog,{now=new Date()}={}){
    throw Error('Relogio invalido');
  const queue=(catalog.pncpDelta?.pendingPublications??[]).filter(x=>inScopeMonth(x.publishedMonth));
  if(!queue.length)return null;
- const month=queue[0].publishedMonth;
- if(!MONTH.test(month))throw Error('Mes pendente invalido');
- // A data de publicacao precisa ser consultavel, nunca marcar mes futuro.
+ // Rodizio por dia civil de Brasilia entre meses distintos elegiveis.
+ // Uma falha nao prende toda a fila; nenhum checkpoint novo e necessario.
  const parts=new Intl.DateTimeFormat('en-US',{timeZone:'America/Sao_Paulo',
    year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
  const values=Object.fromEntries(parts.map(x=>[x.type,x.value]));
  const currentMonth=values.year+'-'+values.month;
- if(month>currentMonth)return {status:'future_month'};
+ const months=[...new Set(queue.map(x=>x.publishedMonth))].filter(m=>m<=currentMonth).sort();
+ if(!months.length)return {status:'future_month'};
+ const day=values.year+'-'+values.month+'-'+values.day;
+ const slot=Math.floor(Date.parse(day+'T00:00:00Z')/86400000);
+ const month=months[slot%months.length];
+ if(!MONTH.test(month))throw Error('Mes pendente invalido');
  return {status:'ready',month,pendingInMonth:queue.filter(x=>
    x.publishedMonth===month).length};
 }
