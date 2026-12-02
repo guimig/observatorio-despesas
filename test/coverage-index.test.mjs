@@ -68,3 +68,37 @@ test('A6 checkpoint vencido ou falho conserva ultima declaracao sem promover dis
  const y=buildCoverageIndex({months:[],now:new Date('2026-12-03T15:00:00.000Z'),freshnessState:state}).cgu.freshness;
  assert.equal(y.status,'unknown');assert.equal(y.lastDeclaredThrough,'2026-11-30');
 });
+
+
+test('I7 distingue consultas de instrumentos positivas, vazias e ainda não concluídas por ata e exercício',()=>{
+ const make=(year,sequence)=>{const p='10635424000186-1-000001/'+year;return {id:p+':ata:'+sequence,procurementId:p,sequence}};
+ const a=make(2024,1),b=make(2024,2),c=make(2024,3),d=make(2025,1),e=make(2025,2),old=make(2023,1);
+ const details=[{ataId:a.id,instruments:[{pncpId:'10635424000186-2-000001/2024'},{pncpId:'10635424000186-2-000002/2024'}]},
+  {ataId:b.id,instruments:[]},{ataId:c.id,files:[]},
+  {ataId:d.id,instruments:[{pncpId:'10635424000186-2-000001/2025'}]}];
+ const asOf=new Date('2025-02-03T12:00:00Z');
+ const index=buildCoverageIndex({months:[],now:asOf,atas:{atas:[old,a,b,c,d,e]},participants:{checks:[],details}});
+ const p=index.procurement;
+ assert.equal(p.arpInstrumentChecks,3);assert.equal(p.arpInstrumentWithLinks,2);
+ assert.equal(p.arpInstrumentEmpty,1);assert.equal(p.arpInstrumentUnchecked,2);assert.equal(p.arpInstrumentLinks,3);
+ assert.equal(p.arpInstrumentWithLinks+p.arpInstrumentEmpty,p.arpInstrumentChecks);
+ assert.equal(p.arpInstrumentChecks+p.arpInstrumentUnchecked,p.arpInstrumentEligible);
+ assert.equal(p.arpInstrumentEligible+p.arpInstrumentOutsideScope,p.atas);
+ assert.equal(p.arpInstrumentEligible,5);assert.equal(p.arpInstrumentOutsideScope,1);
+ assert.deepEqual(p.arpByYear.map(y=>[y.year,y.instruments,y.instrumentsWithLinks,y.instrumentsEmpty,y.instrumentsUnchecked,y.instrumentsEligible,y.instrumentsOutsideScope]),
+  [['2023',0,0,0,0,0,1],['2024',2,1,1,1,3,0],['2025',1,1,0,1,2,0]]);
+ assert.ok(!JSON.stringify(p).includes(a.id));
+});
+
+test('I7 sem evidência de consulta não presume retorno vazio e exclui detalhe órfão do denominador',()=>{
+ const p='10635424000186-1-000001/2024',a={id:p+':ata:1',procurementId:p,sequence:1};
+ const opts={months:[],now,atas:{atas:[a]}};
+ for(const participants of [undefined,{details:[{ataId:p+':ata:2',instruments:[]}]}]){
+  const result=buildCoverageIndex({...opts,participants}).procurement;
+  assert.equal(result.arpInstrumentChecks,0);assert.equal(result.arpInstrumentEmpty,0);
+  assert.equal(result.arpInstrumentWithLinks,0);assert.equal(result.arpInstrumentUnchecked,1);
+  assert.equal(result.arpInstrumentLinks,0);
+ }
+ const empty=buildCoverageIndex({months:[],now}).procurement;
+ assert.equal(empty.arpInstrumentUnchecked,0);assert.equal(empty.arpInstrumentChecks,0);
+});

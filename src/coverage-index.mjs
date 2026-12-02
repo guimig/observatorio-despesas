@@ -2,7 +2,7 @@
 import {buildIntegratedIndex,summarizeIntegratedCoverage} from '../assets/integrated-trajectory.js';
 import {auditBudgetCrosswalk} from '../assets/budget-crosswalk.js';
 import {isIfcAdhesion} from '../assets/procurement-structured-filters.js';
-import {scopeMonths,brazilMonth,FIRST_DATE,inScopeNe,closedCatalogCoverage} from './collection-scope.mjs';
+import {scopeMonths,brazilMonth,FIRST_DATE,inScopeNe,inScopePurchaseId,closedCatalogCoverage} from './collection-scope.mjs';
 import {currentDateInBrazil} from './backfill.mjs';
 import {INCIDENT_START,reopenUnverifiedMonth,isAvailabilityPending,planAvailabilityRecovery} from './cgu-availability.mjs';
 import {currentFreshness} from './cgu-freshness-state.mjs';
@@ -13,6 +13,21 @@ import {buildRapTrajectories,summarizeRapReadiness} from '../assets/rap-trajecto
 const ratio=(n,d)=>d?Number((100*n/d).toFixed(2)):null;
 const latest=values=>values.filter(Boolean).sort().at(-1)||null;
 const checked=(items,field)=>items.filter(x=>Boolean(x[field])).length;
+// The detail planner only queries purchases from 2024 onward. Preserve older
+// catalogue entries without treating them as an actionable backlog. Empty
+// denotes a completed source query, not the absence of spending.
+function arpInstrumentCoverage(atas,details){
+ let withLinks=0,empty=0,links=0,outsideScope=0;
+ for(const ata of atas){
+  if(!inScopePurchaseId(ata.procurementId)){outsideScope++;continue}
+  const list=details.get(ata.id)?.instruments;
+  if(!Array.isArray(list))continue;
+  if(list.length){withLinks++;links+=list.length}
+  else empty++;
+ }
+ const eligible=atas.length-outsideScope;
+ return {eligible,outsideScope,checked:withLinks+empty,withLinks,empty,unchecked:eligible-withLinks-empty,links};
+}
 function status(c,closed){
  if(!c)return 'missing';
  if(c.status!=='complete')return c.status;
@@ -49,11 +64,15 @@ export function buildCoverageIndex({months,manifest,procurement,notices,atas,ten
  const participationIds=new Set((participants?.checks||[]).map(c=>c.ataId));
  const arpDetails=new Map((participants?.details||[]).map(d=>[d.ataId,d]));
  const allAtas=atas?.atas||[];
+ const instrumentCoverage=arpInstrumentCoverage(allAtas,arpDetails);
  const arpByYear=[...new Set(allAtas.map(a=>a.procurementId.slice(-4)))].sort().map(year=>{
   const rows=allAtas.filter(a=>a.procurementId.endsWith('/'+year));
   const ds=rows.map(a=>arpDetails.get(a.id)).filter(Boolean);
+  const instrument=arpInstrumentCoverage(rows,arpDetails);
   return {year,atas:rows.length,participants:rows.filter(a=>participationIds.has(a.id)).length,
-   items:ds.filter(d=>d.compras).length,instruments:ds.filter(d=>Object.hasOwn(d,'instruments')).length,
+   items:ds.filter(d=>d.compras).length,instruments:instrument.checked,
+   instrumentsWithLinks:instrument.withLinks,instrumentsEmpty:instrument.empty,instrumentsUnchecked:instrument.unchecked,
+   instrumentsEligible:instrument.eligible,instrumentsOutsideScope:instrument.outsideScope,
    files:ds.filter(d=>Object.hasOwn(d,'files')).length,fileLinks:ds.reduce((n,d)=>n+(d.files?.length||0),0)};
  });
  const contractCoverage=new Map((procurement?.coverage||[]).map(c=>[c.month+'/'+c.source,c]));
@@ -114,8 +133,10 @@ export function buildCoverageIndex({months,manifest,procurement,notices,atas,ten
    arpCampusUnitItems:(participants?.details||[]).reduce((n,d)=>n+(d.unitItems||[]).filter(i=>i.units.some(u=>u.unitCode==='158459')).length,0),
    arpItemsMatched:(participants?.details||[]).filter(d=>d.compras).length,
    arpItemRows:(participants?.details||[]).reduce((n,d)=>n+(d.compras?.items.length||0),0),
-   arpInstrumentChecks:(participants?.details||[]).filter(d=>Object.hasOwn(d,'instruments')).length,
-   arpInstrumentLinks:(participants?.details||[]).reduce((n,d)=>n+(d.instruments?.length||0),0),
+   arpInstrumentChecks:instrumentCoverage.checked,
+   arpInstrumentWithLinks:instrumentCoverage.withLinks,arpInstrumentEmpty:instrumentCoverage.empty,
+   arpInstrumentUnchecked:instrumentCoverage.unchecked,arpInstrumentLinks:instrumentCoverage.links,
+   arpInstrumentEligible:instrumentCoverage.eligible,arpInstrumentOutsideScope:instrumentCoverage.outsideScope,
    arpFilesChecked:(participants?.details||[]).filter(d=>Object.hasOwn(d,'files')).length,
    arpFilesAvailable:(participants?.details||[]).filter(d=>d.files?.length).length,
    arpFileLinks:(participants?.details||[]).reduce((n,d)=>n+(d.files?.length||0),0),
