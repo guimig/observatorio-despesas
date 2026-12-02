@@ -133,3 +133,46 @@ test('navegacao contratual nao divulga impacto sem checkpoint validado',()=>{
  assert.equal(e.rows[0].paymentLinks[0].cents,null);
  assert.equal(e.payment.known,0);
 });
+
+
+import {stateKey} from '../src/operational-state.mjs';
+test('D4 linha repetida compatível agrega campos sem duplicar consultas',async()=>{
+ const result=await collectCguContractEvidence({now,limit:1,token:'secret',budget:{stopped:()=>false,snapshot:()=>({})},request:async url=>new URL(url).pathname.endsWith('/contratos')?[{...raw,numeroProcesso:undefined},{...raw,fornecedor:undefined}]:[{empenho:ne}]});
+ assert.equal(result.report.contractsQueried,1);
+ assert.equal(result.report.identityListingConflicts,0);
+ assert.deepEqual(result.data.contracts,[{...identity,refs:[ne]}]);
+});
+test('D4 conflito na mesma página não escolhe última linha nem encerra a janela',async()=>{
+ const result=await collectCguContractEvidence({now,limit:1,token:'secret',budget:{stopped:()=>false,snapshot:()=>({})},request:async url=>new URL(url).pathname.endsWith('/contratos')?[raw,{...raw,numero:'13/2026'},{...raw,id:43}]:[{empenho:ne2}]});
+ assert.equal(result.report.identityListingConflicts,1);
+ assert.equal(result.report.contractsQueried,1);
+ assert.equal(result.data.contracts.length,1);
+ assert.equal(result.data.contracts[0].id,43);
+ assert.equal(result.state[stateKey(['cgu-contract-discovery-v1','2026-10',1])],undefined);
+});
+test('D4 metadados positivos compatíveis aproveitam listagem durante cooldown sem reconsulta de vínculos',async()=>{
+ const {process,supplierCnpj,...partial}=identity;
+ const previous=mergeCguContractEvidence(emptyCguContractEvidence(),partial,[ne]).data;
+ const key=stateKey(['cgu-contract-related-v1',42]),detail=stateKey(['cgu-contract-identity-detail-v1',42]);
+ const state={[key]:'2026-11-26',[detail]:'2026-11-26'};
+ let calls=0;
+ const result=await collectCguContractEvidence({previous,state,now,limit:1,token:'secret',budget:{stopped:()=>false,snapshot:()=>({})},request:async url=>{calls++;assert.ok(new URL(url).pathname.endsWith('/contratos'));return [raw];},requestDetail:async()=>{throw Error('não deveria chamar');}});
+ assert.equal(calls,1);
+ assert.equal(result.report.identityListingImproved,1);
+ assert.equal(result.report.contractsQueried,0);
+ assert.equal(result.state[key],state[key]);
+ assert.deepEqual(result.data.contracts,[{...identity,refs:[ne]}]);
+});
+test('D4 conflito com positivo anterior bloqueia avanço da página mesmo com cooldown',async()=>{
+ const previous=mergeCguContractEvidence(emptyCguContractEvidence(),identity,[ne]).data;
+ const key=stateKey(['cgu-contract-related-v1',42]),state={[key]:'2026-11-26'};
+ const plan=planCguContractDiscovery({state,now,limit:1})[0];
+ let calls=0;
+ const result=await collectCguContractEvidence({previous,state,now,limit:1,token:'secret',budget:{stopped:()=>false,snapshot:()=>({})},request:async url=>{calls++;assert.ok(new URL(url).pathname.endsWith('/contratos'));return [{...raw,numero:'13/2026'}];}});
+ assert.equal(calls,1);
+ assert.equal(result.report.identityListingConflicts,1);
+ assert.equal(result.report.identityListingImproved,0);
+ assert.deepEqual(result.data,previous);
+ assert.equal(result.state[stateKey(['cgu-contract-discovery-v1',plan.month,plan.page])],undefined);
+ assert.equal(result.state[key],state[key]);
+});
