@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {planEnrichmentAcrossMonths,planDetailRechecks,detailKey,historyExecutionEvidence,summarizeHistoryExecution,summarizeImpactBacklog,prioritizePaymentBacklog} from '../src/enrich-month.mjs';
+import {planEnrichmentAcrossMonths,planDetailRechecks,detailKey,historyExecutionEvidence,summarizeHistoryExecution,summarizeImpactBacklog,prioritizePaymentBacklog,summarizeEnrichmentProductivity} from '../src/enrich-month.mjs';
 import {mergeMonth,emptyMonth,applyDocumentEnrichment} from '../src/store.mjs';
 import {planAdaptiveBackfill} from '../src/backfill-adaptive.mjs';
 import {resolvePaymentLinks} from '../src/enrich-cgu.mjs';
@@ -127,4 +127,44 @@ test('modo manual, passivo pequeno ou equilibrado preserva a fila original',()=>
  }
  const r=prioritizePaymentBacklog(tasks,{payment:{pending:100},liquidation:{pending:0}},{enabled:true,maxLiquidations:1});
  assert.equal(r.summary.eligible,true);assert.deepEqual(r.tasks,tasks);
+});
+
+const productivityFixture=()=>({
+ phaseResults:{
+  payment:{attempted:48,successes:48,errors:0,requests:96,changed:48,newlyChecked:46,newlyCheckedWithOrigin:46},
+  liquidation:{attempted:20,successes:20,errors:0,requests:40,changed:20,newlyChecked:10,newlyCheckedWithOrigin:10},
+  items:{attempted:20,successes:20,errors:0,requests:40,changed:20},
+  itemHistory:{attempted:32,successes:32,errors:0,requests:64,changed:30}
+ },
+ snapshot:{requests:240,elapsedMs:359094,stopReason:'request_budget'},
+ beforeImpacts:{payment:{pending:6588},liquidation:{pending:618}},
+ afterImpacts:{payment:{pending:6542},liquidation:{pending:608}},
+ catalogRecovery:{recovered:20,empty:0},historyRecovery:{newlyChecked:30,empty:0}
+});
+test('C1 reproduz produtividade da rodada real por tipo sem confundir evidencias',()=>{
+ const r=summarizeEnrichmentProductivity(productivityFixture());
+ assert.equal(r.requests,240);assert.equal(r.phaseRequests,240);assert.equal(r.otherRequests,0);
+ assert.equal(r.requestAccountingConsistent,true);
+ assert.equal(r.phases.payment.newlyCheckedPer100Requests,47.9);
+ assert.equal(r.phases.payment.netPendingReduction,46);
+ assert.equal(r.phases.liquidation.newlyCheckedPer100Requests,25);
+ assert.equal(r.phases.items.firstCatalogsWithItemsPer100Requests,50);
+ assert.equal(r.phases.itemHistory.newlyCheckedPer100Requests,46.9);
+ assert.equal(r.frequencyIncreaseAuthorized,false);
+});
+test('C1 distingue reconsulta, vazio confirmado, passivo crescente e sondagem',()=>{
+ const f=productivityFixture();
+ f.phaseResults={payment:{attempted:3,successes:3,requests:8,newlyChecked:2,newlyCheckedWithOrigin:1,newlyCheckedNoOrigin:1}};
+ f.snapshot.requests=10;f.afterImpacts.payment.pending=6590;
+ f.catalogRecovery={recovered:0,empty:0};f.historyRecovery={newlyChecked:0,empty:0};
+ const r=summarizeEnrichmentProductivity(f);
+ assert.equal(r.otherRequests,2);assert.equal(r.phases.payment.newlyCheckedWithoutLinks,1);
+ assert.equal(r.phases.payment.newlyCheckedPer100Requests,25);
+ assert.equal(r.phases.payment.newlyCheckedWithLinksPer100Requests,12.5);
+ assert.equal(r.phases.payment.netPendingReduction,-2);
+ assert.equal(r.phases.liquidation.newlyCheckedPer100Requests,null);
+ assert.equal(r.phases.items.firstCatalogsWithItemsPer100Requests,null);
+ f.snapshot.requests=7;
+ const invalid=summarizeEnrichmentProductivity(f);
+ assert.equal(invalid.requestAccountingConsistent,false);assert.equal(invalid.otherRequests,null);
 });
