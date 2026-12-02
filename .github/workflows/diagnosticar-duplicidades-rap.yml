@@ -7,18 +7,6 @@ on:
         type: choice
         options: [discovery, compare-inscription, year-end]
         default: discovery
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/diagnosticar-duplicidades-rap.yml'
-      - 'src/audit-rap-targeted.mjs'
-      - 'src/rap-schema-discovery.mjs'
-      - 'src/audit-rap-year-end.mjs'
-  # Transicao temporaria apos a conclusao do backfill; sem cron adicional.
-  workflow_run:
-    workflows: ['Recuperar historico CGU - Observatorio']
-    types: [completed]
-    branches: [main]
 permissions:
   contents: read
 concurrency:
@@ -26,17 +14,6 @@ concurrency:
   queue: max
 jobs:
   auditar:
-    # Janela temporaria de disparos automaticos, ate 03/12 UTC.
-    # O codigo ainda exige 40/40 datas e respeita o limite de tres rodadas.
-    if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      (startsWith(github.event.workflow_run.updated_at, '2026-11-30') ||
-      startsWith(github.event.workflow_run.updated_at, '2026-12-01') ||
-      startsWith(github.event.workflow_run.updated_at, '2026-12-02') ||
-      startsWith(github.event.workflow_run.updated_at, '2026-12-03')))
     runs-on: ubuntu-22.04
     timeout-minutes: 8
     steps:
@@ -55,7 +32,7 @@ jobs:
           node --test test/audit-rap-targeted.test.mjs test/audit-rap-year-end.test.mjs
           npm run check:data
       - uses: actions/cache/restore@v5
-        if: github.event_name != 'workflow_dispatch' || inputs.mode == 'year-end'
+        if: inputs.mode == 'year-end'
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/rap-closing-state.json
@@ -63,7 +40,7 @@ jobs:
           restore-keys: cgu-rap-closing-v2-
       - name: Registrar estado operacional anterior
         id: closing_before
-        if: github.event_name != 'workflow_dispatch' || inputs.mode == 'year-end'
+        if: inputs.mode == 'year-end'
         env:
           STATE_PATH: ${{ runner.temp }}/rap-closing-state.json
         run: |
@@ -76,7 +53,7 @@ jobs:
         env:
           CGU_API_KEY: ${{ secrets.CGU_API_KEY }}
           RAP_CLOSING_STATE_PATH: ${{ runner.temp }}/rap-closing-state.json
-          RAP_AUDIT_MODE: ${{ inputs.mode || 'year-end' }}
+          RAP_AUDIT_MODE: ${{ inputs.mode }}
         run: |
           set -o pipefail
           case "$RAP_AUDIT_MODE" in

@@ -93,17 +93,19 @@ test('evidencia de inscricao encerra campanha para revisao, sem afirmar saldo',a
 });
 
 
-test('transicao do backfill para auditoria e temporaria, segura e sem cron',async()=>{
+test('campanha RAP encerrada conserva auditoria exclusivamente manual, sem gatilhos automaticos',async()=>{
  const {readFile}=await import('node:fs/promises');
  const workflow=await readFile(new URL('../.github/workflows/diagnosticar-duplicidades-rap.yml',import.meta.url),'utf8');
- assert.match(workflow,/workflow_run:\n\s+workflows: \['Recuperar historico CGU - Observatorio'\]\n\s+types: \[completed\]\n\s+branches: \[main\]/);
- assert.match(workflow,/github\.event\.workflow_run\.conclusion == 'success'/);
- assert.match(workflow,/github\.event\.workflow_run\.head_repository\.full_name == github\.repository/);
- assert.match(workflow,/startsWith\(github\.event\.workflow_run\.updated_at, '2026-12-03'\)/);
- assert.doesNotMatch(workflow,/^\s+schedule:|^\s+- cron:/m);
+ assert.match(workflow,/on:\n  workflow_dispatch:\n/);
+ assert.match(workflow,/options: \[discovery, compare-inscription, year-end\]/);
+ assert.match(workflow,/default: discovery/);
+ assert.doesNotMatch(workflow,/^\s+(?:schedule|push|workflow_run|workflow_call):|^\s+- cron:/m);
+ assert.doesNotMatch(workflow,/github\.event\.workflow_run/);
  assert.match(workflow,/group: observatorio-coleta-cgu/);
  assert.match(workflow,/permissions:\n\s+contents: read/);
  assert.match(workflow,/ref: main\n\s+persist-credentials: false/);
+ assert.match(workflow,/if: inputs\.mode == 'year-end'/);
+ assert.match(workflow,/RAP_AUDIT_MODE: \$\{\{ inputs\.mode \}\}/);
  assert.match(workflow,/steps\.closing_state\.outputs\.changed == 'true'/);
 });
 
