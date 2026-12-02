@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {planHistoricalReviews,prepareHistoricalReview,phaseKey,reviewHistoricalCgu} from '../src/review-cgu-history.mjs';
+import {planHistoricalReviews,prepareHistoricalReview,phaseKey,reviewHistoricalCgu,historicalEmptyCandidates} from '../src/review-cgu-history.mjs';
 import {mergeMonth,emptyMonth,persistWindow,validatePublishedData} from '../src/store.mjs';
 import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -44,4 +44,43 @@ test('reconsulta identica nao regrava dados e cache impede repeticao; mudanca fi
   assert.equal(changed.changedPhases,1);
   assert.equal((await validatePublishedData(root)).months[0].documents[0].cents,101);
  }finally{await rm(root,{recursive:true,force:true})}
+});
+
+const emptyPatch=(date,phase)=>({documents:[],links:[],coverage:{date,phase,complete:true,count:0,invalid:0}});
+const emptyDay=date=>[1,2,3].map(phase=>emptyPatch(date,phase));
+test('A7: sequencias de segunda a sexta atravessam fim de semana, sem presumir feriados ou coberturas parciais',()=>{
+ const days=['2024-01-04','2024-01-05','2024-01-08','2024-01-10','2024-01-13'];
+ const month=mergeMonth(null,'2024-01',days.flatMap(emptyDay),now).data;
+ month.coverage.find(c=>c.date==='2024-01-10'&&c.phase===2).count=1;
+ const map=historicalEmptyCandidates([month],{now});
+ assert.deepEqual([...map],[['2024-01-04',3],['2024-01-05',3],['2024-01-08',3]]);
+ const plan=planHistoricalReviews([month],{now,limit:4});
+ assert.equal(plan.zeroAudit.candidateDays,3);
+ assert.equal(plan.zeroAudit.eligiblePhases,9);
+ assert.equal(plan.selected.filter(t=>t.emptyAudit).length,1);
+ assert.equal(plan.selected.length,4);
+ assert.equal(new Set(plan.selected.map(t=>t.date+'/'+t.phase)).size,4);
+});
+test('A7: reserva nao elimina NE ativa e nao reabre automaticamente incidente nem fim de semana',()=>{
+ const auditMonth=mergeMonth(null,'2024-02',emptyDay('2024-02-01'),now).data;
+ const ns={id:'158459264222026NS000001',date:'2026-11-20',phase:2,cents:50};
+ const next={month:'2026-11',documents:[ns],relations:[{from:ns.id,to:id,cents:50}],coverage:[]};
+ const future=mergeMonth(null,'2026-11',emptyDay('2026-11-26'),new Date('2026-12-20')).data;
+ assert.equal(historicalEmptyCandidates([future],{now:new Date('2026-12-20')}).size,0);
+ const plan=planHistoricalReviews([m,auditMonth,next],{now,limit:2});
+ assert.equal(plan.selected.length,2);assert.ok(plan.selected.some(x=>x.active));assert.ok(plan.selected.some(x=>x.emptyAudit));
+});
+test('A7: vazio revisado pode revelar novo documento; reconsulta identica nao fabrica cobertura nem registro',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'review-empty-'));
+ try{
+  const d='2024-02-01';await persistWindow(root,emptyDay(d),now);
+  const idByPhase={1:'158459264222024NE000021',2:'158459264222024NS000021',3:'158459264222024OB000021'};
+  const result=await reviewHistoricalCgu({root,token:'fake',now,limit:2,statePath:join(root,'state.json'),
+   collect:async(_,phase)=>({documents:[{id:idByPhase[phase],date:d,phase,cents:100}],links:[],coverage:{date:d,phase,complete:true,count:1,invalid:0}})});
+  assert.equal(result.zeroAudit.attempted,1);assert.equal(result.zeroAudit.completed,1);
+  assert.equal(result.zeroAudit.recoveredPhases,1);assert.equal(result.zeroAudit.observedDocuments,1);
+  const {months}=await validatePublishedData(root);
+  assert.equal(months[0].documents.length,2);
+  assert.equal(historicalEmptyCandidates(months,{now}).size,0);
+ }finally{await rm(root,{recursive:true,force:true});}
 });
