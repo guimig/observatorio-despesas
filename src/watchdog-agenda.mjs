@@ -3,6 +3,7 @@
 import {fileURLToPath} from 'node:url';
 import {resolve} from 'node:path';
 import {ENRICHMENT_WORKFLOW,enrichmentAgenda} from './enrichment-agenda.mjs';
+import {readFreshnessState,currentFreshness} from './cgu-freshness-state.mjs';
 export const WATCHED=Object.freeze([
  {file:'coleta-cgu.yml',hours:8,retryHours:2,inputs:{}},
  {file:'backfill-cgu.yml',hours:6,inputs:{intensive:'true'}},
@@ -40,12 +41,31 @@ export function overdueStatus(runs,hours,now=new Date(),{retryHours=hours}={}){
  const eligible=last===0||age>=hours||Boolean(retry);
  return {eligible,reason:last===0?'never_run':age>=hours?'overdue':retry?'retry_failed':'recent',...detail};
 }
-export async function monitorAgenda({token,repository='guimig/observatorio-despesas',now=new Date(),dryRun=false,fetcher=fetch,maxDispatch=3,scope='all'}={}){
+/** Metadado da fonte e independente do sucesso da agenda. Le o checkpoint
+ * existente; sem consulta adicional, escrita ou decisao de disparo. */
+export function describeCguSource(state,{now=new Date()}={}){
+ if(!Number.isFinite(now.getTime()))throw Error('Data de monitoramento invalida');
+ const freshness=currentFreshness(state,{now});
+ const age=state?(now.getTime()-Date.parse(state.checkedAt))/3600000:null;
+ if(age!==null&&age < -1/60)throw Error('Checkpoint no futuro');
+ return {
+  status:freshness.status==='observed'?(freshness.plannedOverdue?'declared_update_overdue':'observed'):'metadata_unavailable',
+  reason:freshness.reason||null,declaredThrough:freshness.declaredThrough,lastDeclaredThrough:state?.lastObserved?.declaredThrough||null,
+  declaredDelayDays:freshness.delayDays,checkedAt:state?.checkedAt||null,
+  checkpointAgeHours:age===null?null:Math.round(Math.max(0,age)*10)/10,
+  checkpointStale:age===null||age>=24
+ };
+}
+export async function monitorAgenda({token,repository='guimig/observatorio-despesas',now=new Date(),dryRun=false,fetcher=fetch,maxDispatch=3,scope='all',readSourceState=readFreshnessState}={}){
  if(repository!=='guimig/observatorio-despesas'||typeof token!=='string'||!token||
    !Number.isSafeInteger(maxDispatch)||maxDispatch<1||maxDispatch>3||!['all','enrichment'].includes(scope))throw Error('Watchdog nao autorizado');
  const base='https://api.github.com/repos/'+repository+'/actions/workflows/';
  const headers={Accept:'application/vnd.github+json',Authorization:'Bearer '+token,'X-GitHub-Api-Version':'2022-11-28'};
  const summary={dryRun,scope,checked:0,dispatched:0,eligible:0,failed:0,workflows:[]};
+ if(scope==='all'){
+  try{summary.cguSource=describeCguSource(await readSourceState(),{now});}
+  catch{summary.cguSource={status:'metadata_unavailable',reason:'checkpoint_invalid_or_unreadable',declaredThrough:null};}
+ }
  for(const target of WATCHED.filter(t=>scope==='all'||t.file===ENRICHMENT_WORKFLOW)){
   let outcome;
   try{
