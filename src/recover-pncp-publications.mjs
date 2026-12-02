@@ -76,6 +76,10 @@ export async function recoverPncpPending({
    return {status:'invalid_reconciliation',changed:false,
      pendingInMonth:plan.pendingInMonth};
  }
+ // A recuperação mensal por checkpoint não pode limpar a fila quando uma
+ // identidade canônica previamente conhecida desapareceu da mesma listagem.
+ if(merged.rejected?.length)return {status:'invalid_reconciliation',changed:false,
+   pendingInMonth:plan.pendingInMonth,reason:merged.rejected[0].reason};
  const next=structuredClone(merged.data);
  const remaining=next.pncpDelta.pendingPublications.filter(x=>
    x.publishedMonth!==plan.month);

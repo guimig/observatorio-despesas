@@ -6,6 +6,7 @@ import {publicNarrativeText} from './public-narrative.mjs';
 import {normalizeProcess} from './procurement.mjs';
 import {MODALITIES} from '../assets/pncp-modalities.js';
 import {NOTICE_FIELDS} from './pncp-record-revisions.mjs';
+import {listingConflict} from './catalog-listing-integrity.mjs';
 
 const MONTH=/^20\d{2}-(0[1-9]|1[0-2])$/;
 const DATE=/^20\d{2}-(0[1-9]|1[0-2])-\d{2}$/;
@@ -107,7 +108,7 @@ const serialize=value=>{
 };
 export function mergeNotices(previous,scans,now=new Date()){
   const before=validateNotices(structuredClone(previous||blankNotices()));
-  const next=structuredClone(before);
+  const next=structuredClone(before),rejected=[];
   for(const scan of scans){
     const {month,modality,status,records=[],skipped=0,httpStatus,closedMonth}=scan;
     if(!MONTH.test(month)||!Object.hasOwn(MODALITIES,modality)||
@@ -116,6 +117,17 @@ export function mergeNotices(previous,scans,now=new Date()){
       throw Error('Lote de modalidades inválido');
     }
     const current=next.coverage.find(c=>c.month===month&&c.modality===Number(modality));
+    if(status==='complete'){
+      const conflict=listingConflict(next.notices,records,r=>r.month===month&&r.modality===Number(modality));
+      if(conflict){
+        rejected.push({month,modality:Number(modality),...conflict});
+        if(conflict.reason==='listing_regression'&&current){
+          next.coverage=next.coverage.filter(c=>c.month!==month||c.modality!==Number(modality));
+          next.coverage.push({month,modality:Number(modality),status:'partial',count:conflict.retained,skipped:current.skipped||0});
+        }
+        continue;
+      }
+    }
     if(current?.status==='complete'&&status!=='complete')continue;
     if(status==='unavailable'&&current?.status==='partial')continue;
     if(status==='partial'&&current?.status==='partial'&&
@@ -149,9 +161,10 @@ export function mergeNotices(previous,scans,now=new Date()){
   next.notices.sort((a,b)=>a.id.localeCompare(b.id));
   next.coverage.sort((a,b)=>a.month.localeCompare(b.month)||a.modality-b.modality);
   validateNotices(next);
-  if(serialize(next)===serialize(before))return {changed:false,data:before};
+  const evidence=rejected.length?{rejected}:{};
+  if(serialize(next)===serialize(before))return {changed:false,data:before,...evidence};
   next.updated_at=now.toISOString();
-  return {changed:true,data:next};
+  return {changed:true,data:next,...evidence};
 }
 /**
  * Inclui publicação individual comprovada sem alegar cobertura mensal completa.

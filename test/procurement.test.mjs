@@ -6,7 +6,7 @@ import {
  paginate,requestPublicJSON,describeCatalogFailure,HttpFailure
 } from '../src/procurement.mjs';
 import {blankProcurement,mergeProcurement,validateProcurement} from '../src/procurement-store.mjs';
-import {scanPncpMonthly} from '../src/collect-procurement.mjs';
+import {scanPncpMonthly,summarizeContractScans} from '../src/collect-procurement.mjs';
 
 const idReitoria=REITORIA_CNPJ+'-2-000001/2026';
 const idCampus=CAMPUS_CNPJ+'-2-000001/2026';
@@ -281,4 +281,38 @@ test('R18: inclusão parcial preserva identidades, campos e vínculos anteriores
  const noAdd=mergeProcurement(base,[{...scan,scopeEvidence:[CAMPUS_CNPJ],records:[old]}]);
  assert.equal(noAdd.changed,false);
  assert.equal(noAdd.data.coverage[0].status,'complete');
+});
+
+test('B1: lote completo vazio, reduzido ou substituído com mesma contagem não apaga contratos',()=>{
+ const a=normalizePncp(fixture()),b=normalizePncp(fixture(REITORIA_CNPJ+'-2-000002/2026'));
+ const c=normalizePncp(fixture(REITORIA_CNPJ+'-2-000003/2026'));
+ const scan={source:'pncp',month:'2026-11',status:'complete',closedMonth:true,records:[a,b]};
+ const base=mergeProcurement(null,[scan]).data;
+ for(const records of [[],[a],[a,c]]){
+  const outcome=mergeProcurement(base,[{...scan,records}]);
+  assert.deepEqual(outcome.data.contracts,base.contracts);
+  assert.deepEqual(outcome.data.coverage[0],{source:'pncp',month:'2026-11',status:'partial',count:2,skipped:0});
+  assert.equal(outcome.rejected[0].reason,'listing_regression');
+  assert.ok(!JSON.stringify(outcome.rejected).includes(a.id));
+  const repeated=mergeProcurement(outcome.data,[{...scan,records}]);
+  assert.equal(repeated.changed,false);
+ }
+ const expanded=mergeProcurement(base,[{...scan,records:[a,b,c]}]);
+ assert.equal(expanded.data.contracts.length,3);assert.equal(expanded.data.coverage[0].status,'complete');
+ assert.equal(expanded.rejected,undefined);
+});
+test('B1: conflito de escopo ou identidade duplicada não substitui lote e outras fontes avançam',()=>{
+ const a=normalizePncp(fixture()),b=normalizeCompras(compra());
+ const pncp={source:'pncp',month:'2026-11',status:'complete',records:[a],closedMonth:true};
+ const compras={source:'compras',month:'2026-11',status:'complete',records:[b],closedMonth:true};
+ const base=mergeProcurement(null,[pncp]).data;
+ for(const [records,reason] of [[[a,a],'listing_duplicate_identity'],[[a,b],'listing_scope_conflict']]){
+  const attempt={...pncp,records};
+  const outcome=mergeProcurement(base,[attempt,compras]);
+  assert.equal(outcome.rejected[0].reason,reason);
+  assert.equal(outcome.data.contracts.length,2);
+  const report=summarizeContractScans([attempt,compras],outcome.rejected);
+  assert.equal(report.status,'partial');assert.equal(report.mergeConflicts,1);
+  assert.equal(report.sources[0].status,'merge_conflict');assert.equal(report.sources[1].status,'complete');
+ }
 });

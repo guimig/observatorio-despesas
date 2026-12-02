@@ -13,13 +13,19 @@ function selectedMonth(){
   }).format(new Date());
   return process.env.PROC_MONTH||now;
 }
-async function reportSourceStatus(scans){
-  const status=scans.every(scan=>scan.status==='complete')?'complete':'partial';
-  const summary={status,sources:scans.map(({source,month,status,httpStatus,failureReason,failureScope,failurePage,scopeResults})=>({
-    source,month,status,...(httpStatus!==undefined?{httpStatus,failureReason,
-      ...(failureScope?{failureScope}:{}),...(failurePage?{failurePage}:{})}:{}),
-    ...(scopeResults?{scopeResults}:{})
-  }))};
+export function summarizeContractScans(scans,rejected=[]){
+  const status=scans.every(scan=>scan.status==='complete')&&!rejected.length?'complete':'partial';
+  return {status,mergeConflicts:rejected.length,sources:scans.map(({source,month,status,httpStatus,failureReason,failureScope,failurePage,scopeResults})=>{
+    const conflict=rejected.find(r=>r.source===source&&r.month===month);
+    return {source,month,status:conflict?'merge_conflict':status,
+      ...(httpStatus!==undefined?{httpStatus,failureReason,
+        ...(failureScope?{failureScope}:{}),...(failurePage?{failurePage}:{})}:{}),
+      ...(scopeResults?{scopeResults}:{}),
+      ...(conflict?{mergeConflict:conflict}:{})};
+  })};
+}
+async function reportSourceStatus(scans,rejected=[]){
+  const summary=summarizeContractScans(scans,rejected),status=summary.status;
   console.log('Estado efetivo das fontes contratuais: '+JSON.stringify(summary));
   if(process.env.GITHUB_OUTPUT)await appendFile(process.env.GITHUB_OUTPUT,'status='+status+'\n');
   if(process.env.GITHUB_STEP_SUMMARY)await appendFile(process.env.GITHUB_STEP_SUMMARY,JSON.stringify(summary)+'\n');
@@ -100,7 +106,7 @@ async function main(){
     }
   }
   const outcome=await writeProcurement(process.cwd(),scans);
-  await reportSourceStatus(scans);
+  await reportSourceStatus(scans,outcome.rejected||[]);
   console.log('Catálogo contratual: '+outcome.data.contracts.length+
     ' registro(s) acumulado(s); arquivo '+(outcome.changed?'alterado':'inalterado')+
     '. Nenhum CPF integral ou resposta bruta publicado.');

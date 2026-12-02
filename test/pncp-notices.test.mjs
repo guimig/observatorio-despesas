@@ -5,7 +5,7 @@ import {blankNotices,validateNotices,mergeNotices} from '../src/pncp-notices-sto
 import {assessNoticeAttribution} from '../assets/procurement-links.js';
 import {MODALITIES} from '../assets/pncp-modalities.js';
 import {HttpFailure,describeCatalogFailure} from '../src/procurement.mjs';
-import {scanNoticeModalities} from '../src/collect-pncp-notices.mjs';
+import {scanNoticeModalities,reconcileNoticeSummary} from '../src/collect-pncp-notices.mjs';
 
 const fixture=(modality=6)=>({
   numeroControlePNCP:'10635424000186-1-000123/2026',numeroCompra:'90024/2026',
@@ -190,4 +190,36 @@ test('R17: sucesso ou erro estrutural interrompe sequência transitória, sem fa
  assert.equal(result.summary.status,'partial');
  assert.ok(!JSON.stringify(result.summary).includes('texto externo privado'));
  assert.equal((await scanNoticeModalities('2026-11',[],{scan:async()=>{throw Error('não chamar')}})).summary.status,'complete');
+});
+
+test('B1: omissão ou substituição de edital reabre modalidade, preserva identidades e outros lotes',()=>{
+ const a=normalizeNotice(fixture(),6);
+ const b=normalizeNotice({...fixture(),numeroControlePNCP:'10635424000186-1-000124/2026'},6);
+ const c=normalizeNotice({...fixture(8),numeroControlePNCP:'10635424000186-1-000125/2026'},8);
+ const d=normalizeNotice({...fixture(),numeroControlePNCP:'10635424000186-1-000126/2026'},6);
+ const scan={month:'2026-11',modality:6,status:'complete',records:[a,b],closedMonth:true};
+ const base=mergeNotices(null,[scan]).data;
+ for(const records of [[],[a],[a,d]]){
+  const outcome=mergeNotices(base,[{...scan,records},{month:'2026-11',modality:8,status:'complete',records:[c],closedMonth:true}]);
+  assert.equal(outcome.data.notices.length,3);assert.deepEqual(outcome.data.notices.filter(n=>n.modality===6),base.notices);
+  assert.deepEqual(outcome.data.coverage.find(x=>x.modality===6),{month:'2026-11',modality:6,status:'partial',count:2,skipped:0});
+  assert.equal(outcome.data.coverage.find(x=>x.modality===8).status,'complete');
+  assert.equal(outcome.rejected[0].reason,'listing_regression');
+  const report=reconcileNoticeSummary({status:'complete',complete:2,attempted:2},outcome.rejected);
+  assert.equal(report.status,'partial');assert.equal(report.complete,1);assert.equal(report.mergeConflicts,1);
+  assert.ok(!JSON.stringify(report).includes(a.id));
+ }
+ const reopened=mergeNotices(base,[{...scan,records:[a]}]);
+ assert.equal(mergeNotices(reopened.data,[{...scan,records:[a]}]).changed,false);
+ const restored=mergeNotices(reopened.data,[{...scan,records:[a,b,d]}]);
+ assert.equal(restored.data.notices.length,3);assert.equal(restored.data.coverage[0].closedMonth,true);
+});
+test('B1: conflito de identidade entre modalidades e duplicatas não alteram catálogo',()=>{
+ const a=normalizeNotice(fixture(),6);
+ const base=mergeNotices(null,[{month:'2026-11',modality:6,status:'complete',records:[a]}]).data;
+ const wrong={...a,modality:8};
+ const cross=mergeNotices(base,[{month:'2026-11',modality:8,status:'complete',records:[wrong]}]);
+ assert.equal(cross.changed,false);assert.equal(cross.rejected[0].reason,'listing_scope_conflict');
+ const dup=mergeNotices(base,[{month:'2026-11',modality:6,status:'complete',records:[a,a]}]);
+ assert.equal(dup.changed,false);assert.equal(dup.rejected[0].reason,'listing_duplicate_identity');
 });
