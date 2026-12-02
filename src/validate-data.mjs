@@ -1,5 +1,6 @@
 import {readFile} from 'node:fs/promises';
 import { validatePublishedData } from './store.mjs';
+import {readFreshnessState} from './cgu-freshness-state.mjs';
 import {validateBudgetHistory} from './budget-history-store.mjs';
 import {readPublicDictionaries} from './siop-public-catalog.mjs';
 import { readProcurement } from './procurement-store.mjs';
@@ -13,6 +14,7 @@ import { auditMonth } from '../assets/quality.js';
 
 try {
   const result = await validatePublishedData(process.cwd());
+  await readFreshnessState(process.cwd());
   await readPublicDictionaries(process.cwd());
   await validateBudgetHistory(process.cwd());
   const procurement = await readProcurement(process.cwd());

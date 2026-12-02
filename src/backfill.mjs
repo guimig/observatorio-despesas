@@ -25,7 +25,7 @@ export function previousMonthInBrazil(now = new Date()) {
 
 export function planHistoricalDays({
   month, existing = null, now = new Date(),
-  batchDays = 3, startDay = 1, recheck = false, dayOffset = 0
+  batchDays = 3, startDay = 1, recheck = false, dayOffset = 0, eligibleDate=()=>true
 } = {}) {
   if (!MONTH.test(month)) throw Error('Competência histórica inválida');
   assertScopeMonth(month);
@@ -52,6 +52,7 @@ export function planHistoricalDays({
   for (let day = startDay; day <= daysInMonth; day++) {
     const value = month + '-' + String(day).padStart(2, '0');
     if (value >= today) break; // Não consultar o dia corrente ou futuro.
+    if(!eligibleDate(value))continue;
     const completed = [1, 2, 3].every(phase => {
       const status = done.get(value)?.get(phase);
       return status?.complete === true && status.invalid === 0;
@@ -82,7 +83,7 @@ export function missingCommitmentYears(months) {
 
 export async function chooseHistoricalMonth({
   requestedMonth='',earliestMonth=FIRST_MONTH,now=new Date(),
-  loadExisting=async()=>null, priorityYears=[], prioritize=false,includeCurrent=false,rotationSlot=null
+  loadExisting=async()=>null, priorityYears=[], prioritize=false,includeCurrent=false,rotationSlot=null,eligibleDate=()=>true
 }={}){
   if(requestedMonth){
     if(!MONTH.test(requestedMonth))throw Error('Competência manual inválida');
@@ -100,7 +101,7 @@ export async function chooseHistoricalMonth({
         const candidate=targetYear+'-'+String(monthNumber).padStart(2,'0');
         if (candidate<earliestMonth || candidate>previous) continue;
         const existing=await loadExisting(candidate);
-        if (planHistoricalDays({month:candidate,existing,now,batchDays:1}).length) return candidate;
+        if (planHistoricalDays({month:candidate,existing,now,batchDays:1,eligibleDate}).length) return candidate;
       }
     }
   }
@@ -109,7 +110,7 @@ export async function chooseHistoricalMonth({
     const candidates=scopeMonths(now,{includeCurrent}).filter(m=>m>=earliestMonth);
     const offset=rotationSlot%Math.max(1,candidates.length);
     for(const candidate of candidates.slice(offset).concat(candidates.slice(0,offset))){
-      if(planHistoricalDays({month:candidate,existing:await loadExisting(candidate),now,batchDays:1}).length)return candidate;
+      if(planHistoricalDays({month:candidate,existing:await loadExisting(candidate),now,batchDays:1,eligibleDate}).length)return candidate;
     }
     return null;
   }
@@ -118,7 +119,7 @@ export async function chooseHistoricalMonth({
     cursor.setUTCMonth(cursor.getUTCMonth()-1)){
     const candidate=cursor.toISOString().slice(0,7);
     const existing=await loadExisting(candidate);
-    if(planHistoricalDays({month:candidate,existing,now,batchDays:1}).length)
+    if(planHistoricalDays({month:candidate,existing,now,batchDays:1,eligibleDate}).length)
       return candidate;
   }
   return null;

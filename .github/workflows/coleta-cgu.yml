@@ -8,6 +8,7 @@ on:
       - 'src/cgu.mjs'
       - 'src/collect-cgu.mjs'
       - 'src/cgu-freshness.mjs'
+      - 'src/cgu-freshness-state.mjs'
       - 'src/cgu-availability.mjs'
       - 'src/store.mjs'
       - '.github/workflows/coleta-cgu.yml'
@@ -60,7 +61,8 @@ jobs:
           npm run check:data
       - name: Consultar atualidade oficial CGU
         id: freshness
-        run: node src/cgu-freshness.mjs
+        if: steps.credential.outputs.enabled == 'true'
+        run: node src/cgu-freshness-state.mjs
       - name: Coleta incremental CGU
         id: collect
         if: steps.credential.outputs.enabled == 'true'
@@ -82,7 +84,7 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
-          git add -- data/manifest.json data/months/
+          git add -- data/manifest.json data/months/ data/operational/cgu-status.json
           if git diff --cached --quiet; then
             echo "JSONs inalterados: nenhum commit necessario."
             echo "changed=false" >> "$GITHUB_OUTPUT"

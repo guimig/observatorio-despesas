@@ -78,7 +78,7 @@ function balanceGeneralQueue(tasks,queue,backlog,maxDays){
 
 /** Reserva temporaria: fechamento de 2024/2025, fase 2 sem listagem completa.
  * Valores invalidos continuam na fila geral; nao confundimos listagem com saldo. */
-export async function closingPriorityDates({months,loadExisting,today,slot,maxDays,excluded=[]}){
+export async function closingPriorityDates({months,loadExisting,today,slot,maxDays,excluded=[],eligibleDate=()=>true}){
  const regularLimit=Math.min(4,Math.floor(maxDays/12)),pools=[];
  for(const y of [2025,2024]){
   const pending=[];
@@ -88,7 +88,7 @@ export async function closingPriorityDates({months,loadExisting,today,slot,maxDa
    const start=month.endsWith('-12')?27:1,end=month.endsWith('-12')?31:15;
    for(let day=start;day<=end;day++){
     const date=month+'-'+String(day).padStart(2,'0');
-    if(date>=today||excluded.includes(date))continue;
+    if(date>=today||excluded.includes(date)||!eligibleDate(date))continue;
     if(!existing?.coverage?.some(c=>c.date===date&&c.phase===2&&c.complete===true))pending.push(date);
    }
   }
@@ -106,7 +106,7 @@ export async function closingPriorityDates({months,loadExisting,today,slot,maxDa
 
 export async function planAdaptiveBackfill({now=new Date(),earliestMonth=FIRST_MONTH,
  loadExisting=async()=>null,priorityYears=[],prioritize=false,slot=Math.floor(now.getTime()/14400000),
- maxDays=BACKFILL_LIMITS.days,priorityDates=[],prioritizeCurrent=false,prioritizeRapClosing=false,balanceHistoricalBacklog=false}={}){
+ maxDays=BACKFILL_LIMITS.days,priorityDates=[],prioritizeCurrent=false,prioritizeRapClosing=false,balanceHistoricalBacklog=false,eligibleDate=()=>true}={}){
  assertScopeMonth(earliestMonth);
  if(!Number.isSafeInteger(slot)||slot<0||!Number.isSafeInteger(maxDays)||maxDays<1||maxDays>HISTORICAL_INTENSIVE_LIMITS.days)
   throw Error('Plano adaptativo invalido');
@@ -114,18 +114,18 @@ export async function planAdaptiveBackfill({now=new Date(),earliestMonth=FIRST_M
  const offset=slot%Math.max(1,months.length),ordered=months.slice(offset).concat(months.slice(0,offset));
  const candidates=[],targeted=[],partialDays=[],nearCompleteDays=[],valueReadyDays=[],missingMonths=[],loaded=[];
  const today=currentDateInBrazil(now);
- const closing=prioritizeRapClosing?await closingPriorityDates({months,loadExisting,today,slot,maxDays,excluded:priorityDates}):{eligible:0,selected:[]};
+ const closing=prioritizeRapClosing?await closingPriorityDates({months,loadExisting,today,slot,maxDays,excluded:priorityDates,eligibleDate}):{eligible:0,selected:[]};
  for(const date of [...new Set([...priorityDates,...closing.selected])]){
   const month=date.slice(0,7),day=Number(date.slice(8,10));
   if(!months.includes(month)||!/^20\d{2}-\d{2}-\d{2}$/.test(date)||date>=today||day<1||day>31)continue;
   const existing=await loadExisting(month);
   const candidate=brazilianDate(date);
-  if(planHistoricalDays({month,existing,now,batchDays:1,startDay:day}).includes(candidate))targeted.push({month,date:candidate});
+  if(planHistoricalDays({month,existing,now,batchDays:1,startDay:day,eligibleDate}).includes(candidate))targeted.push({month,date:candidate});
  }
  for(const month of ordered){
   const existing=await loadExisting(month);
   if(existing)loaded.push(existing);
-  const dates=planHistoricalDays({month,existing,now,batchDays:7,dayOffset:slot});
+  const dates=planHistoricalDays({month,existing,now,batchDays:7,dayOffset:slot,eligibleDate});
   if(!dates.length)continue;
   candidates.push({month,dates,priority:priorityYears.includes(month.slice(0,4))});
   if(!existing){
@@ -134,7 +134,7 @@ export async function planAdaptiveBackfill({now=new Date(),earliestMonth=FIRST_M
   }
   const statuses=new Map();
   for(const status of existing.coverage){
-   if(status.date>=today)continue;
+   if(status.date>=today||!eligibleDate(status.date))continue;
    const complete=status.complete===true&&status.invalid===0;
    statuses.set(status.date,(statuses.get(status.date)||0)+Number(complete));
   }
@@ -166,7 +166,7 @@ export async function planAdaptiveBackfill({now=new Date(),earliestMonth=FIRST_M
  const current=today.slice(0,7),recent=[];
  if(prioritizeCurrent&&months.includes(current)){
   const existing=await loadExisting(current);
-  const dates=planHistoricalDays({month:current,existing,now,batchDays:3,dayOffset:slot});
+  const dates=planHistoricalDays({month:current,existing,now,batchDays:3,dayOffset:slot,eligibleDate});
   recent.push(...dates.map(date=>({month:current,date})));
  }
  const tasks=[],seen=new Set();
