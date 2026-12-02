@@ -104,7 +104,7 @@ export function compareEvidenceSnapshots(before,after,{now,eligibleBefore=new Se
  const years=setOf([...a.completeDays,...b.completeDays].map(d=>d.slice(0,4)));
  return {scope:'same_closed_day_reference',coverage:{days:sets(a.completeDays,b.completeDays),
   phases:sets(a.completePhases,b.completePhases),byYear:Object.fromEntries([...years].sort().map(y=>[y,
-    sets(setOf([...a.completeDays].filter(d=>d.startsWith(y))),setOf([...b.completeDays].filter(d=>d.startsWith(y)))))},
+    sets(setOf([...a.completeDays].filter(d=>d.startsWith(y))),setOf([...b.completeDays].filter(d=>d.startsWith(y))))]))},
   documents:documentTransitions(indexDocs(before.months),indexDocs(after.months)),
   relations:pairTransitions(before.months,after.months),ndEligible:sets(eligibleBefore,eligibleAfter),
   pncp:{contracts:contractTransitions(before.contracts,after.contracts),
