@@ -20,3 +20,9 @@ A listagem por data/fase, mesmo terminada com página vazia, não comprova retif
 - A8: homologação integrada, documentação, monitorar recuperação real antes de afirmar normalização.
 
 Próxima etapa: A2, seguida de A3/A4. Nenhum resultado de coleta nova é inferido a partir da execução de CI.
+
+## A2 — monitor diagnóstico (02/12/2026)
+
+R19 (#293) e A1 (#294) integrados. A documentação Swagger da CGU lista endpoints documentais, sem recurso de atualidade identificado na seção Despesas Públicas. A fonte de metadados adotada é a linha de despesas diárias da página oficial; orçamento, emendas, data prevista e carga em processamento não substituem a data declarada. O adaptador valida uma única linha, data civil, periodicidade e responsável, limita tamanho e tempo de resposta e não segue redirecionamentos nem usa credencial. Falhas retornam desconhecido e não modificam o acervo. O workflow incremental imprime somente metadados e contagens; neste estágio não condiciona coleta nem altera cobertura.
+
+Homologação: CI com fixtures sintéticas; verificar em log real do workflow se a página HTML acessível ao runner contém a linha esperada. Metadado geral não comprova sincronismo do endpoint por UG/fase. A3 deverá incorporar estados conservadores, não tratar automaticamente a data geral como certificado de completude, manter informação durável de pendências e distinguir dia corrente. A2 ainda não persiste última observação nem exibe aviso público. Reversão: revert do PR. Próxima etapa: confirmar CI e observação real; A3/A4 com estado persistente, reavaliação a partir de 26/11 e cobertura efetiva.
