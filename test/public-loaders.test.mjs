@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {singleFlight,settleInBatches} from '../assets/public-loaders.js';
+import {singleFlight,settleInBatches,summarizeObservationOwners} from '../assets/public-loaders.js';
 test('F1 chamadas concorrentes aguardam o mesmo carregamento e revisão posterior é possível',async()=>{
  let calls=0,finish;
  const load=singleFlight(()=>{calls++;return new Promise(resolve=>{finish=resolve;});});
@@ -25,4 +25,18 @@ test('F1 lotes mantêm ordem, limitam concorrência e preservam falhas',async()=
  assert.deepEqual(results.filter(x=>x.status==='fulfilled').map(x=>x.value),[0,1,3,4,5,6,8]);
  assert.deepEqual(await settleInBatches([],()=>{throw Error('não chamar');}),[]);
  await assert.rejects(settleInBatches([1],()=>1,0));
+});
+
+
+test('G3 distingue origens ausentes, fora do manifesto, documento incompatível e recuperação posterior',()=>{
+ const id='158459000012026NE000001';
+ const obs=(ownerDate)=>({id,ownerDate});
+ const month={commitmentObservations:[obs('2026-01-01'),obs('2026-01-01'),obs('2026-02-01'),obs('2026-03-01'),obs('2026-04-01')]};
+ const source=date=>({documents:[{id,date,phase:1}]});
+ const cache=new Map([['2026-03',source('2026-03-02')],['2026-04',source('2026-04-01')]]);
+ const manifest=['2026-01','2026-03','2026-04','2026-05'];
+ assert.deepEqual(summarizeObservationOwners([month],cache,manifest),{unresolved:4,missingPublishedMonths:1,unpublishedMonths:1,missingDocument:1});
+ cache.set('2026-01',source('2026-01-01'));
+ assert.deepEqual(summarizeObservationOwners([month],cache,manifest),{unresolved:2,missingPublishedMonths:0,unpublishedMonths:1,missingDocument:1});
+ assert.deepEqual(summarizeObservationOwners([{documents:[]}],cache,manifest),{unresolved:0,missingPublishedMonths:0,unpublishedMonths:0,missingDocument:0});
 });

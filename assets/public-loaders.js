@@ -18,3 +18,18 @@ export async function settleInBatches(values,load,limit=4){
  }
  return result;
 }
+
+/** Reaparições CGU podem referenciar o documento canônico de outro mês.
+ * A falha de carregamento não prova ausência de origem; sem novo cache persistente. */
+export function summarizeObservationOwners(months,cache,manifestMonths){
+ const published=new Set(manifestMonths),missingPublished=new Set(),unpublished=new Set(),owners=new Map();
+ let unresolved=0,missingDocument=0;
+ for(const month of months)for(const o of month.commitmentObservations||[]){
+  const key=o.ownerDate.slice(0,7),source=cache.get(key);
+  if(!published.has(key)){unpublished.add(key);unresolved++;continue;}
+  if(!source){missingPublished.add(key);unresolved++;continue;}
+  if(!owners.has(key))owners.set(key,new Set(source.documents.filter(d=>d.phase===1).map(d=>d.id+'|'+d.date)));
+  if(!owners.get(key).has(o.id+'|'+o.ownerDate)){missingDocument++;unresolved++;}
+ }
+ return {unresolved,missingPublishedMonths:missingPublished.size,unpublishedMonths:unpublished.size,missingDocument};
+}

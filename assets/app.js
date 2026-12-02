@@ -20,7 +20,7 @@ import {matchesDocumentBudgetScope} from './budget-crosswalk.js';
 import {createNdPilotSession} from './nd-pilot.js';
 import {renderNdPilotView} from './nd-pilot-panel.js';
 import {loadCoverageIndex} from './coverage-panel.js';
-import {singleFlight,settleInBatches} from './public-loaders.js';
+import {singleFlight,settleInBatches,summarizeObservationOwners} from './public-loaders.js';
 const $ = id => document.getElementById(id);
 const fmtMoney = cents => Number.isSafeInteger(cents)
   ? new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100)
@@ -2012,23 +2012,29 @@ async function loadMonth(month) {
   } finally {
     state.loadingMonth = false;
     setPeriodBusy(false);
-    if (state.data) {$('export-button').disabled = !filteredDocuments().length;renderNdPilotCurrent();}
+    if (state.data) {updateScope();$('export-button').disabled = !filteredDocuments().length;renderNdPilotCurrent();}
   }
 }
 function updateScope() {
   const months = state.historyYear ? availableMonths(state.historyYear) : [];
   const loaded = months.filter(month => cache.has(month)).length;
   const scope = state.historyYear === 'all' ? 'Todos os anos' : state.historyYear;
-  $('scope-status').textContent = scope
-    ? scope + ' · ' + fmtCount(loaded) + ' de ' + fmtCount(months.length) + ' meses publicados carregados' +
-      (state.loadingHistory ? ' · Carregando…' : loaded < months.length ? ' · Alguns meses indisponíveis' : '')
-    : '';
-  $('scope-status').hidden = !scope;
+  const selected=scope?months.map(month=>cache.get(month)).filter(Boolean):[state.data].filter(Boolean);
+  const owners=summarizeObservationOwners(selected,cache,state.manifest.months);
+  const busy=state.loadingHistory||state.loadingMonth;
+  const warnings=[];
+  if(owners.unresolved)warnings.push(fmtCount(owners.unresolved)+' reaparição(ões) de NE sem origem localizada no acervo carregado');
+  if(owners.missingPublishedMonths)warnings.push(fmtCount(owners.missingPublishedMonths)+' competência(s) de origem ainda não carregada(s)');
+  if(owners.unpublishedMonths)warnings.push(fmtCount(owners.unpublishedMonths)+' competência(s) de origem fora do manifesto');
+  if(owners.missingDocument)warnings.push(fmtCount(owners.missingDocument)+' reaparição(ões) sem documento correspondente no arquivo de origem carregado');
+  const period=scope?scope+' · '+fmtCount(loaded)+' de '+fmtCount(months.length)+' meses publicados carregados'+(state.loadingHistory?' · Carregando…':loaded<months.length?' · Alguns meses indisponíveis':''):'';
+  $('scope-status').textContent=[period,...warnings].filter(Boolean).join(' · ');
+  $('scope-status').hidden=!scope&&!warnings.length;
   $('coverage-chip').hidden = Boolean(scope);
   $('updated').hidden = Boolean(scope);
   $('current-day-note').hidden = Boolean(scope) || state.month !==
     new Intl.DateTimeFormat('en-CA', {timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit'}).format(new Date());
-  $('history-retry').hidden = !scope || state.loadingHistory || loaded === months.length;
+  $('history-retry').hidden = busy || (!owners.missingPublishedMonths && (!scope || loaded === months.length));
 }
 async function searchHistory(year) {
   if (state.loadingHistory || state.loadingMonth || !state.data) return;
@@ -2119,7 +2125,11 @@ function initEvents() {
     if (event.target.value === 'all') searchHistory($('year-select').value);
     else changePeriod(event.target.value);
   });
-  $('history-retry').addEventListener('click', () => searchHistory(state.historyYear));
+  $('history-retry').addEventListener('click', () => {
+    if(state.loadingHistory||state.loadingMonth)return;
+    if(state.historyYear)searchHistory(state.historyYear);
+    else if(state.month)changePeriod(state.month);
+  });
   for (const link of document.querySelectorAll('a[href^="#"]')) {
     const route = link.hash.slice(1);
     if (!Object.hasOwn(views, route)) continue;
