@@ -6,7 +6,8 @@ import {readFourFrontsInputs,auditFourFronts} from './audit-four-fronts.mjs';
 import {validateBudgetHistory} from './budget-history-store.mjs';
 import {closedDaysInMonth} from '../assets/quality.js';
 import {documentNature,itemNatureCatalogStatus} from '../assets/budget-classification.js';
-import {inScopeNe} from './collection-scope.mjs';
+import {inScopeNe,inScopeMonth,closedCatalogCoverage} from './collection-scope.mjs';
+import {MODALITIES} from '../assets/pncp-modalities.js';
 import {validDay} from './operational-state.mjs';
 
 const inc=(o,k)=>{o[k]=(o[k]||0)+1;};
@@ -68,15 +69,42 @@ function documentTransitions(before,after){
  }
  return {...delta,ndByPhase,checkedByPhase,catalog,changes};
 }
-function pairTransitions(before,after){
+function pairPhase(index,id){
+ const rows=index.get(id);
+ return rows?.length===1&&[2,3].includes(rows[0].doc.phase)?String(rows[0].doc.phase):'other_or_ambiguous';
+}
+function knownOrigin(index,id){
+ const rows=index.get(id);
+ return inScopeNe(id)&&rows?.length===1&&rows[0].doc.phase===1;
+}
+function pairTransitions(before,after,beforeIndex,afterIndex){
  const a=uniqueMap(before.flatMap(m=>m.relations),r=>r.from+'/'+r.to),b=uniqueMap(after.flatMap(m=>m.relations),r=>r.from+'/'+r.to);
- const out={...mapDelta(a,b),changedCents:0,componentsFirstObserved:0,componentsLost:0,componentsChanged:0};
+ const byPhase=Object.fromEntries(['2','3','other_or_ambiguous'].map(p=>[p,
+  {before:0,after:0,added:0,removed:0,addedWithKnownOrigin:0,reclassifiedIn:0,reclassifiedOut:0}]));
+ const out={...mapDelta(a,b),changedCents:0,componentsFirstObserved:0,componentsLost:0,componentsChanged:0,
+  commonPhaseReclassified:0,byPhase};
+ for(const [key,v] of a){
+  const p=pairPhase(beforeIndex,v.from);byPhase[p].before++;
+  if(!b.has(key))byPhase[p].removed++;
+ }
+ for(const [key,w] of b){
+  const p=pairPhase(afterIndex,w.from);byPhase[p].after++;
+  if(!a.has(key)){
+   byPhase[p].added++;
+   if(knownOrigin(afterIndex,w.to))byPhase[p].addedWithKnownOrigin++;
+  }
+ }
  for(const [key,v] of a)if(b.has(key)){
-  const w=b.get(key);
+  const w=b.get(key),p=pairPhase(beforeIndex,v.from),q=pairPhase(afterIndex,w.from);
+  if(p!==q){out.commonPhaseReclassified++;byPhase[p].reclassifiedOut++;byPhase[q].reclassifiedIn++;}
   if(v.cents!==w.cents)out.changedCents++;
   if(!v.impactComponents&&w.impactComponents)out.componentsFirstObserved++;
   else if(v.impactComponents&&!w.impactComponents)out.componentsLost++;
   else if(!equal(v.impactComponents,w.impactComponents))out.componentsChanged++;
+ }
+ for(const group of Object.values(byPhase)){
+  if(group.before+group.added-group.removed+group.reclassifiedIn-group.reclassifiedOut!==group.after)
+   throw Error('Conservacao de pares por fase divergente');
  }
  return out;
 }
@@ -99,18 +127,59 @@ function contractTransitions(before,after){
  }
  return {...mapDelta(a,b),transitions};
 }
+function checkpointState(row){
+ if(!row)return 'not_observed';
+ if(row.status!=='complete')return row.status;
+ if(!closedCatalogCoverage(row))return 'complete_unclosed';
+ return row.count===0?'closed_complete_empty':'closed_complete_nonempty';
+}
+function checkpointCounts(a,b){
+ const stateTotals=map=>{
+  const out={};for(const r of map.values())inc(out,checkpointState(r));return out;
+ };
+ const states={};let countChanges=0;
+ for(const key of setOf([...a.keys(),...b.keys()])){
+  const x=a.get(key),y=b.get(key),s=checkpointState(x),t=checkpointState(y);
+  if(s!==t)inc(states,s+'>'+t);
+  if(Number.isSafeInteger(x?.count)&&Number.isSafeInteger(y?.count)&&x.count!==y.count)countChanges++;
+ }
+ const closed=map=>setOf([...map].filter(([,r])=>closedCatalogCoverage(r)).map(([key])=>key));
+ const empty=map=>setOf([...map].filter(([,r])=>checkpointState(r)==='closed_complete_empty').map(([key])=>key));
+ return {...mapDelta(a,b),beforeStates:stateTotals(a),afterStates:stateTotals(b),transitions:states,
+  closedComplete:sets(closed(a),closed(b)),confirmedClosedEmpty:sets(empty(a),empty(b)),countChanges};
+}
+/** Compara checkpoints observados, não equipara ausência de registro a zero.
+ * O estado da consulta não comprova recuperação de novas identidades. */
+function catalogCheckpointTransitions(before,after,kind){
+ if(!Array.isArray(before)||!Array.isArray(after))return {available:false};
+ const valid=r=>r&&inScopeMonth(r.month)&&
+  (kind==='source'?['pncp','compras'].includes(r.source):
+   Number.isSafeInteger(r.modality)&&Object.hasOwn(MODALITIES,r.modality))&&
+  ['complete','partial','unavailable'].includes(r.status)&&
+  (r.closedMonth===undefined||(r.closedMonth===true&&r.status==='complete'))&&
+  (r.status!=='complete'||(Number.isSafeInteger(r.count)&&r.count>=0&&(r.skipped||0)===0));
+ if(!before.every(valid)||!after.every(valid))throw Error('Checkpoint contratual invalido');
+ const index=rows=>uniqueMap(rows,r=>r.month+'/'+r[kind]);
+ const a=index(before),b=index(after),out={available:true,...checkpointCounts(a,b)};
+ if(kind==='source')out.bySource=Object.fromEntries(['pncp','compras'].map(source=>[source,
+  checkpointCounts(index(before.filter(r=>r.source===source)),index(after.filter(r=>r.source===source)))]));
+ return out;
+}
 export function compareEvidenceSnapshots(before,after,{now,eligibleBefore=new Set(),eligibleAfter=new Set()}={}){
  const a=coverage(before.months,now),b=coverage(after.months,now);
  const years=setOf([...a.completeDays,...b.completeDays].map(d=>d.slice(0,4)));
+ const beforeIndex=indexDocs(before.months),afterIndex=indexDocs(after.months);
  return {scope:'same_closed_day_reference',coverage:{days:sets(a.completeDays,b.completeDays),
   phases:sets(a.completePhases,b.completePhases),byYear:Object.fromEntries([...years].sort().map(y=>[y,
     sets(setOf([...a.completeDays].filter(d=>d.startsWith(y))),setOf([...b.completeDays].filter(d=>d.startsWith(y))))]))},
-  documents:documentTransitions(indexDocs(before.months),indexDocs(after.months)),
-  relations:pairTransitions(before.months,after.months),ndEligible:sets(eligibleBefore,eligibleAfter),
+  documents:documentTransitions(beforeIndex,afterIndex),
+  relations:pairTransitions(before.months,after.months,beforeIndex,afterIndex),ndEligible:sets(eligibleBefore,eligibleAfter),
   pncp:{contracts:contractTransitions(before.contracts,after.contracts),
    notices:mapDelta(uniqueMap(before.notices,n=>n.pncpId),uniqueMap(after.notices,n=>n.pncpId)),
    atas:mapDelta(uniqueMap(before.atas,n=>n.id),uniqueMap(after.atas,n=>n.id)),
-   items:resultTransitions(before.tender,after.tender)}};
+   items:resultTransitions(before.tender,after.tender),
+   monthlyCoverage:{contracts:catalogCheckpointTransitions(before.contractCoverage,after.contractCoverage,'source'),
+    notices:catalogCheckpointTransitions(before.noticeCoverage,after.noticeCoverage,'modality')}}};
 }
 function summary(r){
  return {financial:r.financial,contractual:r.contractual,nd:{eligible:r.ndPilot.eligible||0,items:r.ndPilot.items||0,commitments:r.ndPilot.commitments||0,
