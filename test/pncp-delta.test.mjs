@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {REITORIA_CNPJ,CAMPUS_CNPJ,normalizePncp} from '../src/procurement.mjs';
+import {REITORIA_CNPJ,CAMPUS_CNPJ,normalizePncp,HttpFailure,CatalogScanFailure} from '../src/procurement.mjs';
 import {blankProcurement,mergeProcurement,validateProcurement}
  from '../src/procurement-store.mjs';
 import {planPncpDelta,pncpDeltaUrl,scanPncpDelta,applyPncpDelta}
  from '../src/pncp-delta.mjs';
-import {updatePncpDelta} from '../src/collect-pncp-delta.mjs';
+import {updatePncpDelta,describePncpDeltaFailure} from '../src/collect-pncp-delta.mjs';
 
 const now=new Date('2026-11-23T16:00:00Z');
 const ifcId=REITORIA_CNPJ+'-2-000123/2026';
@@ -220,4 +220,31 @@ test('falha na segunda fonte preserva integralmente arquivo e checkpoint',async(
    }));
    assert.equal(await readFile(path,'utf8'),original);
  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+
+test('I5: diagnostico delta distingue transporte timeout HTTP e JSON sem divulgar excecao',async()=>{
+ const cases=[
+   [new HttpFailure(0,'transport'),'transport',0,'transport'],
+   [new HttpFailure(0,'timeout_or_abort'),'timeout_or_abort',0,'timeout_or_abort'],
+   [new HttpFailure(429),'http_429',429,'http'],
+   [new CatalogScanFailure('invalid_json','CPF 123.456.789-00 segredo'),'invalid_json',0,'invalid_json']
+ ];
+ for(const [error,code,httpStatus,failureReason] of cases){
+   let requests=0;
+   await assert.rejects(scanPncpDelta('2026-11-20','2026-11-22',REITORIA_CNPJ,{
+     fetcher:async()=>{
+       if(++requests===1)return pages([row(ifcId,REITORIA_CNPJ)],2,2);
+       throw error;
+     }
+   }),e=>{
+     const result=describePncpDeltaFailure(e);
+     assert.deepEqual(result,{code,httpStatus,failureReason,failureScope:'reitoria',failurePage:2});
+     assert.equal(JSON.stringify(result).includes('segredo'),false);
+     return true;
+   });
+   assert.equal(requests,2);
+ }
+ assert.deepEqual(describePncpDeltaFailure(Object.assign(new Error('segredo'),{code:'pagination_limit'})),{code:'pagination_limit'});
+ assert.deepEqual(describePncpDeltaFailure(new Error('segredo')),{code:'network_or_schema_failure'});
 });
