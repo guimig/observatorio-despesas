@@ -104,3 +104,22 @@ test('papel candidato do CNPJ permanece separado do papel confirmado',()=>{
  assert.equal(validateParticipants({schema_version:1,checks:[first]}).checks.length,1);
  assert.strictEqual(mergeParticipantCheck(first,ata.id,[],'2026-11-28',{operational:true,candidates:[2]}),first);
 });
+
+test('B2: reconsulta de participantes não apaga papel confirmado ou candidato',()=>{
+ const old=mergeParticipantCheck(null,ata.id,[1],'2026-10-01',{operational:true,candidates:[2]});
+ for(const [roles,candidates] of [[[],[2]],[[1],[]],[[1],[3]]])
+  assert.throws(()=>mergeParticipantCheck(old,ata.id,roles,'2026-12-02',{operational:true,candidates}),{code:'ARP_ROLE_CONFLICT'});
+ assert.deepEqual(old.campusRoles,[1]);assert.deepEqual(old.candidateRoles,[2]);
+ const stronger=mergeParticipantCheck(old,ata.id,[1,2],'2026-12-02',{operational:true,candidates:[]});
+ assert.deepEqual(stronger.campusRoles,[1,2]);assert.deepEqual(stronger.candidateRoles,[]);
+});
+test('B2: metadado explícito inválido ou parte sem identidade/papel reconhecido não vira ausência',()=>{
+ for(const input of [
+  {data:[],totalPaginas:null,totalRegistros:0},
+  {data:[],totalPaginas:0,totalRegistros:false},
+  {data:[{tipoParteEnvolvida:{id:2}}],totalPaginas:1,totalRegistros:1},
+  {data:[{tipoParteEnvolvida:{id:999},orgao:{cnpj:'10635424000348'}}],totalPaginas:1,totalRegistros:1}
+ ])assert.throws(()=>normalizeParticipants(input));
+ assert.equal(normalizeParticipants({dados:[],totalPaginas:0}).checkedComplete,true);
+ assert.deepEqual(normalizeParticipants([{tipoParteEnvolvida:{id:2},orgao:{cnpj:'10635424000348'}}]).candidateRoles,[2]);
+});

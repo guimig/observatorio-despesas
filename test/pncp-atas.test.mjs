@@ -80,3 +80,16 @@ test('reconsulta identica preserva JSON e checkpoint operacional evita repeticao
  const ata=normalizeAta({sequencialAta:1,numeroAtaRegistroPreco:'1/2026'},id);
  assert.equal(mergeAtas(first,[{procurementId:id,atas:[ata]}],now).atas.length,1);
 });
+
+test('B2: armazenamento de atas não aceita desaparecimento nem substituição de sequencial',()=>{
+ const first=normalizeAta({sequencialAta:1,numeroAtaRegistroPreco:'1/2026'},id);
+ const second=normalizeAta({sequencialAta:2,numeroAtaRegistroPreco:'2/2026'},id);
+ const third=normalizeAta({sequencialAta:3,numeroAtaRegistroPreco:'3/2026'},id);
+ const original=mergeAtas(emptyAtas(),[{procurementId:id,atas:[first,second]}],new Date('2026-11-20'));
+ for(const atas of [[],[first],[first,third],[first,first]])
+  assert.throws(()=>mergeAtas(original,[{procurementId:id,atas}],new Date('2026-12-02')),{code:'ARP_LISTING_CONFLICT'});
+ assert.equal(original.atas.length,2);assert.equal(original.checks[0].checkedAt,'2026-11-20');
+ const cancelled={...first,cancelled:true,cancelledAt:'2026-11-30'};
+ const next=mergeAtas(original,[{procurementId:id,atas:[cancelled,second,third]}],new Date('2026-12-02'));
+ assert.equal(next.atas.length,3);assert.equal(next.atas[0].cancelled,true);
+});

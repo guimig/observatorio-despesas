@@ -18,12 +18,20 @@ export function participantsUrl(ata){
  if(!Number.isSafeInteger(ata?.sequence)||ata.sequence<1)throw Error('Ata invalida');
  return ataUrl(ata.procurementId)+'/'+ata.sequence+'/partesenvolvidas';
 }
+const envelopeCount=(body,key,fallback)=>{
+ if(!Object.hasOwn(body,key))return fallback;
+ const raw=body[key];
+ if(typeof raw!=='number'&&!(typeof raw==='string'&&/^\d+$/.test(raw)))throw Error('Contagem de partes invalida');
+ const value=Number(raw);
+ if(!Number.isSafeInteger(value)||value<0)throw Error('Contagem de partes invalida');
+ return value;
+};
 export function normalizeParticipants(body){
  const rows=Array.isArray(body)?body:Array.isArray(body?.data)?body.data:
   Array.isArray(body?.dados)?body.dados:null;
  if(!rows)throw Error('Resposta de partes invalida');
  if(!Array.isArray(body)){
-  const pages=Number(body.totalPaginas??1),total=Number(body.totalRegistros??rows.length);
+  const pages=envelopeCount(body,'totalPaginas',1),total=envelopeCount(body,'totalRegistros',rows.length);
   if(!((pages===0&&total===0&&rows.length===0)||
        (pages===1&&total===rows.length)))throw Error('Partes paginadas: nao gravar resultado parcial');
  }
@@ -38,6 +46,10 @@ export function normalizeParticipants(body){
   const role=Number(row?.tipoParteEnvolvida?.id??row?.tipoParteEnvolvidaId);
   const cnpj=String(row?.orgao?.cnpj??row?.cnpj??'').replace(/\D/g,'');
   const unit=String(row?.unidade?.codigo??row?.codigoUnidadeCompradora??'').trim();
+  // Sem papel reconhecido e CNPJ institucional legível, não há fundamento
+  // para certificar ausência de correspondência. A unidade pode estar ausente
+  // e ainda permitir um candidato estrito por CNPJ.
+  if(!validRole.has(role)||!/^\d{14}$/.test(cnpj))throw Error('Identidade ou papel de parte nao reconhecido');
   if(row?.tipoParteEnvolvida&&typeof row.tipoParteEnvolvida==='object')shape.roleObject++;
   if(row?.tipoParteEnvolvidaId!==undefined)shape.roleScalar++;
   if(row?.orgao&&typeof row.orgao==='object')shape.orgaoObject++;

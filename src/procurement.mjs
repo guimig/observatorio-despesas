@@ -97,7 +97,7 @@ export function comprasUrl(orgao,month,page=1){
 const FAILURE_REASONS=new Set([
   'http','transport','timeout_or_abort','invalid_json','invalid_envelope','invalid_page_count',
   'page_count_changed','empty_page','duplicate_page','page_limit','record_count_mismatch',
-  'invalid_record_count','record_count_changed','unconfirmed_uasg','conflicting_identity',
+  'invalid_record_count','record_count_changed','record_count_presence_changed','duplicate_identity','unconfirmed_uasg','conflicting_identity',
   'unexpected_error'
 ]);
 const FAILURE_SCOPES=new Set(['campus','reitoria','uasg','contracts']);
@@ -234,8 +234,8 @@ function pages(body,envelopeFields=['data','dados','resultado']){
   return {rows,total};
 }
 export async function paginate(makeUrl,{fetcher=requestPublicJSON,maxPages=15,verifyRecordTotal=false,pncpNotices=false}={}){
-  const limit=intRange(maxPages,15,pncpNotices?50:40),collected=[],seen=new Set();
-  let total=null,expectedRecords=null;
+  const limit=intRange(maxPages,15,pncpNotices?50:40),collected=[],seen=new Set(),seenPncpIds=new Set();
+  let total=null,expectedRecords=null,declaredCount=null;
   for(let page=1;page<=limit;page++){
     try{
       const body=await fetcher(makeUrl(page));
@@ -245,7 +245,13 @@ export async function paginate(makeUrl,{fetcher=requestPublicJSON,maxPages=15,ve
       // O lote inteiro é descartado se exceder o teto. Não gastar as demais
       // requisições quando a primeira resposta já demonstra que não há fechamento.
       if(total>limit)throw failure('page_limit','Paginação incompleta: limite excedido');
-      if(verifyRecordTotal&&Object.hasOwn(body,'totalRegistros')){
+      const hasCount=Object.hasOwn(body,'totalRegistros');
+      if(verifyRecordTotal){
+        if(declaredCount!==null&&declaredCount!==hasCount)
+          throw failure('record_count_presence_changed','Presença de total de registros mudou durante a consulta');
+        declaredCount=hasCount;
+      }
+      if(verifyRecordTotal&&hasCount){
         const declared=countValue(body.totalRegistros);
         if(declared===null)throw failure('invalid_record_count','Total de registros inválido');
         if(expectedRecords!==null&&declared!==expectedRecords)
@@ -262,6 +268,15 @@ export async function paginate(makeUrl,{fetcher=requestPublicJSON,maxPages=15,ve
         row?.numeroContrato??''));
       if(seen.has(signature))throw failure('duplicate_page','Página duplicada');
       seen.add(signature);
+      // PNCP possui identidade oficial por registro. A contagem bruta pode
+      // coincidir mesmo com sobreposição entre páginas; não deduplicar para
+      // declarar completude. Compras.gov não usa esta chave.
+      if(verifyRecordTotal)for(const row of p.rows){
+        const id=row?.numeroControlePNCP;
+        if(typeof id!=='string'||!PNCP_ID.test(id))continue;
+        if(seenPncpIds.has(id))throw failure('duplicate_identity','Identidade PNCP repetida na paginação');
+        seenPncpIds.add(id);
+      }
       collected.push(...p.rows);
       if(expectedRecords!==null&&(collected.length>expectedRecords||
         (page===total&&collected.length!==expectedRecords)))
@@ -292,7 +307,7 @@ export async function scanPncpScope(month,org,{fetcher=requestPublicJSON,maxPage
 export async function scanPncp(month,{fetcher=requestPublicJSON,maxPages=15}={}){
   const records=[];let skipped=0;
   for(const org of [CAMPUS_CNPJ,REITORIA_CNPJ]){
-    const batch=await scanPncpScope(month,org,{fetcher,maxPages});
+    const batch=await scanPncpScope(month,org,{fetcher,maxPages,requireOrgMatch:true});
     records.push(...batch.records);skipped+=batch.skipped;
   }
   const unique=new Map();

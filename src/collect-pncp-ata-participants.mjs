@@ -37,6 +37,12 @@ export const participationKey=check=>stateKey(['arp-participation-v1',check.ataI
 export function mergeParticipantCheck(old,ataId,roles,today,{operational=false,candidates}={}){
  const campusRoles=[...new Set(roles)].sort((a,b)=>a-b);
  const candidateRoles=candidates===undefined?old?.candidateRoles:[...new Set(candidates)].sort((a,b)=>a-b);
+ // Ausência em uma reconsulta não comprova alteração da participação.
+ // Um candidato pode passar a confirmado para o mesmo papel somente quando
+ // o próprio normalizador fornecer a evidência de confirmação.
+ if(old?.campusRoles.some(role=>!campusRoles.includes(role))||
+    old?.candidateRoles?.some(role=>!candidateRoles?.includes(role)&&!campusRoles.includes(role)))
+  throw Object.assign(Error('Papel ARP previamente observado ausente'),{code:'ARP_ROLE_CONFLICT'});
  if(operational&&old&&JSON.stringify([...old.campusRoles].sort((a,b)=>a-b))===JSON.stringify(campusRoles)&&JSON.stringify(old.candidateRoles)===JSON.stringify(candidateRoles))return old;
  return {ataId,checkedAt:today,campusRoles,...(candidateRoles!==undefined?{candidateRoles}:{})};
 }
@@ -94,8 +100,8 @@ async function main(){
    success++;if(result.campusRoles.length)confirmed++;
    if(result.candidateRoles.length)candidate++;
    for(const [key,value] of Object.entries(result.shape))shapeTotals[key]=(shapeTotals[key]||0)+value;
-  }catch(e){failed++;console.warn('Consulta de participantes indisponivel para '+ata.id+' ('+
-   (e.status?'HTTP '+e.status:'formato')+'); sem inferencia de participacao.')}
+  }catch(e){failed++;console.warn('Consulta de participantes não incorporada ('+
+   (e.code==='ARP_ROLE_CONFLICT'?'previous_evidence_conflict':Number.isInteger(e.status)?'HTTP '+e.status:'formato')+'); sem inferência de participação.')}
  }
  if(material){
   data.checks.sort((a,b)=>a.ataId.localeCompare(b.ataId));

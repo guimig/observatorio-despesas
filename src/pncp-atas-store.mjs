@@ -3,6 +3,7 @@ import {readFile,writeFile,rename,mkdir,unlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {assertPublicSafe} from './privacy.mjs';
 import {ataUrl} from './pncp-atas.mjs';
+import {listingConflict} from './catalog-listing-integrity.mjs';
 const fields=new Set(['id','procurementId','source','sequence','number','signed',
  'starts','ends','published','cancelledAt','cancelled','allowsAdhesion']);
 export const emptyAtas=()=>({schema_version:1,atas:[],checks:[]});
@@ -39,6 +40,8 @@ export function mergeAtas(previous,results,now=new Date()){
   ataUrl(procurementId);
   if(!Array.isArray(atas)||atas.some(a=>a.procurementId!==procurementId))
    throw Error('Lote de atas invalido');
+  const conflict=listingConflict(data.atas,atas,a=>a.procurementId===procurementId);
+  if(conflict)throw Object.assign(Error('Listagem de atas contradiz identidade anteriormente observada'),{code:'ARP_LISTING_CONFLICT'});
   const old=data.atas.filter(a=>a.procurementId===procurementId);
   const canonical=rows=>JSON.stringify(rows.map(a=>Object.fromEntries(Object.entries(a).sort(([x],[y])=>x.localeCompare(y)))).sort((a,b)=>a.id.localeCompare(b.id)));
   if(data.checks.some(c=>c.procurementId===procurementId)&&canonical(old)===canonical(atas))continue;
