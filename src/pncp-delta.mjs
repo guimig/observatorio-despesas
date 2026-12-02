@@ -4,7 +4,7 @@ import {FIRST_DATE,inScopeMonth} from './collection-scope.mjs';
  * ID PNCP nao identifica automaticamente a NE financeira da UG 158459.
  * Novos IDs ficam para a coleta mensal, cuja cobertura tem controle proprio.
  */
-import {CAMPUS_CNPJ,REITORIA_CNPJ,normalizePncp,requestPublicJSON}
+import {CAMPUS_CNPJ,REITORIA_CNPJ,normalizePncp,requestPublicJSON,HttpFailure,CatalogScanFailure}
   from './procurement.mjs';
 import {validateProcurement} from './procurement-store.mjs';
 import {mergePncpRecord} from './pncp-record-revisions.mjs';
@@ -96,7 +96,15 @@ export async function scanPncpDelta(from,to,org,{
  const records=new Map();
  let declared=null,total=null,pagesRead=0;
  for(let page=1;page<=maxPages;page++){
-   const body=await fetcher(pncpDeltaUrl(from,to,org,page));
+   let body;
+   try{body=await fetcher(pncpDeltaUrl(from,to,org,page));}
+   catch(error){
+     if(error instanceof HttpFailure||error instanceof CatalogScanFailure){
+       error.scope=org===CAMPUS_CNPJ?'campus':'reitoria';
+       error.page=page;
+     }
+     throw error;
+   }
    const parsed=pageContent(body);
    if(declared===null){
      declared=parsed.pages;
