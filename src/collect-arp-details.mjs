@@ -3,7 +3,7 @@ import {readFile,writeFile,rename,unlink} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {readOperationalState,saveOperationalState} from './operational-state.mjs';
 import {validateParticipantReferences} from './collect-pncp-ata-participants.mjs';
-import {applyArpDetail,planArpDetails,arpKey,scanComprasArp,scanAtaInstruments,inspectArpBalances,planArpUnitProbes,scanArpUnit,applyArpUnit,scanAtaFiles,memoizedArpFetcher,arpFailureCategory,arpFailureKey} from './arp-details.mjs';
+import {applyArpDetail,planArpDetails,arpKey,scanComprasArp,scanAtaInstruments,inspectArpBalances,planArpUnitProbes,scanArpUnit,applyArpUnit,scanAtaFiles,memoizedArpFetcher,arpFailureCategory,arpRemainingPattern,arpFailureKey} from './arp-details.mjs';
 const path='data/procurement/ata-participants.json';
 async function main(){
  const {atas}=JSON.parse(await readFile('data/procurement/atas.json','utf8'));
@@ -15,9 +15,17 @@ async function main(){
  const details=new Map((data.details||[]).map(d=>[d.ataId,d]));
  const statePath=process.env.ARP_DETAIL_STATE_PATH,state=await readOperationalState(statePath);
  const now=new Date(),today=now.toISOString().slice(0,10);
- const report={compras:{},instruments:{},files:{},units:{},balanceProbe:[]};
+ const report={compras:{},instruments:{},files:{},units:{},balanceProbe:[],paginationRemaining:{}};
  const comprasFetcher=memoizedArpFetcher();
  const start=Date.now(),count=(kind,reason)=>{const r=report[kind];r[reason]=(r[reason]||0)+1};
+ const countFailure=(kind,error)=>{
+  count(kind,arpFailureCategory(error));
+  const pattern=arpRemainingPattern(error);
+  if(pattern){
+   const stats=report.paginationRemaining[kind]??(report.paginationRemaining[kind]={});
+   stats[pattern]=(stats[pattern]||0)+1;
+  }
+ };
  let changed=false,probeCount=0;
  for(const kind of ['compras','instruments','files']){
   const started=Date.now(),budget=kind==='compras'?150000:kind==='instruments'?120000:90000;
@@ -39,7 +47,7 @@ async function main(){
      if(process.env.ARP_BALANCE_PROBE==='1'&&probeCount<2){probeCount++;report.balanceProbe.push(await inspectArpBalances(ata,result.data))}
     }else if(kind==='instruments')report.instruments.links=(report.instruments.links||0)+result.data.length;
     else report.files.links=(report.files.links||0)+result.data.length;
-   }catch(e){count(kind,arpFailureCategory(e));state[arpFailureKey(ata,kind)]=today;if([401,403,429].includes(e.status))break}
+   }catch(e){countFailure(kind,e);state[arpFailureKey(ata,kind)]=today;if([401,403,429].includes(e.status))break}
   }
  }
  // Sondagem independente: usa atas ja identificadas, mesmo sem novos itens.
@@ -52,7 +60,7 @@ async function main(){
    if(next!==before){details.set(task.ata.id,next);changed=true;count('units','changed')}
    state[task.key]=today;count('units','success');
    for(const u of result.data.units)count('units',u.unitCode==='158459'?'campusRows':'reitoriaRows');
-  }catch(e){count('units',arpFailureCategory(e));if([401,403,429].includes(e.status))break}
+  }catch(e){countFailure('units',e);if([401,403,429].includes(e.status))break}
  }
  if(changed){
   data.details=[...details.values()].sort((a,b)=>a.ataId.localeCompare(b.ataId));

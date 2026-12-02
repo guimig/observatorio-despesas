@@ -39,10 +39,43 @@ const PAGINATION_FAILURES=new Set(['pagination_invalid_envelope','pagination_mis
  'pagination_invalid_totals','pagination_totals_changed','pagination_page_changed',
  'pagination_remaining_changed','pagination_empty_page','pagination_count_exceeded',
  'pagination_count_mismatch','page_limit']);
+const REMAINING_PATTERNS=new Set([
+ 'empty_zero_negative_one_confirmed','empty_zero_negative_one_unflagged',
+ 'empty_zero_other','empty_zero_contradictory_flag','empty_other_totals',
+ 'nonempty_offset_plus_one','nonempty_offset_minus_one','nonempty_negative',
+ 'nonempty_other','remaining_invalid_type'
+]);
 class ArpPaginationFailure extends Error {
- constructor(category){super('Paginacao ARP nao conciliada');this.category=category;}
+ constructor(category,remainingPattern){
+  super('Paginacao ARP nao conciliada');this.category=category;
+  if(REMAINING_PATTERNS.has(remainingPattern))this.remainingPattern=remainingPattern;
+ }
 }
-const paginationFailure=category=>new ArpPaginationFailure(category);
+const paginationFailure=(category,pattern)=>new ArpPaginationFailure(category,pattern);
+function remainingPattern(body,rows,n,p,page){
+ const raw=body.paginasRestantes;
+ if(typeof raw!=='number'&&!(typeof raw==='string'&&/^-?\d+$/.test(raw)))
+  return 'remaining_invalid_type';
+ const value=Number(raw);
+ if(!Number.isSafeInteger(value))return 'remaining_invalid_type';
+ if(!rows.length){
+  if(n===0&&p===0&&page===1){
+   if(body.empty!==undefined&&body.empty!==true)return 'empty_zero_contradictory_flag';
+   if(value===-1)return body.empty===true?'empty_zero_negative_one_confirmed':'empty_zero_negative_one_unflagged';
+   return 'empty_zero_other';
+  }
+  return 'empty_other_totals';
+ }
+ if(value<0)return 'nonempty_negative';
+ const expected=Math.max(0,p-page);
+ if(value===expected+1)return 'nonempty_offset_plus_one';
+ if(value===expected-1)return 'nonempty_offset_minus_one';
+ return 'nonempty_other';
+}
+export function arpRemainingPattern(error){
+ return error instanceof ArpPaginationFailure&&REMAINING_PATTERNS.has(error.remainingPattern)?
+  error.remainingPattern:null;
+}
 /** Completeness: reject missing totals, changed pagination and partial pages.
  * Fixed diagnostic categories, never upstream payload or identifiers. */
 export async function allPages(url,{fetcher=requestPublicJSON,maxPages=8}={}){
@@ -67,7 +100,7 @@ export async function allPages(url,{fetcher=requestPublicJSON,maxPages=8}={}){
   if(b.numeroPagina!==undefined&&Number(b.numeroPagina)!==page)
    throw paginationFailure('pagination_page_changed');
   if(b.paginasRestantes!==undefined&&Number(b.paginasRestantes)!==Math.max(0,p-page))
-   throw paginationFailure('pagination_remaining_changed');
+   throw paginationFailure('pagination_remaining_changed',remainingPattern(b,rows,n,p,page));
   total=n;pages=p;
   if(p<page||!rows.length)throw paginationFailure('pagination_empty_page');
   // If declared pages already exceed the budget, no later page can close it.

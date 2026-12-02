@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {officialAtaId,comprasAtaUrls,scanComprasArp,scanAtaInstruments,inspectArpBalances,applyArpDetail,validateArpDetails,planArpDetails,arpKey,allPages,scanAtaFiles,memoizedArpFetcher,arpFailureCategory,arpFailureKey} from '../src/arp-details.mjs';
+import {officialAtaId,comprasAtaUrls,scanComprasArp,scanAtaInstruments,inspectArpBalances,applyArpDetail,validateArpDetails,planArpDetails,arpKey,allPages,scanAtaFiles,memoizedArpFetcher,arpFailureCategory,arpRemainingPattern,arpFailureKey} from '../src/arp-details.mjs';
 import {HttpFailure,CatalogScanFailure} from '../src/procurement.mjs';
 import {validateParticipantReferences} from '../src/collect-pncp-ata-participants.mjs';
 const purchase='10635424000186-1-000054/2026';
@@ -137,4 +137,35 @@ test('I6.1: diagnostico de fonte restrito a categorias conhecidas e sem mensagen
  assert.equal(arpFailureCategory(new CatalogScanFailure('invalid_json','CPF 00012345678')),'invalid_json');
  assert.equal(arpFailureCategory({status:'secret 00012345678'}),'validation_or_conflict');
  assert.equal(arpFailureCategory({category:'pagination_missing_totals'}),'validation_or_conflict');
+});
+
+test('I6.2: distingue vazio com -1 sem aceitar nem presumir ausência',async()=>{
+ const base={data:[],totalRegistros:0,totalPaginas:0,numeroPagina:1,paginasRestantes:-1};
+ for(const [body,pattern] of [
+  [{...base,empty:true},'empty_zero_negative_one_confirmed'],
+  [base,'empty_zero_negative_one_unflagged'],
+  [{...base,empty:false},'empty_zero_contradictory_flag'],
+  [{...base,paginasRestantes:3},'empty_zero_other'],
+  [{...base,totalRegistros:1},'empty_other_totals']
+ ]){
+  await assert.rejects(allPages(()=>'',{fetcher:async()=>body}),error=>{
+   assert.equal(arpFailureCategory(error),'pagination_remaining_changed');
+   assert.equal(arpRemainingPattern(error),pattern);
+   return true;
+  });
+ }
+ assert.deepEqual(await allPages(()=>'',{fetcher:async()=>({...base,paginasRestantes:0,empty:true})}),[]);
+});
+
+test('I6.2: padrões não vazios separados sem flexibilizar a conciliação',async()=>{
+ const base={data:[row],totalRegistros:2,totalPaginas:2,numeroPagina:1};
+ for(const [value,pattern] of [[2,'nonempty_offset_plus_one'],[0,'nonempty_offset_minus_one'],[-1,'nonempty_negative'],[5,'nonempty_other'],['CPF 00012345678','remaining_invalid_type']]){
+  await assert.rejects(allPages(()=>'',{fetcher:async()=>({...base,paginasRestantes:value})}),error=>{
+   assert.equal(arpRemainingPattern(error),pattern);
+   assert.ok(!JSON.stringify(error).includes('00012345678'));
+   return true;
+  });
+ }
+ assert.equal(arpRemainingPattern({remainingPattern:'empty_zero_negative_one_confirmed'}),null);
+ assert.equal(arpRemainingPattern(Error('arbitrario')),null);
 });
