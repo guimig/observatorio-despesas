@@ -71,3 +71,7 @@ jobs:
         run: npm run budget-history:plan
       - name: Validar preflight local NDD com acervo canonico
         run: node src/check-ndd-reference.mjs --dry-run "$(TZ=America/Sao_Paulo date +%F)"
+      - name: Medicao pontual de recuperacoes desde R10 (remover antes do merge)
+        run: |
+          git fetch --depth=1 origin cb7fb7a54d034e22049d4f65002ef7f60c07b324 3043944047027c6fde2dc03099498c02a892618d
+          node src/compare-evidence-snapshots.mjs cb7fb7a54d034e22049d4f65002ef7f60c07b324 3043944047027c6fde2dc03099498c02a892618d 2026-12-02
