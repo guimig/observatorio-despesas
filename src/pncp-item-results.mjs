@@ -6,6 +6,7 @@ import {inScopePurchaseId,inScopeDate} from './collection-scope.mjs';
 import {assertPublicSafe,maskCpf} from './privacy.mjs';
 import {stateKey,validDay} from './operational-state.mjs';
 import {tenderResultTarget} from './item-relation-recovery.mjs';
+import {pncpAttemptKey,pncpAttemptCooling} from './pncp-recovery-control.mjs';
 const ID=/^(10635424000186|10635424000348)-1-(\d{6})\/(20\d{2})$/;
 const int=n=>Number.isSafeInteger(n)&&n>0;
 const decimal=v=>{
@@ -82,16 +83,17 @@ export function applyItemResults(item,results){
  if(JSON.stringify(item.results)===JSON.stringify(results))return item;
  return {...item,results};
 }
-export function planItemResults(procedures,{state={},now=new Date(),limit=15,slot=Math.floor(now.getTime()/86400000),priorityTargets=new Set()}={}){
+export function planItemResults(procedures,{state={},now=new Date(),limit=15,slot=Math.floor(now.getTime()/86400000),priorityTargets=new Set(),report=()=>{}}={}){
  if(!Number.isSafeInteger(limit)||limit<1||limit>60||!Number.isSafeInteger(slot)||slot<0)throw Error('Limite de resultados invalido');
  const today=now.toISOString().slice(0,10);
  const eligible=procedures.filter(p=>ID.test(p.pncpId)&&inScopePurchaseId(p.pncpId)).sort((a,b)=>a.pncpId.localeCompare(b.pncpId));
  const off=slot%Math.max(1,eligible.length);
  const ordered=eligible.slice(off).concat(eligible.slice(0,off));
- const pending=[],reviews=[];
+ const pending=[],reviews=[];let cooling=0;
  for(const p of ordered){
   const a=[],b=[];
   for(const item of p.items){
+   if(pncpAttemptCooling(state,pncpAttemptKey('result',item.pncpId,item.number),now)){cooling++;continue;}
    if(!Object.hasOwn(item,'results'))a.push(item);
    else{
     const stamp=state[resultKey(item)],interval=item.results.length?30:7;
@@ -106,6 +108,7 @@ export function planItemResults(procedures,{state={},now=new Date(),limit=15,slo
   while(out.length<max&&groups.some(g=>g.length))for(const g of groups){if(g.length)out.push(g.shift());if(out.length>=max)break}
   return out;
  };
+ const pendingCount=pending.reduce((n,g)=>n+g.length,0),reviewCount=reviews.reduce((n,g)=>n+g.length,0);
  const reviewQuota=reviews.length?pending.length?Math.max(1,Math.floor(limit/5)):limit:0;
  const pendingQuota=limit-reviewQuota;
  const guided=drain(pending.map(g=>g.filter(i=>priorityTargets.has(tenderResultTarget(i.pncpId,i.number)))),Math.min(4,Math.floor(pendingQuota/4)));
@@ -115,5 +118,6 @@ export function planItemResults(procedures,{state={},now=new Date(),limit=15,slo
  // Usa a mesma fila após remover as vagas dirigidas e já drenadas.
  pending.splice(0,pending.length,...ordinary);
  const second=drain(reviews,limit-first.length);
- return first.concat(second,drain(pending,limit-first.length-second.length));
+ const selected=first.concat(second,drain(pending,limit-first.length-second.length));
+ report({pending:pendingCount,reviewDue:reviewCount,cooling,selected:selected.length});return selected;
 }
