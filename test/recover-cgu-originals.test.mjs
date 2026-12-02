@@ -8,6 +8,7 @@ import {
  fetchCguOriginal,recoverReferencedNe,summarizeOriginalIssueFields,
  diagnoseOldestIssueDate,missingContractFinancialDocuments,normalizeRelatedFinancialDetail
 } from '../src/recover-cgu-originals.mjs';
+import {createCguBudget} from '../src/cgu-budget.mjs';
 import {applyTargetedOriginal,applyTargetedDocument,persistTargetedOriginal,emptyMonth,mergeMonth,validateMonth}
  from '../src/store.mjs';
 
@@ -397,5 +398,34 @@ test('recuperacao contratual financeira utiliza o mesmo lote e checkpoint de fal
   assert.ok(m.documents.some(d=>d.id===missing&&d.phase===3));
   assert.equal(m.relations.some(r=>r.from===missing),false);
   assert.equal(m.coverage.find(r=>r.date==='2026-11-20'&&r.phase===3).complete,false);
+ });
+});
+
+
+test('I1 limite de chamadas preserva origem recuperada e contabiliza tarefas adiadas',async()=>{
+ await temporary(async root=>{
+  const plan=await recoverReferencedNe({root,now,limit:2,dryRun:true});
+  assert.equal(plan.planned,2);assert.equal(plan.budgetDeferred,0);
+  const budget=createCguBudget({requests:1,spacingMs:0});
+  let calls=0;
+  const out=await recoverReferencedNe({root,now,token:'SECRET',limit:2,budget,wait:async()=>{},fetchFn:async()=>{calls++;return json(detail(note24));}});
+  assert.equal(out.status,'budget_deferred');assert.equal(out.planned,2);assert.equal(out.attempted,1);assert.equal(out.recovered,1);assert.equal(out.budgetDeferred,1);assert.equal(out.budgetInterrupted,0);assert.deepEqual(out.failures,{});assert.equal(calls,1);assert.equal(out.telemetry.stopReason,'request_budget');
+  const retry=await recoverReferencedNe({root,now,limit:2,dryRun:true});assert.equal(retry.missing,1);assert.equal(retry.planned,1);assert.equal(retry.deferred,0);
+ });
+});
+test('I1 orçamento encerrado no início da tentativa não vira falha de fonte ou cooldown',async()=>{
+ await temporary(async root=>{
+  const statePath=join(root,'state.json');
+  const budget={stopped:()=>false,beforeRequest:async()=>{throw Object.assign(Error('limite'),{code:'CGU_BUDGET_STOP'});},snapshot:()=>({requests:0,responses:{},elapsedMs:1,stopReason:'time_budget'})};
+  const out=await recoverReferencedNe({root,now,token:'SECRET',limit:2,statePath,budget,fetchFn:async()=>{throw Error('não deve chamar API');}});
+  assert.equal(out.status,'budget_deferred');assert.equal(out.attempted,1);assert.equal(out.planned,2);assert.equal(out.budgetDeferred,2);assert.equal(out.budgetInterrupted,1);assert.deepEqual(out.failures,{});assert.equal(out.recovered,0);
+  const retry=await recoverReferencedNe({root,now,limit:2,statePath,dryRun:true});assert.equal(retry.planned,2);assert.equal(retry.deferred,0);
+ });
+});
+test('I1 alcançar teto após a última tarefa concluída não marca adiamento',async()=>{
+ await temporary(async root=>{
+  const budget=createCguBudget({requests:1,spacingMs:0});
+  const out=await recoverReferencedNe({root,now,token:'SECRET',limit:1,budget,fetchFn:async()=>json(detail(note24)),wait:async()=>{}});
+  assert.equal(out.status,'complete');assert.equal(out.planned,1);assert.equal(out.recovered,1);assert.equal(out.budgetDeferred,0);assert.equal(out.telemetry.stopReason,'request_budget');
  });
 });
