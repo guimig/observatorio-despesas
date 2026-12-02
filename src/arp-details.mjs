@@ -2,7 +2,7 @@
  * Fontes: PNCP 2.6 §§6.6,12.12; Compras.gov 2.0 §§11.1–11.4.
  * Nunca igualar homologacao, registro, saldo de item e execucao SIAFI.
  */
-import {requestPublicJSON,CAMPUS_CNPJ,REITORIA_CNPJ} from './procurement.mjs';
+import {requestPublicJSON,describeCatalogFailure,CAMPUS_CNPJ,REITORIA_CNPJ} from './procurement.mjs';
 import {ataUrl} from './pncp-atas.mjs';
 import {inScopePurchaseId,inScopeDate} from './collection-scope.mjs';
 import {validDay,stateKey} from './operational-state.mjs';
@@ -35,7 +35,16 @@ export function comprasAtaUrls(ata,notice){
  return {id,manager:notice.unitCode,header:page=>query('1_consultarARP',{...filters,pagina:String(page)}),
   items:page=>query('2_consultarARPItem',{...filters,numeroCompra:text(notice.number),pagina:String(page)})};
 }
-/** Completeness: reject missing totals, changed pagination and partial pages. */
+const PAGINATION_FAILURES=new Set(['pagination_invalid_envelope','pagination_missing_totals',
+ 'pagination_invalid_totals','pagination_totals_changed','pagination_page_changed',
+ 'pagination_remaining_changed','pagination_empty_page','pagination_count_exceeded',
+ 'pagination_count_mismatch','page_limit']);
+class ArpPaginationFailure extends Error {
+ constructor(category){super('Paginacao ARP nao conciliada');this.category=category;}
+}
+const paginationFailure=category=>new ArpPaginationFailure(category);
+/** Completeness: reject missing totals, changed pagination and partial pages.
+ * Fixed diagnostic categories, never upstream payload or identifiers. */
 export async function allPages(url,{fetcher=requestPublicJSON,maxPages=8}={}){
  if(!pos(maxPages)||maxPages>20)throw Error('Limite invalido');
  const out=[];let total=null,pages=null;
@@ -49,18 +58,25 @@ export async function allPages(url,{fetcher=requestPublicJSON,maxPages=8}={}){
   if(page===1&&Array.isArray(rows)&&!rows.length&&n===0&&[0,1].includes(p)&&
    (b.numeroPagina===undefined||[0,1].includes(Number(b.numeroPagina)))&&
    (b.paginasRestantes===undefined||Number(b.paginasRestantes)===0)&&b.empty!==false)return [];
-  if(!Array.isArray(rows)||!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(p)||p<0||
-   (total!==null&&n!==total)||(pages!==null&&p!==pages)||
-   (b.numeroPagina!==undefined&&Number(b.numeroPagina)!==page)||
-   (b.paginasRestantes!==undefined&&Number(b.paginasRestantes)!==Math.max(0,p-page)))
-   throw Error('Paginacao divergente ou sem totais');
+  if(!Array.isArray(rows))throw paginationFailure('pagination_invalid_envelope');
+  if(n===undefined||p===undefined)throw paginationFailure('pagination_missing_totals');
+  if(!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(p)||p<0)
+   throw paginationFailure('pagination_invalid_totals');
+  if((total!==null&&n!==total)||(pages!==null&&p!==pages))
+   throw paginationFailure('pagination_totals_changed');
+  if(b.numeroPagina!==undefined&&Number(b.numeroPagina)!==page)
+   throw paginationFailure('pagination_page_changed');
+  if(b.paginasRestantes!==undefined&&Number(b.paginasRestantes)!==Math.max(0,p-page))
+   throw paginationFailure('pagination_remaining_changed');
   total=n;pages=p;
-   if(p<page||!rows.length)throw Error('Pagina vazia ou excedente');
+  if(p<page||!rows.length)throw paginationFailure('pagination_empty_page');
+  // If declared pages already exceed the budget, no later page can close it.
+  if(p>maxPages)throw paginationFailure('page_limit');
   out.push(...rows);
-  if(out.length>n)throw Error('Contagem excedente');
-  if(page===p){if(out.length!==n)throw Error('Lista incompleta');return out}
+  if(out.length>n)throw paginationFailure('pagination_count_exceeded');
+  if(page===p){if(out.length!==n)throw paginationFailure('pagination_count_mismatch');return out}
  }
- throw Error('Limite de paginas; nenhum resultado parcial aceito');
+ throw paginationFailure('page_limit');
 }
 function match(row,ata,manager){
  return row?.numeroControlePncpAta===officialAtaId(ata)&&row.numeroControlePncpCompra===ata.procurementId&&
@@ -233,7 +249,10 @@ export function memoizedArpFetcher(fetcher=requestPublicJSON,limit=40){
  };
 }
 export function arpFailureCategory(e){
- if(e?.status)return 'http_'+e.status;
+ if(e instanceof ArpPaginationFailure&&PAGINATION_FAILURES.has(e.category))return e.category;
+ if(Number.isInteger(e?.status)&&e.status>=400&&e.status<=599)return 'http_'+e.status;
+ const {failureReason}=describeCatalogFailure(e);
+ if(['timeout_or_abort','transport','invalid_json'].includes(failureReason))return failureReason;
  const msg=e?.message||'';
  const checks=[
   [/Paginacao divergente/,'pagination_conflict'],[/Pagina vazia|Contagem excedente|Lista incompleta|incompleta/,'incomplete_response'],

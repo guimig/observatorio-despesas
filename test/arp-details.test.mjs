@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {officialAtaId,comprasAtaUrls,scanComprasArp,scanAtaInstruments,inspectArpBalances,applyArpDetail,validateArpDetails,planArpDetails,arpKey,allPages,scanAtaFiles,memoizedArpFetcher,arpFailureCategory,arpFailureKey} from '../src/arp-details.mjs';
+import {HttpFailure,CatalogScanFailure} from '../src/procurement.mjs';
 import {validateParticipantReferences} from '../src/collect-pncp-ata-participants.mjs';
 const purchase='10635424000186-1-000054/2026';
 const ata={id:purchase+':ata:1',procurementId:purchase,sequence:1,starts:'2026-05-21'};
@@ -86,4 +87,54 @@ test('reuso efemero de consultas e prioridade de pendencias sem bloqueio por fal
  const known={ataId:ata.id,files:[]};
  assert.deepEqual(planArpDetails([ata,second],[known],{kind:'files',now,limit:1}),[second]);
  assert.deepEqual(planArpDetails([ata,second],[known],{kind:'files',now,limit:1,state:{[arpFailureKey(second,'files')]:'2026-11-26'}}),[ata]);
+});
+
+
+test('I6.1: distingue envelope, totais, pagina e contagens sem aceitar lote invalido',async()=>{
+ const base={data:[row],totalRegistros:1,totalPaginas:1};
+ for(const [body,category] of [
+  [{data:'externo'},'pagination_invalid_envelope'],
+  [{data:[row],totalPaginas:1},'pagination_missing_totals'],
+  [{...base,totalRegistros:'1'},'pagination_invalid_totals'],
+  [{...base,numeroPagina:0},'pagination_page_changed'],
+  [{...base,paginasRestantes:1},'pagination_remaining_changed'],
+  [{...base,data:[]},'pagination_empty_page'],
+  [{...base,totalRegistros:0},'pagination_count_exceeded'],
+  [{...base,totalRegistros:2},'pagination_count_mismatch']
+ ]){
+  await assert.rejects(allPages(()=>'',{fetcher:async()=>body}),error=>{
+   assert.equal(arpFailureCategory(error),category);
+   assert.ok(!error.message.includes('00012345678'));
+   return true;
+  });
+ }
+});
+
+test('I6.1: lote multipagina integral permanece valido e totais instaveis bloqueiam',async()=>{
+ const pages=[
+  {data:[row],totalRegistros:2,totalPaginas:2,numeroPagina:1,paginasRestantes:1},
+  {data:[{...row,numeroItem:'2'}],totalRegistros:2,totalPaginas:2,numeroPagina:2,paginasRestantes:0}
+ ];
+ const result=await allPages(p=>p,{fetcher:async p=>pages[p-1]});
+ assert.equal(result.length,2);
+ await assert.rejects(allPages(p=>p,{fetcher:async p=>p===1?pages[0]:
+  {...pages[1],totalRegistros:3}}),e=>arpFailureCategory(e)==='pagination_totals_changed');
+ assert.deepEqual(await allPages(()=>'',{fetcher:async()=>({dados:[],totalPaginas:0})}),[]);
+});
+
+test('I6.1: teto declarado impossivel encerra na primeira pagina sem novas requisicoes',async()=>{
+ let calls=0;
+ await assert.rejects(allPages(p=>p,{maxPages:4,fetcher:async()=>{
+  calls++;return {data:[row],totalRegistros:50,totalPaginas:5};
+ }}),e=>arpFailureCategory(e)==='page_limit');
+ assert.equal(calls,1);
+});
+
+test('I6.1: diagnostico de fonte restrito a categorias conhecidas e sem mensagens externas',()=>{
+ assert.equal(arpFailureCategory(new HttpFailure(503)),'http_503');
+ assert.equal(arpFailureCategory(new HttpFailure(0,'timeout_or_abort')),'timeout_or_abort');
+ assert.equal(arpFailureCategory(new HttpFailure(0,'transport')),'transport');
+ assert.equal(arpFailureCategory(new CatalogScanFailure('invalid_json','CPF 00012345678')),'invalid_json');
+ assert.equal(arpFailureCategory({status:'secret 00012345678'}),'validation_or_conflict');
+ assert.equal(arpFailureCategory({category:'pagination_missing_totals'}),'validation_or_conflict');
 });
