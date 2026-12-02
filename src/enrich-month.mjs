@@ -263,16 +263,24 @@ export function prioritizeRapComponentRecovery(base,months,{state={},now=new Dat
  // A cobertura de listagem é global; uma consulta de impacto não a resolve.
  // Identificar apenas o potencial de sanar a última lacuna financeira conhecida.
  const globalReasons=new Set(['months_missing','listing_unknown','listing_partial','impacts_incomplete']);
- const finalGap=(entry,id)=>entry?.explicitRapEvidence&&entry.originStatus==='collected'&&
+ const finalGap=(entry,id)=>entry?.readiness?.lastImpactGap?.id===id||entry?.explicitRapEvidence&&entry.originStatus==='collected'&&
   entry.readiness.reasons.includes('impacts_incomplete')&&
   entry.readiness.reasons.every(k=>globalReasons.has(k))&&
   entry.readiness.otherIncomplete===0&&
   entry.counts.partial+entry.counts.unavailable===1&&entry.counts.ambiguous===0&&
   entry.impacts.some(i=>i.id===id&&['partial_fields','unavailable'].includes(i.status));
  for(const month of months)for(const r of month.relations){
-  if(!needsRapComponentReview(r))continue;
+  const entry=trajectories.get(r.to),legacy=needsRapComponentReview(r);
+  const sameExercise=inScopeNe(r.to)&&r.to.slice(11,15)===r.from.slice(11,15);
+  // Inclui apenas pares do mesmo exercício com componente RP observado
+  // e incompleto, ou a última lacuna local comprovada pela trajetória.
+  const additional=!legacy&&sameExercise&&entry?.originStatus==='collected'&&entry.explicitRapEvidence&&(
+   entry.readiness?.lastImpactGap?.id===r.from||
+   entry.impacts.some(i=>i.id===r.from&&i.status==='partial_fields'&&
+    ['rpInscribedCents','rpCancelledCents','rpPaidCents'].some(k=>Number.isSafeInteger(i.components[k])&&i.components[k]!==0)));
+  if(!legacy&&!additional)continue;
   if(!pendingByDoc.has(r.from))pendingByDoc.set(r.from,[]);
-  pendingByDoc.get(r.from).push({month,r});
+  pendingByDoc.get(r.from).push({month,r,additional:!!additional});
  }
  const today=now.toISOString().slice(0,10);
  const protectedSet=new Set(protectedIds);
@@ -287,7 +295,8 @@ export function prioritizeRapComponentRecovery(base,months,{state={},now=new Dat
   if(![2,3].includes(doc.phase))continue;
   const kind=doc.phase===2?'liquidation':'payment';
   if(recentImpactAttempt(month,id,kind,state,now))continue;
-  const pending=(pendingByDoc.get(id)||[]).filter(x=>x.month===month).map(x=>x.r);
+  const pendingRows=(pendingByDoc.get(id)||[]).filter(x=>x.month===month);
+  const pending=pendingRows.map(x=>x.r);
   if(!pending.length)continue;
   const missing=pending.filter(r=>!r.impactComponents);
   // O checkpoint legado não confirma a coleta de novos campos. Para
@@ -296,13 +305,15 @@ export function prioritizeRapComponentRecovery(base,months,{state={},now=new Dat
   const targets=[...new Set(pending.map(r=>r.to))].map(ne=>trajectories.get(ne));
   const explicit=targets.filter(e=>e?.explicitRapEvidence&&e.originStatus==='collected').length;
   const closing=targets.filter(e=>finalGap(e,id)).length;
+  const otherClosing=targets.filter(e=>e?.readiness?.lastImpactGap?.id===id&&!e.readiness.lastImpactGap.relevant).length;
   candidates.push({id,month:month.month,kind,recheck:doc.phase===2?
    doc.liquidationLinksChecked===true:doc.paymentLinksChecked===true,
-   rapRecovery:true,missing:missing.length,pending:pending.length,explicit,closing,
+   rapRecovery:true,missing:missing.length,pending:pending.length,explicit,closing,otherClosing,
+   additional:pendingRows.filter(x=>x.additional).length,
    origin2025:pending.some(r=>r.to.slice(11,15)==='2025')});
  }
  const queue=[...base],selected=[];
- const clean=({missing,pending,origin2025,explicit,closing,...task})=>task;
+ const clean=({missing,pending,origin2025,explicit,closing,otherClosing,additional,...task})=>task;
  // Rodízio estratificado: priorizar o primeiro preenchimento, com uma
  // vaga para origem 2025 sempre que houver espaço. Nunca ampliar o lote.
  for(const kind of ['liquidation','payment']){
@@ -321,7 +332,8 @@ export function prioritizeRapComponentRecovery(base,months,{state={},now=new Dat
   // vaga de 2025 e o rodízio geral para não abandonar referências sem inscrição.
   const chosen=reserve?[reserve]:[];
   const guidedLimit=quota===1?(slot%2===0?1:0):Math.floor(quota/2);
-  const guided=pool.filter(t=>t.explicit>0&&t.missing>0).sort((a,b)=>
+  const guidedCandidate=t=>t.explicit>0&&(t.missing>0||t.closing>0);
+  const guided=pool.filter(guidedCandidate).sort((a,b)=>
     b.closing-a.closing||b.explicit-a.explicit||b.missing-a.missing||a.id.localeCompare(b.id));
   // Rotacionar somente dentro da mesma prioridade, não diluir a classificação.
   const tiers=new Map();
@@ -332,7 +344,7 @@ export function prioritizeRapComponentRecovery(base,months,{state={},now=new Dat
   }
   const directed=[...tiers.values()].flatMap(rotating);
   for(const t of directed){
-   if(chosen.length>=quota||chosen.filter(x=>x.explicit>0&&x.missing>0).length>=guidedLimit)break;
+   if(chosen.length>=quota||chosen.filter(guidedCandidate).length>=guidedLimit)break;
    if(!chosen.some(x=>x.id===t.id))chosen.push(t);
   }
   for(const t of preferred){
@@ -355,6 +367,9 @@ export function prioritizeRapComponentRecovery(base,months,{state={},now=new Dat
   eligibleWithExplicitEvidence:candidates.filter(t=>t.explicit>0).length,
   selectedWithExplicitEvidence:selected.filter(t=>t.explicit>0).length,
   selectedPotentialLastImpactGap:selected.reduce((n,t)=>n+t.closing,0),
+  eligibleAdditionalSameExercisePairs:candidates.reduce((n,t)=>n+t.additional,0),
+  selectedAdditionalSameExercisePairs:selected.reduce((n,t)=>n+t.additional,0),
+  selectedPotentialOtherImpactGap:selected.reduce((n,t)=>n+t.otherClosing,0),
   readiness,
   byKind:Object.fromEntries(['liquidation','payment'].map(k=>[k,selected.filter(t=>t.kind===k).length]))}};
 }
@@ -660,7 +675,7 @@ async function main(){
   const inscriptionEntries=statePath||process.argv.includes('--dry-run')?rapTrajectories:
     buildRapTrajectories(months,{today,totalMonths:manifest.months.length});
   console.log('Cobertura de inscricao RAP antes da rodada (somente contagens): '+JSON.stringify(summarizeRapInscriptionCoverage(months,{entries:inscriptionEntries})));
-  const rapPlan=statePath?prioritizeRapComponentRecovery(impactPlan.tasks,months,{
+  const rapPlan=(statePath||process.argv.includes('--dry-run'))?prioritizeRapComponentRecovery(impactPlan.tasks,months,{
     state:historyState,now,slot,protectedIds:impactPlan.protectedIds,totalMonths:manifest.months.length,rapTrajectories
   }):{tasks:impactPlan.tasks,summary:null};
   const base=rapPlan.tasks;
