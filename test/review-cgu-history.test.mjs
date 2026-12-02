@@ -84,3 +84,20 @@ test('A7: vazio revisado pode revelar novo documento; reconsulta identica nao fa
   assert.equal(historicalEmptyCandidates(months,{now}).size,0);
  }finally{await rm(root,{recursive:true,force:true});}
 });
+
+test('A7: vagas de dias isolados e sequencias chegam aos tres exercicios mesmo sem cache',()=>{
+ const months=[];
+ for(const year of [2024,2025,2026]){
+  const start=new Date(Date.UTC(year,1,1));
+  while(start.getUTCDay()!==1)start.setUTCDate(start.getUTCDate()+1);
+  const dates=[0,1,3].map(offset=>new Date(start.getTime()+offset*86400000).toISOString().slice(0,10));
+  months.push(mergeMonth(null,year+'-02',dates.flatMap(emptyDay),now).data);
+ }
+ const yearsByKind={single:new Set(),repeated:new Set()};
+ for(let offset=0;offset<18;offset++){
+  const date=new Date(Date.parse('2026-12-01T15:00:00Z')+offset*86400000);
+  const target=planHistoricalReviews(months,{now:date,limit:4}).selected.find(x=>x.emptyAudit);
+  yearsByKind[target.emptyStreak===1?'single':'repeated'].add(target.date.slice(0,4));
+ }
+ assert.equal(yearsByKind.single.size,3);assert.equal(yearsByKind.repeated.size,3);
+});

@@ -49,11 +49,12 @@ export function historicalEmptyCandidates(months,{now=new Date()}={}){
  * O cache de sucesso e descartavel, nao evidencia de completude. */
 function chooseEmptyAudit(candidates,now){
  if(!candidates.length)return null;
- const slot=Math.floor(now.getTime()/DAY);
- const repeated=candidates.filter(c=>c.emptyStreak>=2);
- const pool=slot%3===0||!repeated.length?candidates:repeated;
+ const slot=Math.floor(Date.parse(currentDateInBrazil(now)+'T00:00:00Z')/DAY);
+ const repeated=candidates.filter(c=>c.emptyStreak>=2),isolated=candidates.filter(c=>c.emptyStreak===1);
+ const pool=slot%3===0&&isolated.length?isolated:repeated.length?repeated:isolated;
  const years=[...new Set(pool.map(c=>c.date.slice(0,4)))].sort();
- const year=years[slot%years.length];
+ // O ciclo de tres dias nao deve ficar acoplado aos tres exercicios.
+ const year=years[(slot+Math.floor(slot/3))%years.length];
  const ordered=pool.filter(c=>c.date.startsWith(year)).sort((a,b)=>
   a.last.localeCompare(b.last)||b.emptyStreak-a.emptyStreak||a.date.localeCompare(b.date)||a.phase-b.phase);
  const first=ordered[0];
