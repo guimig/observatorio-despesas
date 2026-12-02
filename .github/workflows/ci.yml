@@ -71,8 +71,3 @@ jobs:
         run: npm run budget-history:plan
       - name: Validar preflight local NDD com acervo canonico
         run: node src/check-ndd-reference.mjs --dry-run "$(TZ=America/Sao_Paulo date +%F)"
-
-      - name: Medicao pontual R15 R18 por revisoes fixas sem API
-        run: |
-          git fetch --no-tags --depth=1 origin 866f4f68203e643e1357730df64fd3ab691b67c9 884371b8c96cf8fca3a4c61dcc1ee50ad6fa7776
-          node src/compare-evidence-snapshots.mjs 866f4f68203e643e1357730df64fd3ab691b67c9 884371b8c96cf8fca3a4c61dcc1ee50ad6fa7776 2026-12-02
