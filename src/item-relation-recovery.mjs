@@ -8,10 +8,10 @@ const inc=(o,k)=>{o[k]=(o[k]||0)+1;};
 export const tenderResultTarget=(purchase,number)=>purchase+'/'+number;
 /** Sets são usados só pelo planejador, nunca serializados; report só contagens. */
 export function buildItemRelationRecovery(index){
- const priorityPurchases=new Set(),priorityResults=new Set();
+ const priorityPurchases=new Set(),priorityResults=new Set(),priorityNotices=new Map();
  const report={commitmentsWithExplicitItems:0,explicitItems:0,qualifiedItems:0,blocked:{},tenderState:{},
   candidateReferences:0,confirmedInstrumentReferences:0,candidateInstrumentReferences:0,
-  withTender:0,withAtaItem:0,resultState:{},supplierComparison:{},ataContext:{},priorityPurchases:0,priorityResults:0};
+  withTender:0,withAtaItem:0,resultState:{},supplierComparison:{},ataContext:{},priorityPurchases:0,priorityResults:0,priorityNotices:0};
  for(const entry of index.entries){
   if(!inScopeNe(entry.id))continue;
   const items=(entry.items||[]).filter(validItem);
@@ -27,7 +27,10 @@ export function buildItemRelationRecovery(index){
   for(const item of items){
    report.qualifiedItems++;
    const number=Number(item.purchaseItem),matches=(tender?.items||[]).filter(i=>Number(i.number)===number);
-   if(!index.noticeMap.has(purchase))inc(report.tenderState,'notice_missing');
+   if(!index.noticeMap.has(purchase)){
+    inc(report.tenderState,'notice_missing');
+    if(IFC.test(purchase)&&inScopePurchaseId(purchase))priorityNotices.set(purchase,(priorityNotices.get(purchase)||0)+1);
+   }
    else if(!tender){
     inc(report.tenderState,'catalog_missing');if(eligiblePurchase)priorityPurchases.add(purchase);
    }else if(matches.length!==1)inc(report.tenderState,matches.length?'item_ambiguous':'item_not_in_collected_catalog');
@@ -64,5 +67,6 @@ export function buildItemRelationRecovery(index){
   report.candidateInstrumentReferences+report.confirmedInstrumentReferences!==report.candidateReferences)
   throw Error('Item relation recovery conservation failure');
  report.priorityPurchases=priorityPurchases.size;report.priorityResults=priorityResults.size;
- return {priorityPurchases,priorityResults,report};
+ report.priorityNotices=priorityNotices.size;
+ return {priorityPurchases,priorityResults,priorityNotices,report};
 }
