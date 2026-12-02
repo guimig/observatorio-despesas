@@ -41,3 +41,30 @@ test('cobertura publica C4 apenas quando há catálogo validado, com mesmo grafo
  assert.equal(b.monetaryComparisonAuthorized,false);assert.ok(!JSON.stringify(b).includes(doc.id));
  assert.equal(buildCoverageIndex({months:[m],now}).budgetCrosswalk,undefined);
 });
+
+test('A6 distingue documento, fase completa e dia integral; reabre visualmente legado sem alterar acervo',()=>{
+ const now=new Date('2026-12-02T15:00:00.000Z'),date='2026-11-25';
+ const m=mergeMonth(emptyMonth('2026-11'),'2026-11',[1,2,3].map(phase=>({documents:[],links:[],coverage:{date,phase,complete:true,count:0,invalid:0}})),now).data;
+ const affected=mergeMonth(m,'2026-11',[{documents:[{id:'158459264222026NE000001',date:'2026-11-26',phase:1,cents:100}],links:[],coverage:{date:'2026-11-26',phase:1,complete:true,count:1,invalid:0}}],now).data;
+ const before=JSON.stringify(affected);
+ const index=buildCoverageIndex({months:[affected],now});
+ assert.equal(index.cgu.lastDocumentDate,'2026-11-26');
+ assert.equal(index.cgu.lastFullyCoveredDate,date);
+ assert.equal(index.cgu.lastCoveredDate,date);
+ assert.equal(index.cgu.freshness.status,'unknown');
+ assert.equal(index.cgu.freshness.pendingDays,6);
+ assert.equal(index.cgu.freshness.pendingPhases,18);
+ assert.equal(index.cgu.freshness.provisionalPhases,1);
+ assert.equal(index.cgu.freshness.eligibleDays,0);
+ assert.equal(JSON.stringify(affected),before);
+ assert.equal(index.months.find(r=>r.month==='2026-11').completeDays,1);
+});
+test('A6 checkpoint vencido ou falho conserva ultima declaracao sem promover disponibilidade',()=>{
+ const freshnessState={schemaVersion:1,dataset:'tesouro_gerencial_despesas_diarias',source:'https://portaldatransparencia.gov.br/origem-dos-dados',status:'unknown',reason:'http_405',checkedAt:'2026-12-02T12:00:00.000Z',lastObserved:{checkedAt:'2026-12-01T12:00:00.000Z',declaredThrough:'2026-11-30'}};
+ const x=buildCoverageIndex({months:[],now:new Date('2026-12-02T15:00:00.000Z'),freshnessState}).cgu.freshness;
+ assert.equal(x.declaredThrough,null);assert.equal(x.lastDeclaredThrough,'2026-11-30');
+ assert.equal(x.reason,'http_405');assert.equal(x.deferredDays,6);assert.equal(x.eligibleDays,0);
+ const state={...freshnessState,status:'observed',checkedAt:'2026-12-01T12:00:00.000Z'};delete state.reason;
+ const y=buildCoverageIndex({months:[],now:new Date('2026-12-03T15:00:00.000Z'),freshnessState:state}).cgu.freshness;
+ assert.equal(y.status,'unknown');assert.equal(y.lastDeclaredThrough,'2026-11-30');
+});

@@ -53,6 +53,8 @@ test('artefato Pages publica somente a allowlist, nunca arquivos privados', asyn
     const dict={schema_version:1,source:'SIOP',uo:'26422',dictionaries:[{source:'SIOP',uo:'26422',year:2024,rows:[{kind:'action',code:'20RL',label:'Funcionamento'}],conflicts:0}]};
     await writeFile(join(root,'data','siop','dictionaries.json'),JSON.stringify(dict));
     await writeFile(join(root,'data','siop','raw.json'),'private');
+    await mkdir(join(root,'data','operational'),{recursive:true});
+    await writeFile(join(root,'data','operational','cgu-status.json'),JSON.stringify({schemaVersion:1,dataset:'tesouro_gerencial_despesas_diarias',source:'https://portaldatransparencia.gov.br/origem-dos-dados',status:'unknown',checkedAt:'2026-12-02T12:00:00.000Z',reason:'http_405'}));
     const result = await buildSite(root);
     assert.deepEqual(JSON.parse(await readFile(join(root,'dist','data','siop','dictionaries.json'),'utf8')),dict);
     await assert.rejects(stat(join(root,'dist','data','siop','raw.json')));
@@ -68,6 +70,8 @@ test('artefato Pages publica somente a allowlist, nunca arquivos privados', asyn
     const index=JSON.parse(await readFile(join(root,'dist','data','coverage-index.json'),'utf8'));
     assert.equal(index.from,'2024-01-01');assert.equal(index.cgu.documents,0);
     assert.ok(index.cgu.missingDays>0);
+    assert.equal(index.cgu.freshness.reason,'http_405');
+    await assert.rejects(stat(join(root,'dist','data','operational','cgu-status.json')));
     await stat(join(root, 'dist', 'assets', 'trajectory.js'));
     assert.equal(await readFile(join(root,'dist','assets','rap-trajectory.js'),'utf8'),'export const v=1;');
     await assert.rejects(stat(join(root, 'dist', 'assets', 'private.js')));
