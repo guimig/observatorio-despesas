@@ -3,7 +3,7 @@ import {readFile,writeFile,rename,unlink} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {readProcurement,validateProcurement} from './procurement-store.mjs';
-import {requestPublicJSON} from './procurement.mjs';
+import {requestPublicJSON,describeCatalogFailure} from './procurement.mjs';
 import {PNCP_DELTA_ORGS,planPncpDelta,scanPncpDelta,applyPncpDelta}
  from './pncp-delta.mjs';
 import {recoverPncpPending} from './recover-pncp-publications.mjs';
@@ -18,7 +18,15 @@ function safeErrorCode(error){
    'invalid_date','invalid_clock','invalid_window','invalid_window_days',
    'checkpoint_in_future','invalid_page_limit','pending_limit',
    'pending_month_changed']);
- return allowed.has(error?.code)?error.code:'network_or_schema_failure';
+ if(allowed.has(error?.code))return error.code;
+ const {failureReason}=describeCatalogFailure(error);
+ return failureReason==='unexpected_error'?'network_or_schema_failure':failureReason;
+}
+
+// Nao serializar a excecao original: mensagens/URLs podem conter dados externos.
+export function describePncpDeltaFailure(error){
+ const code=safeErrorCode(error),detail=describeCatalogFailure(error);
+ return detail.failureReason==='unexpected_error'?{code}:{code,...detail};
 }
 function optionsCount(value,defaultCount,max){
  const n=Number(value??defaultCount);
@@ -82,7 +90,9 @@ async function main(){
    console.log('Recuperacao mensal PNCP: '+JSON.stringify(recovery)+
      '. Pendencias sem sucesso permanecem para proxima execucao.');
  }catch(error){
-   console.error('Atualizacao PNCP bloqueada sem checkpoint: '+safeErrorCode(error));
+   const diagnostic=describePncpDeltaFailure(error);
+   console.error('Atualizacao PNCP bloqueada sem checkpoint: '+diagnostic.code+
+     '; '+JSON.stringify(diagnostic));
    process.exitCode=1;
  }
 }

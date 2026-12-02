@@ -7,7 +7,7 @@ import {inScopeMonth,brazilMonth} from './collection-scope.mjs';
 import {readFile,writeFile,rename,unlink} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {scanPncp} from './procurement.mjs';
+import {scanPncp,describeCatalogFailure} from './procurement.mjs';
 import {mergeProcurement,readProcurement,validateProcurement} from './procurement-store.mjs';
 const MONTH=/^20\d{2}-(0[1-9]|1[0-2])$/;
 const MAX_PAGES=40;
@@ -36,7 +36,8 @@ export function planPncpRecovery(catalog,{now=new Date()}={}){
 function safeCode(error){
  if(Number.isInteger(error?.status)&&error.status>=400&&error.status<=599)
    return 'http_'+error.status;
- return 'network_or_schema_failure';
+ const {failureReason}=describeCatalogFailure(error);
+ return failureReason==='unexpected_error'?'network_or_schema_failure':failureReason;
 }
 function atomicPath(root){return join(root,'data','procurement','contracts.json');}
 /**
@@ -57,8 +58,12 @@ export async function recoverPncpPending({
  if(dryRun)return {...plan,status:'dry_run',changed:false};
  let batch;
  try{batch=await scanFn(plan.month,{maxPages});}
- catch(error){return {status:'unavailable',reason:safeCode(error),month:plan.month,
-   changed:false,pendingInMonth:plan.pendingInMonth};}
+ catch(error){
+   const diagnostic=describeCatalogFailure(error);
+   return {status:'unavailable',reason:safeCode(error),month:plan.month,
+     ...(diagnostic.failureReason==='unexpected_error'?{}:diagnostic),
+     changed:false,pendingInMonth:plan.pendingInMonth};
+ }
  if(!batch||!Array.isArray(batch.records)||
     !Number.isSafeInteger(batch.skipped)||batch.skipped!==0||
     batch.records.some(x=>x?.source!=='pncp'||x.publishedMonth!==plan.month))
