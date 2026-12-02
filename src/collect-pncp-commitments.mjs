@@ -16,7 +16,7 @@ function integer(value,fallback,max){
   return n;
 }
 export function planCommitmentChecks(catalog,{
-  count=8,now=new Date(),recheck=false,state={},refreshDetails=false,refreshContext=false,documents=[],relationPriority=new Map(),report=()=>{}
+  count=8,now=new Date(),recheck=false,state={},refreshDetails=false,refreshContext=false,documents=[],relationPriority=new Map(),itemPriority=new Map(),report=()=>{}
 }={}){
   const limit=integer(count,8,25);
   const due=(contract)=>{
@@ -76,16 +76,30 @@ export function planCommitmentChecks(catalog,{
   const free=limit-quota,explore=free>=4?Math.max(1,Math.floor(free/4)):0;
   // Pequena reserva dentro da parte dirigida, sem reduzir exploração/revisão.
   // Preferir assinatura CGU compatível; contexto local continua só uma pista.
-  const ranked=rows=>rows.filter(c=>relationPriority.has(c.id)).sort((a,b)=>relationPriority.get(b.id)-relationPriority.get(a.id));
-  const directed=ranked(pending).slice(0,Math.min(2,Math.floor((free-explore)/3)));
+  const ranked=rows=>rows.filter(c=>relationPriority.has(c.id)).sort((a,b)=>relationPriority.get(b.id)-relationPriority.get(a.id)||
+    (itemPriority.get(b.id)||0)-(itemPriority.get(a.id)||0));
+  const itemRanked=rows=>rotate(rows.filter(c=>itemPriority.has(c.id))).sort((a,b)=>itemPriority.get(b.id)-itemPriority.get(a.id));
+  const directedLimit=Math.min(2,Math.floor((free-explore)/3));
+  const directed=ranked(pending).slice(0,directedLimit);
+  // Uma vaga já existente: preservar pelo menos um alvo formal e todos
+  // os alvos de assinatura CGU antes de deslocar uma consulta.
+  const itemTarget=itemRanked(pending).find(c=>!directed.includes(c));
+  if(itemTarget&&directedLimit>0&&!directed.some(c=>itemPriority.has(c.id))){
+   if(directed.length<directedLimit)directed.push(itemTarget);
+   else if(directedLimit>1&&relationPriority.get(directed.at(-1).id)!==2)directed[directed.length-1]=itemTarget;
+  }
   const selected=[...directed,...pending.filter(c=>!directed.includes(c))].slice(0,free-explore);
   const selectedIds=new Set(selected.map(c=>c.id));
   selected.push(...rotate(pending.filter(c=>!selectedIds.has(c.id))).slice(0,free-selected.length));
-  const reviewDirected=ranked(rotate(review)).filter(c=>relationPriority.get(c.id)===2).slice(0,Math.min(1,Math.floor(quota/2)));
+  const reviewLimit=Math.min(1,Math.floor(quota/2));
+  const reviewDirected=ranked(rotate(review)).filter(c=>relationPriority.get(c.id)===2).slice(0,reviewLimit);
+  if(reviewDirected.length<reviewLimit)reviewDirected.push(...itemRanked(review).slice(0,reviewLimit-reviewDirected.length));
   selected.push(...[...reviewDirected,...rotate(review).filter(c=>!reviewDirected.includes(c))].slice(0,limit-selected.length));
   selected.push(...pending.filter(c=>!selected.some(s=>s.id===c.id)).slice(0,limit-selected.length));
   report({eligible:eligible.length,pending:pending.length,review:review.length,relationEligible:eligible.filter(c=>relationPriority.has(c.id)).length,
-    relationSelected:selected.filter(c=>relationPriority.has(c.id)).length,directed:directed.length,reviewDirected:reviewDirected.length});
+    relationSelected:selected.filter(c=>relationPriority.has(c.id)).length,directed:directed.length,reviewDirected:reviewDirected.length,
+    itemEligible:eligible.filter(c=>itemPriority.has(c.id)).length,itemSelected:selected.filter(c=>itemPriority.has(c.id)).length,
+    itemDirected:directed.filter(c=>itemPriority.has(c.id)).length,itemReviewDirected:reviewDirected.filter(c=>itemPriority.has(c.id)).length});
   return selected.map(c=>({id:c.id,pncpId:c.pncpId}));
 }
 async function main(){
@@ -102,7 +116,7 @@ async function main(){
   const recovery=buildContractRelationRecovery(buildIntegratedIndex({months,contracts:catalog.contracts,cguContracts}),catalog.contracts);
   console.log('R6: lacunas de identidade contratual (somente contagens): '+JSON.stringify(recovery.report));
   const batch=planCommitmentChecks(catalog,{
-    state,refreshDetails:true,refreshContext:true,documents,relationPriority:recovery.priority,
+    state,refreshDetails:true,refreshContext:true,documents,relationPriority:recovery.priority,itemPriority:recovery.itemPriority,
     report:r=>console.log('R6: plano de recuperação contratual (somente contagens): '+JSON.stringify(r)),
     count:process.env.PNCP_COMMITMENT_BATCH||8,
     recheck:process.env.PNCP_COMMITMENT_RECHECK==='true'
