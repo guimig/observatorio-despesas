@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {planHistoricalReviews,prepareHistoricalReview,phaseKey,reviewHistoricalCgu,historicalEmptyCandidates} from '../src/review-cgu-history.mjs';
 import {mergeMonth,emptyMonth,persistWindow,validatePublishedData} from '../src/store.mjs';
-import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,mkdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const now=new Date('2026-11-24T16:00:00Z'),date='2024-01-02',id='158459264222024NE000001';
@@ -100,4 +100,28 @@ test('A7: vagas de dias isolados e sequencias chegam aos tres exercicios mesmo s
   yearsByKind[target.emptyStreak===1?'single':'repeated'].add(target.date.slice(0,4));
  }
  assert.equal(yearsByKind.single.size,3);assert.equal(yearsByKind.repeated.size,3);
+});
+
+test('A8: revisão isola colisão canônica legada sem bloquear outras fases válidas',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'review-legacy-identity-'));
+ try{
+  const priorDate='2024-01-02',laterDate='2024-02-01';
+  const original=mergeMonth(null,'2024-01',[patch()],now).data;
+  const later={...ne,date:laterDate,cents:200};
+  const latePatch={documents:[later],links:[],coverage:{date:laterDate,phase:1,complete:true,count:1,invalid:0}};
+  const otherDate='2024-02-02',other={id:'158459264222024NS000021',date:otherDate,phase:2,cents:50};
+  const otherPatch={documents:[other],links:[],coverage:{date:otherDate,phase:2,complete:true,count:1,invalid:0}};
+  const feb=mergeMonth(null,'2024-02',[latePatch,otherPatch],now).data;
+  await mkdir(join(root,'data','months'),{recursive:true});
+  await writeFile(join(root,'data','manifest.json'),JSON.stringify({schema_version:1,unit:'158459',status:'dados_publicados',months:['2024-01','2024-02']}));
+  for(const m of [original,feb])await writeFile(join(root,'data','months',m.month+'.json'),JSON.stringify(m));
+  const out=await reviewHistoricalCgu({root,token:'fake',now,limit:4,statePath:join(root,'state.json'),
+   collect:async(d)=>d==='02/01/2024'?patch():d==='01/02/2024'?latePatch:{...otherPatch,documents:[{...other,cents:51}]}});
+  assert.equal(out.completed,1);assert.equal(out.changedPhases,1);
+  assert.equal(out.failures.document_duplicate_other_date,2);
+  const {months}=await validatePublishedData(root);
+  assert.equal(months.flatMap(m=>m.documents).filter(d=>d.id===id).length,2);
+  assert.equal(months[1].documents.find(d=>d.id===other.id).cents,51);
+  assert.equal(months[0].documents[0].date,priorDate);
+ }finally{await rm(root,{recursive:true,force:true});}
 });
