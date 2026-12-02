@@ -26,14 +26,14 @@ test('R1 preserva reservas e distribui vagas comuns pelo passivo elegível, com 
 test('R1 reserva pistas explícitas conhecidas nos dois sentidos, sem incluir origem ambígua, cooldown ou fora do recorte',()=>{
  const a=nid(2026,1),b=nid(2026,2),p=pid(2026,1),q=pid(2026,2),dup=pid(2026,3),cool=pid(2026,4);
  const rows=[month('2026-01',[doc(a,1,{relatedIds:[p]}),doc(b,1),doc(p,3),doc(q,3,{relatedIds:[b,b]}),doc(dup,3,{relatedIds:[a]}),doc(cool,3,{relatedIds:[a]}),
-  ...Array.from({length:9},(_,i)=>doc(pid(2026,i+5),3)),doc(pid(2023,1),3)]) ,
+  ...Array.from({length:9},(_,i)=>doc(pid(2026,i+5),3)),doc('invalid-payment',3)]) ,
   month('2026-02',[doc(dup,3)])];
  const state={[impactAttemptKey(rows[0],cool,'payment')]:'2026-11-30'};
  const tasks=Array.from({length:8},(_,i)=>task(pid(2026,i+5)));
  const r=adaptPaymentRecovery(tasks,rows,{enabled:true,now,state,slot:0});
  assert.equal(r.summary.withKnownHints,2);assert.equal(r.summary.cooldown,1);assert.equal(r.summary.ambiguousOrInvalid,2);
  assert.equal(r.summary.selectedWithKnownHints,2);assert.ok(r.summary.reservedForHints<=2);
- assert.ok(!r.tasks.some(t=>[dup,cool,pid(2023,1)].includes(t.id)));
+ assert.ok(!r.tasks.some(t=>[dup,cool,'invalid-payment'].includes(t.id)));
  assert.equal(r.summary.pending,r.summary.eligible+r.summary.cooldown+r.summary.ambiguousOrInvalid+r.summary.protected);
  assert.equal(adaptPaymentRecovery(tasks,rows,{enabled:false,now}).tasks,tasks);
 });
@@ -57,4 +57,13 @@ test('R1 mede pares únicos persistidos, perdas e origens recuperadas, sem confu
  assert.equal(r.netPairs,1);assert.equal(r.newPairsWithKnownOrigin,1);assert.equal(r.knownOriginsRecovered,1);
  assert.equal(r.newPairsPerRequest,.5);assert.equal(r.byYear['2026'].newPairs,2);
  assert.ok(!JSON.stringify(r).includes(p));assert.equal(summarizePaymentRelationRecovery(before,before).newPairsPerRequest,null);
+});
+
+test('R1 aceita espécies documentais de fase 3 reconhecidas pelo coletor canônico',()=>{
+ const p='158459264222026NS000001',q=pid(2026,1),a=nid(2026,2);
+ const rows=[month('2026-01',[doc(p,3),doc(q,3),doc(a,1)])];
+ const r=adaptPaymentRecovery([task(q),task(p)],rows,{enabled:true,now});
+ assert.equal(r.summary.eligible,2);assert.ok(r.tasks.some(t=>t.id===p));
+ const after=[month('2026-01',[doc(p,3,{paymentLinksChecked:true}),doc(q,3),doc(a,1)],[{from:p,to:a,cents:100}])];
+ assert.equal(summarizePaymentRelationRecovery(rows,after,{requests:1}).newPairsWithKnownOrigin,1);
 });
