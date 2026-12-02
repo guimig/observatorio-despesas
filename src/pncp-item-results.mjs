@@ -118,6 +118,6 @@ export function planItemResults(procedures,{state={},now=new Date(),limit=15,slo
  // Usa a mesma fila após remover as vagas dirigidas e já drenadas.
  pending.splice(0,pending.length,...ordinary);
  const second=drain(reviews,limit-first.length);
- const selected=first.concat(second,drain(pending,limit-first.length-second.length));
- report({pending:pendingCount,reviewDue:reviewCount,cooling,selected:selected.length});return selected;
+ const tasks=first.concat(second,drain(pending,limit-first.length-second.length));
+ report({pending:pendingCount,reviewDue:reviewCount,cooling,selected:tasks.length});return tasks;
 }
