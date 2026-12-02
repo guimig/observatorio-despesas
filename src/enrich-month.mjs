@@ -668,7 +668,7 @@ async function main(){
   console.log('Impactos priorizados por relação CGU: '+JSON.stringify({selected:impactPlan.selected,contractPriority:impactPlan.contractPriority,paymentPriority:impactPlan.paymentPriority,contractPendingDocuments:impactPlan.contractPendingDocuments,contractPendingPaymentPairs:impactPlan.contractPendingPaymentPairs}));
   const {tasks:plannedTasks,summary:chronologyPlan}=planChronologyEnrichment(base,months,{
     slot,state:historyState,now,review:Boolean(statePath),maxItems:args.maxItems,
-    maxItemHistories:args.maxItemHistories,maxHistoryRechecks:args.maxHistoryRechecks,cguContracts,rapTrajectories,ndHistoryPriority:!selected
+    maxItemHistories:args.maxItemHistories,maxHistoryRechecks:args.maxHistoryRechecks,cguContracts,rapTrajectories,ndHistoryPriority:!selected,relationalCatalogPriority:!selected&&process.env.ENRICH_INTENSIVE==='true'
   });
   const beforeImpacts=summarizeImpactBacklog(months);
   const paymentRecoveryEnabled=!selected&&process.env.ENRICH_INTENSIVE==='true'&&process.env.ENRICH_PAYMENT_BACKLOG_PRIORITY==='true';
