@@ -15,7 +15,7 @@ const emptyPhase=()=>({documents:0,listedYearDiffers:0,nd:{},
  components:Object.fromEntries(ND_COMPONENTS.map(d=>[d,{}]))});
 // Coerência interna de descrições, não uma tabela oficial CONNATSOF.
 // Normalizar somente acentos, caixa e espaços; não inferir sinônimos.
-const normalizedDescription=value=>typeof value==='string'?
+export const normalizedDescription=value=>typeof value==='string'?
  value.normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase('pt-BR').trim().replace(/\s+/g,' '):'';
 function describeCandidate(groups,code,item){
  let g=groups.get(code);
@@ -73,7 +73,7 @@ function recordNdRecovery(preflight,nd,ndBlockers){
 const emptyItems=()=>({commitments:0,catalog:{},nddByCommitment:{},items:0,subelement:{},candidate:{},
  subelementLabelPresent:0,itemValues:{},catalogValueEvidence:{},distinctCandidateCodes:0,monetaryPreflight:{commitments:0,historyStatus:{},referenceComparison:{},classificationStatus:{},technicalCandidates:0,technicalCandidateItems:0,ndTechnicalCandidates:0,ndTechnicalCandidateItems:0,operationCounts:{},ndOperationCounts:{},excludedReasons:{},ndExcludedReasons:{},ndRecovery:{cohorts:{},blockerCombinations:{},referenceOnly:{commitments:0,comparison:{},meaning:{},chronologyReason:{}}}}});
 
-export function auditExpenseNature({index,dictionaries=[],years=[],today}){
+export function auditExpenseNature({index,dictionaries=[],years=[],today,onCandidateGroup=()=>{}}){
  const experiment=createNatureAggregationExperiment();
  const byYear=new Map(),excluded={invalid_identity:0,before_cutoff:0,invalid_listing:0};
  function get(year){
@@ -182,6 +182,7 @@ export function auditExpenseNature({index,dictionaries=[],years=[],today}){
   row.ndd.distinctCandidateCodes=_descriptions.size;
   const descriptionEvidence=summarizeDescriptionEvidence(_descriptions);
   if(descriptionEvidence.codes!==row.ndd.distinctCandidateCodes||descriptionEvidence.items!==(row.ndd.candidate.derived_candidate||0)||descriptionEvidence.technicalItems!==row.ndd.monetaryPreflight.technicalCandidateItems)throw Error('NDD description evidence coverage mismatch');
+  for(const [code,g] of _descriptions)onCandidateGroup({year:row.year,code,items:g.items,technicalItems:g.technicalItems,describedItems:g.describedItems,labels:[...g.labels]});
   row.ndd.descriptionEvidence=descriptionEvidence;
   row.ndd.aggregationExperiment=experiment.summarizeYear(row.year);
   const e=row.ndd.aggregationExperiment,p=row.ndd.monetaryPreflight;
