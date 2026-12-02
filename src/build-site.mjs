@@ -1,5 +1,5 @@
 /** Build estático por allowlist: somente a interface e JSONs públicos validados. */
-import { copyFile, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, rm, readFile, writeFile, readdir, stat } from 'node:fs/promises';
 import { join, resolve, dirname } from 'node:path';
 import { validatePublishedData } from './store.mjs';
 import {readPublicDictionaries,SIOP_PUBLIC_PATH} from './siop-public-catalog.mjs';
@@ -15,6 +15,28 @@ import {assertPublicSafe} from './privacy.mjs';
 import {validateParticipantReferences} from './collect-pncp-ata-participants.mjs';
 import {validateTenderCatalog} from './collect-pncp-tender-items.mjs';
 
+/** Medição pós-build: somente arquivos efetivamente publicados, bytes sem compressão.
+ * Não é medição de transferência HTTP, latência nem memória do navegador. */
+export async function summarizePublishedSizes(root){
+ const groups={},total={files:0,bytes:0,maxFileBytes:0};
+ const add=(group,bytes)=>{
+  const bucket=groups[group]??={files:0,bytes:0,maxFileBytes:0};
+  for(const row of [bucket,total]){row.files++;row.bytes+=bytes;row.maxFileBytes=Math.max(row.maxFileBytes,bytes);}
+ };
+ const walk=async(dir,prefix='')=>{
+  for(const entry of await readdir(dir,{withFileTypes:true})){
+   const path=join(dir,entry.name),rel=prefix+entry.name;
+   if(entry.isDirectory()){await walk(path,rel+'/');continue;}
+   if(!entry.isFile())throw Error('Entrada de publicação não autorizada');
+   const group=rel.startsWith('data/months/')?'months':rel.startsWith('data/procurement/')?'procurement':
+    rel==='data/coverage-index.json'||rel==='data/relationship-index.json'?'indexes':
+    rel.startsWith('data/')?'otherData':rel.startsWith('assets/')?'assets':'interface';
+   add(group,(await stat(path)).size);
+  }
+ };
+ await walk(root);return {total,groups};
+}
+
 export async function buildSite(root = process.cwd(), destination = 'dist') {
   const base = resolve(root), output = resolve(base, destination);
   if (output === base || !output.startsWith(base + '/')) {
@@ -28,7 +50,7 @@ export async function buildSite(root = process.cwd(), destination = 'dist') {
   await mkdir(join(output, 'assets'), { recursive: true });
   await mkdir(join(output, 'data', 'months'), { recursive: true });
 
-  for (const file of ['index.html', '.nojekyll', 'assets/app.js', 'assets/budget-classification.js','assets/nature-monetary-eligibility.js','assets/nature-aggregation.js','assets/nd-pilot.js','assets/nd-pilot-panel.js', 'assets/budget-history.js', 'assets/budget-panel.js', 'assets/budget-crosswalk.js', 'assets/integrated-trajectory.js', 'assets/procurement-links.js', 'assets/procurement-financial-evidence.js', 'assets/procurement-evidence-coverage.js', 'assets/procurement-evidence-audit.js', 'assets/procurement-audit-report.js', 'assets/procurement-structured-filters.js', 'assets/pncp-modalities.js', 'assets/instrument-types.js', 'assets/document-species.js', 'assets/quality.js', 'assets/coverage-panel.js', 'assets/trajectory.js', 'assets/dialog-scroll.js', 'assets/siafi-movement-audit.js', 'assets/siafi-movement-reconciliation.js', 'assets/rap-trajectory.js', 'assets/style.css',
+  for (const file of ['index.html', '.nojekyll', 'assets/app.js', 'assets/public-loaders.js', 'assets/budget-classification.js','assets/nature-monetary-eligibility.js','assets/nature-aggregation.js','assets/nd-pilot.js','assets/nd-pilot-panel.js', 'assets/budget-history.js', 'assets/budget-panel.js', 'assets/budget-crosswalk.js', 'assets/integrated-trajectory.js', 'assets/procurement-links.js', 'assets/procurement-financial-evidence.js', 'assets/procurement-evidence-coverage.js', 'assets/procurement-evidence-audit.js', 'assets/procurement-audit-report.js', 'assets/procurement-structured-filters.js', 'assets/pncp-modalities.js', 'assets/instrument-types.js', 'assets/document-species.js', 'assets/quality.js', 'assets/coverage-panel.js', 'assets/trajectory.js', 'assets/dialog-scroll.js', 'assets/siafi-movement-audit.js', 'assets/siafi-movement-reconciliation.js', 'assets/rap-trajectory.js', 'assets/style.css',
     'assets/source-sans-3-latin.woff2', 'assets/source-sans-3-OFL.txt', 'data/manifest.json']) {
     await copyFile(join(base, file), join(output, file));
   }
@@ -97,6 +119,7 @@ export async function buildSite(root = process.cwd(), destination = 'dist') {
   // Confere que só arquivos enumerados entraram no site; nenhum segredo ou fonte bruta.
   const exported = JSON.parse(await readFile(join(output, 'data', 'manifest.json'), 'utf8'));
   if (exported.months.length !== months.length) throw Error('Manifesto publicado inconsistente');
+  console.log('F2: tamanho dos arquivos efetivamente publicados (bytes sem compressao): '+JSON.stringify(await summarizePublishedSizes(output)));
   return { months: months.length, documents: months.reduce((n, month) =>
     n + month.documents.length, 0), ...(procurement?{contracts:procurement.contracts.length}:{}), ...(notices?{notices:notices.notices.length}:{}) };
 }
