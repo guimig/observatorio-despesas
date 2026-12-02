@@ -6,6 +6,7 @@ import {publicItemDescription} from './enrich-cgu.mjs';
 import {publicNarrativeText} from './public-narrative.mjs';
 import {CAMPUS_UG,CAMPUS_CNPJ,REITORIA_CNPJ,normalizeProcess} from './procurement.mjs';
 import {CONTRACT_FIELDS} from './pncp-record-revisions.mjs';
+import {listingConflict} from './catalog-listing-integrity.mjs';
 import {validateCommitmentMetadata,validateContextualCommitments} from './pncp-commitment-fields.mjs';
 
 const SOURCE=new Set(['pncp','compras']);
@@ -207,7 +208,7 @@ export function validateProcurement(data){
 }
 export function mergeProcurement(current,scans,now=new Date()){
   const previous=validateProcurement(structuredClone(current??blankProcurement()));
-  const next=structuredClone(previous);
+  const next=structuredClone(previous),rejected=[];
   for(const scan of scans){
     const {source,month,records,skipped=0,status='complete',httpStatus,closedMonth}=scan;
     if(!SOURCE.has(source)||!MONTH.test(month)||!Array.isArray(records)||
@@ -237,6 +238,19 @@ export function mergeProcurement(current,scans,now=new Date()){
         count:next.contracts.filter(r=>r.source===source&&r.publishedMonth===month).length,
         skipped:Math.max(skipped,before?.skipped||0)});
       continue;
+    }
+    if(status==='complete'){
+      const conflict=listingConflict(next.contracts,records,r=>r.source===source&&r.publishedMonth===month);
+      if(conflict){
+        rejected.push({source,month,...conflict});
+        // Uma resposta integral que omite identidade contradiz o fechamento
+        // anterior. Reabrir apenas esta competência, preservando todo o acervo.
+        if(conflict.reason==='listing_regression'&&before){
+          next.coverage=next.coverage.filter(c=>c.source!==source||c.month!==month);
+          next.coverage.push({source,month,status:'partial',count:conflict.retained,skipped:before.skipped||0});
+        }
+        continue;
+      }
     }
     if(before?.status==='complete' && status!=='complete')continue;
     if(status==='unavailable'&&before?.status==='partial')continue;
@@ -310,9 +324,10 @@ export function mergeProcurement(current,scans,now=new Date()){
     const value=structuredClone(obj);delete value.updated_at;
     return JSON.stringify(sortKeys(value));
   };
-  if(canonical(next)===canonical(previous))return {changed:false,data:previous};
+  const evidence=rejected.length?{rejected}:{};
+  if(canonical(next)===canonical(previous))return {changed:false,data:previous,...evidence};
   next.updated_at=now.toISOString();
-  return {changed:true,data:next};
+  return {changed:true,data:next,...evidence};
 }
 
 /** Enriquecimento por contrato PNCP, com checkpoint no catálogo (sem novo JSON). */

@@ -54,6 +54,12 @@ export async function scanNoticeModalities(selected,modalities,{
   month:selected,planned:modalities.length,attempted:scans.length,complete,partial,
   unavailable:failures.length,deferred,records:total,stopReason,failureReasons,failures}};
 }
+export function reconcileNoticeSummary(summary,rejected=[]){
+ if(!rejected.length)return summary;
+ if(rejected.length>summary.complete)throw Error('Contagem de conflitos PNCP divergente');
+ return {...summary,status:'partial',complete:summary.complete-rejected.length,
+  mergeConflicts:rejected.length,conflicts:rejected};
+}
 async function reportSourceStatus(summary){
  console.log('Estado efetivo das modalidades PNCP: '+JSON.stringify(summary));
  if(process.env.GITHUB_OUTPUT)await appendFile(process.env.GITHUB_OUTPUT,'status='+summary.status+'\n');
@@ -79,7 +85,7 @@ async function main(){
   const modalities=Object.keys(MODALITIES).map(Number).filter(m=>!plan||plan.pending.includes(m));
   const {scans,summary}=await scanNoticeModalities(selected,modalities,{log:console.log});
   const outcome=await writeNotices(process.cwd(),scans);
-  await reportSourceStatus(summary);
+  await reportSourceStatus(reconcileNoticeSummary(summary,outcome.rejected||[]));
   console.log('PNCP contratações por modalidade: '+summary.records+
     ' registros obtidos, '+summary.unavailable+' consulta(s) indisponível(is), '+
     summary.deferred+' adiada(s), '+outcome.data.notices.length+' registros no catálogo histórico; '+

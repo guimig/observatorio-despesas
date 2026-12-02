@@ -170,3 +170,14 @@ test('mudanca do mes de publicacao de ID ainda pendente exige revisao',()=>{
  ],{now}),e=>e.code==='pending_month_changed');
  assert.equal(first.pncpDelta.pendingPublications[0].publishedMonth,'2026-09');
 });
+
+test('B1: recuperação de checkpoint não elimina identidade já observada no mês nem limpa fila',async()=>{
+ const existing=mergeProcurement(queued().data,[{source:'pncp',month:'2026-09',status:'complete',
+  records:[normalizePncp(raw(REITORIA_CNPJ+'-2-000777/2026',{published:'2026-09-08'}))]}],NOW).data;
+ await withCatalog(existing,async(root,file)=>{
+  const before=await readFile(file,'utf8');
+  const result=await recoverPncpPending({root,now:NOW,scanFn:async()=>scanned()});
+  assert.equal(result.status,'invalid_reconciliation');assert.equal(result.reason,'listing_regression');
+  assert.equal(result.changed,false);assert.equal(await readFile(file,'utf8'),before);
+ });
+});
