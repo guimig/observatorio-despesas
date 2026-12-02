@@ -18,14 +18,18 @@ export function planPncpRecovery(catalog,{now=new Date()}={}){
    throw Error('Relogio invalido');
  const queue=(catalog.pncpDelta?.pendingPublications??[]).filter(x=>inScopeMonth(x.publishedMonth));
  if(!queue.length)return null;
- const month=queue[0].publishedMonth;
- if(!MONTH.test(month))throw Error('Mes pendente invalido');
- // A data de publicacao precisa ser consultavel, nunca marcar mes futuro.
+ // Rodizio por dia civil de Brasilia entre meses distintos elegiveis.
+ // Uma falha nao prende toda a fila; nenhum checkpoint novo e necessario.
  const parts=new Intl.DateTimeFormat('en-US',{timeZone:'America/Sao_Paulo',
    year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
  const values=Object.fromEntries(parts.map(x=>[x.type,x.value]));
  const currentMonth=values.year+'-'+values.month;
- if(month>currentMonth)return {status:'future_month'};
+ const months=[...new Set(queue.map(x=>x.publishedMonth))].filter(m=>m<=currentMonth).sort();
+ if(!months.length)return {status:'future_month'};
+ const day=values.year+'-'+values.month+'-'+values.day;
+ const slot=Math.floor(Date.parse(day+'T00:00:00Z')/86400000);
+ const month=months[slot%months.length];
+ if(!MONTH.test(month))throw Error('Mes pendente invalido');
  return {status:'ready',month,pendingInMonth:queue.filter(x=>
    x.publishedMonth===month).length};
 }
@@ -53,18 +57,18 @@ export async function recoverPncpPending({
  if(dryRun)return {...plan,status:'dry_run',changed:false};
  let batch;
  try{batch=await scanFn(plan.month,{maxPages});}
- catch(error){return {status:'unavailable',reason:safeCode(error),
+ catch(error){return {status:'unavailable',reason:safeCode(error),month:plan.month,
    changed:false,pendingInMonth:plan.pendingInMonth};}
  if(!batch||!Array.isArray(batch.records)||
     !Number.isSafeInteger(batch.skipped)||batch.skipped!==0||
     batch.records.some(x=>x?.source!=='pncp'||x.publishedMonth!==plan.month))
-   return {status:'invalid_month_scan',changed:false,
+   return {status:'invalid_month_scan',changed:false,month:plan.month,
      pendingInMonth:plan.pendingInMonth};
  const pendingIds=new Set(existing.pncpDelta.pendingPublications
    .filter(x=>x.publishedMonth===plan.month).map(x=>x.id));
  const present=new Set(batch.records.map(x=>x.id));
  const missing=[...pendingIds].filter(id=>!present.has(id)).length;
- if(missing)return {status:'unresolved_publications',changed:false,
+ if(missing)return {status:'unresolved_publications',changed:false,month:plan.month,
    pendingInMonth:plan.pendingInMonth,missingCount:missing};
  let merged;
  try{
@@ -73,12 +77,12 @@ export async function recoverPncpPending({
      records:batch.records,skipped:0,...(plan.month<brazilMonth(now)?{closedMonth:true}:{})
    }],now);
  }catch{
-   return {status:'invalid_reconciliation',changed:false,
+   return {status:'invalid_reconciliation',changed:false,month:plan.month,
      pendingInMonth:plan.pendingInMonth};
  }
  // A recuperação mensal por checkpoint não pode limpar a fila quando uma
  // identidade canônica previamente conhecida desapareceu da mesma listagem.
- if(merged.rejected?.length)return {status:'invalid_reconciliation',changed:false,
+ if(merged.rejected?.length)return {status:'invalid_reconciliation',changed:false,month:plan.month,
    pendingInMonth:plan.pendingInMonth,reason:merged.rejected[0].reason};
  const next=structuredClone(merged.data);
  const remaining=next.pncpDelta.pendingPublications.filter(x=>

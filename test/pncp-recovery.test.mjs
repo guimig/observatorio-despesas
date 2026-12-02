@@ -181,3 +181,56 @@ test('B1: recuperação de checkpoint não elimina identidade já observada no m
   assert.equal(result.changed,false);assert.equal(await readFile(file,'utf8'),before);
  });
 });
+
+function rotatingQueue(){
+ const data=queued().data;
+ data.pncpDelta.pendingPublications.push(
+  ...[['2026-07','000991'],['2026-08','000992'],['2026-08','000993'],['2026-12','000994']]
+   .map(([publishedMonth,seq])=>({id:'pncp:'+REITORIA_CNPJ+'-2-'+seq+'/2026',publishedMonth}))
+ );
+ data.pncpDelta.pendingPublications.sort((a,b)=>a.publishedMonth.localeCompare(b.publishedMonth)||a.id.localeCompare(b.id));
+ return validateProcurement(data);
+}
+
+test('I4: rodizio diario por competencia elegivel, sem ponderar pelo numero de IDs nem consultar mes futuro',()=>{
+ const data=rotatingQueue();
+ const dates=[23,24,25].map(day=>new Date('2026-11-'+day+'T16:00:00Z'));
+ const plans=dates.map(now=>planPncpRecovery(data,{now}));
+ assert.deepEqual(new Set(plans.map(x=>x.month)),new Set(['2026-07','2026-08','2026-09']));
+ assert.equal(plans.find(x=>x.month==='2026-08').pendingInMonth,2);
+ assert.deepEqual(planPncpRecovery(data,{now:new Date('2026-11-23T23:59:59Z')}),
+  planPncpRecovery(data,{now:new Date('2026-11-24T02:59:59Z')}));
+ const future=structuredClone(data);
+ future.pncpDelta.pendingPublications=future.pncpDelta.pendingPublications.filter(x=>x.publishedMonth==='2026-12');
+ assert.deepEqual(planPncpRecovery(future,{now:NOW}),{status:'future_month'});
+ assert.throws(()=>planPncpRecovery(data,{now:new Date(NaN)}),/Relogio invalido/);
+});
+
+test('I4: mes indisponivel nao impede recuperar outro no dia seguinte; pendencias preservadas',async()=>{
+ const data=rotatingQueue(),nextDay=new Date(NOW.getTime()+86400000);
+ const first=planPncpRecovery(data,{now:NOW}),second=planPncpRecovery(data,{now:nextDay});
+ assert.notEqual(first.month,second.month);
+ await withCatalog(data,async(root,file)=>{
+  const before=await readFile(file,'utf8');let calls=0;
+  const failed=await recoverPncpPending({root,now:NOW,scanFn:async(month,{maxPages})=>{
+   calls++;assert.equal(month,first.month);assert.equal(maxPages,25);
+   throw Error('fonte indisponivel');
+  }});
+  assert.equal(failed.status,'unavailable');
+  assert.equal(failed.month,first.month);
+  assert.equal(await readFile(file,'utf8'),before);
+  const selected=data.pncpDelta.pendingPublications.filter(x=>x.publishedMonth===second.month);
+  const outcome=await recoverPncpPending({root,now:nextDay,scanFn:async(month,{maxPages})=>{
+   calls++;assert.equal(month,second.month);assert.equal(maxPages,25);
+   return {records:selected.map(x=>normalizePncp(raw(x.id.slice(5),{published:month+'-08'}))),skipped:0};
+  }});
+  assert.equal(outcome.status,'recovered');
+  assert.equal(outcome.month,second.month);
+  assert.equal(outcome.recoveredIds,selected.length);
+  assert.equal(calls,2);
+  const after=validateProcurement(JSON.parse(await readFile(file,'utf8')));
+  assert.deepEqual(after.pncpDelta.pendingPublications,data.pncpDelta.pendingPublications.filter(x=>x.publishedMonth!==second.month));
+  assert.equal(after.pncpDelta.through,data.pncpDelta.through);
+  assert.ok(after.contracts.some(x=>x.pncpId===OLD_ID));
+ });
+});
