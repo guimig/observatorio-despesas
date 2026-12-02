@@ -15,6 +15,7 @@ import {auditBudgetCrosswalk} from '../assets/budget-crosswalk.js';
 import {auditFinancialRelations} from './financial-relation-audit.mjs';
 import {buildItemRelationRecovery} from './item-relation-recovery.mjs';
 import {buildContractRelationRecovery} from './contract-relation-recovery.mjs';
+import {buildRapTrajectories,summarizeRapLocalReadiness,summarizeRapReadiness} from '../assets/rap-trajectory.js';
 export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,budgetHistory={},now=new Date()}){
  const financial=diagnoseCoverage(months,{now});
  const index=buildIntegratedIndex({months,contracts,notices,atas,arpDetails,tender,cguContracts,totalMonths:months.length});
@@ -29,6 +30,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
  const items=tender.procedures.flatMap(p=>p.items);
  const expenseNature=auditExpenseNature({index,dictionaries,years:Object.keys(coverageByYear),today:financial.asOf});
  const ndPilot=auditNdPilot({months,natureAudit:expenseNature,today:financial.asOf});
+ const rapTrajectories=buildRapTrajectories(months,{today:financial.asOf,totalMonths:months.length});
  // Simulação sobre checkpoints canônicos, sem cache operacional ou exclusões
  // das filas textuais. Não é previsão de chamadas nem resultado da coleta.
  let classificationRecoveryPlan;
@@ -53,7 +55,8 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
    annualYearsUnderReview:budgetHistory.annual?.years?.filter(r=>r.status==='review_zero').length||0,
    legacyMonths:budgetHistory.legacy?.months?.length||0,
    indexReference:commonReference(budgetHistory.indices?.series),accountingReconciled:false},
-  integration,financialRelations:auditFinancialRelations(months,index),itemRelationRecovery:buildItemRelationRecovery(index).report,contractRelationRecovery:buildContractRelationRecovery(index,contracts).report,budgetCrosswalk,expenseNature,ndPilot,classificationRecoveryPlan,
+  integration,financialRelations:auditFinancialRelations(months,index),itemRelationRecovery:buildItemRelationRecovery(index).report,contractRelationRecovery:buildContractRelationRecovery(index,contracts).report,
+  rapReadiness:summarizeRapReadiness(rapTrajectories),rapLocalReadiness:summarizeRapLocalReadiness(rapTrajectories),budgetCrosswalk,expenseNature,ndPilot,classificationRecoveryPlan,
   caveat:'Contagens do acervo examinado; nao representam cobertura total, atribuicao de campus ou saldos homologados.'};
 }
 export async function readFourFrontsAudit(root=process.cwd(),now=new Date()){

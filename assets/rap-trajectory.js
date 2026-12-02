@@ -178,6 +178,7 @@ function listingCoverage(months,today){
   const row={from,before:today,expected,complete};memo.set(y,row);return row;
  };
 }
+const GLOBAL_RAP_REASONS=new Set(['months_missing','listing_unknown','listing_partial']);
 function assessReadiness(e,other,listing,today){
  const reasons=[],h=e.history,all=[...e.impacts,...other];
  if(e.originStatus!=='collected')reasons.push(e.originStatus==='ambiguous'?'origin_ambiguous':'origin_missing');
@@ -194,9 +195,16 @@ function assessReadiness(e,other,listing,today){
  if(!e.allMonthsLoaded)reasons.push('months_missing');
  if(listing.expected===null)reasons.push('listing_unknown');
  else if(listing.complete!==listing.expected)reasons.push('listing_partial');
+ const localReasons=reasons.filter(r=>!GLOBAL_RAP_REASONS.has(r));
+ const missing=all.filter(i=>['unavailable','partial_fields'].includes(i.status));
+ const gap=e.explicitRapEvidence&&localReasons.length===1&&localReasons[0]==='impacts_incomplete'&&
+  missing.length===1&&!missing[0].relatedOnly&&missing[0].month&&[2,3].includes(missing[0].phase)?missing[0]:null;
+ // Única lacuna observada no acervo local; não comprova universo completo.
+ // Identidade transitória utilizada apenas para selecionar a consulta existente.
+ const lastImpactGap=gap?{id:gap.id,phase:gap.phase,status:gap.status,relevant:e.impacts.includes(gap)}:null;
  return {status:!e.explicitRapEvidence?'reference_only':reasons.length?'gaps':'reviewable',
   reasons,listing:{...listing},otherIncomplete:other.filter(i=>i.status!=='complete_fields').length,
-  accountingReady:false};
+  localReasons,lastImpactGap,accountingReady:false};
 }
 export function summarizeRapReadiness(entries){
  const empty=()=>({candidates:0,reference_only:0,gaps:0,reviewable:0,accountingReady:0});
@@ -208,4 +216,31 @@ export function summarizeRapReadiness(entries){
  }
  result.byYear=[...years.values()].sort((a,b)=>a.year-b.year);
  return result;
+}
+
+/** R7: diagnóstico exclusivo das lacunas locais sem esconder a cobertura
+ * global. Nem mesmo uma trajetória localmente completa autoriza saldo. */
+export function summarizeRapLocalReadiness(entries){
+ const counts=()=>({candidates:0,explicit:0,withGlobalCoverageGap:0,localStatus:{},localReasons:{},
+  relevantImpacts:{},lastGapPhase:{},lastGapStatus:{}});
+ const report={...counts(),byOriginYear:{},accountingReady:false};
+ const inc=(o,k)=>{o[k]=(o[k]||0)+1;};
+ for(const e of entries.values()){
+  const local=e.readiness.localReasons??e.readiness.reasons.filter(r=>!GLOBAL_RAP_REASONS.has(r));
+  const gap=e.readiness.lastImpactGap;
+  const status=!e.explicitRapEvidence?'reference_only':!local.length?'local_complete':
+   gap?gap.relevant?'last_relevant_impact_gap':'last_other_impact_gap':
+   local.length===1&&local[0]==='history_incomplete'?'history_only':
+   local.length===1&&local[0]==='inscription_missing'?'inscription_only':
+   local.some(k=>['origin_ambiguous','origin_missing','impacts_ambiguous'].includes(k))?'ambiguous_or_missing_identity':'multiple_or_other_gaps';
+  const y=report.byOriginYear[e.originYear]||=counts();
+  for(const b of [report,y]){
+   b.candidates++;if(e.explicitRapEvidence)b.explicit++;
+   if(e.readiness.reasons.some(k=>GLOBAL_RAP_REASONS.has(k)))b.withGlobalCoverageGap++;
+   inc(b.localStatus,status);for(const k of local)inc(b.localReasons,k);
+   for(const i of e.impacts)inc(b.relevantImpacts,i.status);
+   if(gap){inc(b.lastGapPhase,String(gap.phase));inc(b.lastGapStatus,gap.status);}
+  }
+ }
+ return report;
 }
