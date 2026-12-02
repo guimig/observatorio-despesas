@@ -36,7 +36,7 @@ async function main(){
    if(Date.now()-started>budget){count(kind,'deferred');break}
    try{
     const result=kind==='compras'?await scanComprasArp(ata,byNotice.get(ata.procurementId),{fetcher:comprasFetcher,maxPages:12}):
-     {ok:true,data:kind==='files'?await scanAtaFiles(ata):await scanAtaInstruments(ata)};
+     {ok:true,data:kind==='files'?await scanAtaFiles(ata):await scanAtaInstruments(ata,{onNormalizedEmpty:()=>count('instruments','normalized_explicit_empty')})};
     if(!result.ok){count(kind,result.reason);state[arpFailureKey(ata,kind)]=today;continue}
     const before=details.get(ata.id);
     const next=applyArpDetail(before,ata,kind,result.data);
