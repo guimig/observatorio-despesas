@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   emptyMonth, mergeMonth, validateMonth, validateManifest,
-  persistWindow, validatePublishedData
+  persistWindow, validatePublishedData, indexCommitmentOwners
 } from '../src/store.mjs';
 
 const ne = '158459000012026NE000001';
@@ -222,4 +222,22 @@ test('listagem completa vazia ou reduzida nao elimina liquidacao, pagamento ou a
  const expanded=structuredClone(first);expanded.documents.push(make(date,2,second,500).documents[0]);expanded.coverage.count=2;
  assert.equal(mergeMonth(isolated,'2026-11',[expanded]).data.documents.length,2);
  assert.equal(isolated.relations.length,1);
+});
+
+test('A8: NE canônica legada em dois meses não é rebaixada por reconsulta de uma das datas',()=>{
+ const first=make('2026-10-19',1,ne,100),later=make('2026-11-19',1,ne,200);
+ const oct=mergeMonth(null,'2026-10',[first]).data;
+ const nov=mergeMonth(null,'2026-11',[later]).data;
+ const before=JSON.stringify(nov);
+ const owners=indexCommitmentOwners([oct,nov]);
+ assert.throws(()=>mergeMonth(nov,'2026-11',[later],new Date(),{commitmentOwners:owners}),
+  {code:'CGU_DOC_COLLISION_DATE'});
+ assert.throws(()=>mergeMonth(oct,'2026-10',[first],new Date(),{commitmentOwners:owners}),
+  {code:'CGU_DOC_COLLISION_DATE'});
+ assert.equal(JSON.stringify(nov),before);
+ assert.equal(oct.documents.length,1);assert.equal(nov.documents.length,1);
+ const fresh=mergeMonth(null,'2026-11',[later],new Date(),{commitmentOwners:indexCommitmentOwners([oct])}).data;
+ assert.equal(fresh.documents.length,0);
+ assert.equal(fresh.commitmentObservations[0].ownerDate,'2026-10-19');
+ assert.equal(fresh.coverage[0].count,1);
 });

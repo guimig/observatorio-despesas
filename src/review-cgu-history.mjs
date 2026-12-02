@@ -164,7 +164,10 @@ export async function reviewHistoricalCgu({root=process.cwd(),token,now=new Date
    if(!result.ok){fail(result.reason,task,['missing_confirmed_document','identity_or_date_conflict','duplicate_document'].includes(result.reason));continue}
    let outcome;
    try{outcome=mergeMonth(month,task.month,[result.patch],now,{commitmentOwners:indexCommitmentOwners([...byMonth.values()])})}
-   catch{fail('canonical_validation',task,true);continue}
+   catch(error){
+    const category=safeFailureCategory(error);
+    fail(['document_duplicate_other_date','document_duplicate_other_phase','ne_listing_changed','listing_changed'].includes(category)?category:'canonical_validation',task,true);continue;
+   }
    // Nao marcar sucesso antes de persistir a revisao validada.
    if(outcome.changed){
      await persistWindow(root,[result.patch],now);

@@ -343,6 +343,10 @@ export function mergeMonth(existing, month, patches, now = new Date(), {commitme
         if(candidates.length>1)throw Error('Documento em datas diferentes exige revisao');
         const prior=candidates[0];
         if(prior&&prior.date!==doc.date){
+           // Uma identidade legada ja canonica nao pode virar observacao por
+           // mera reconsulta; a escolha da origem exige conciliacao explicita.
+           if(previousById.has(doc.id))throw Object.assign(
+             Error('Documento em datas diferentes exige revisao'),{code:'CGU_DOC_COLLISION_DATE'});
           // Nao mover o proprietario, atualizar seu valor pela data da lista,
           // nem converter diferenca entre valores em reforco/anulacao.
           next.commitmentObservations.push({id:doc.id,date:doc.date,ownerDate:prior.date,cents:doc.cents});
