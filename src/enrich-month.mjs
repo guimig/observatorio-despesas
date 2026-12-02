@@ -398,7 +398,8 @@ export function summarizeImpactBacklog(months){
 }
 const PAYMENT_PRIORITY_MIN_BACKLOG=100,PAYMENT_PRIORITY_RATIO=4;
 const PAYMENT_RELATION_RESERVE=8;
-const paymentId=id=>typeof id==='string'&&/^158459\d{5}20\d{2}(OB|DF|DR|GP)\d{6}$/.test(id)&&Number(id.slice(11,15))>=2024;
+// O tipo financeiro vem da fase canônica CGU, não da sigla do documento.
+const paymentId=id=>typeof id==='string'&&/^158459\d{5}20\d{2}[A-Z]{2}\d{6}$/.test(id);
 const neId=id=>typeof id==='string'&&/^158459\d{5}20\d{2}NE\d{6}$/.test(id);
 function paymentOwners(months){
  const owners=new Map();
