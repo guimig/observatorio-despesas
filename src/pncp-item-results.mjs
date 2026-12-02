@@ -5,6 +5,7 @@ import {requestPublicJSON} from './procurement.mjs';
 import {inScopePurchaseId,inScopeDate} from './collection-scope.mjs';
 import {assertPublicSafe,maskCpf} from './privacy.mjs';
 import {stateKey,validDay} from './operational-state.mjs';
+import {tenderResultTarget} from './item-relation-recovery.mjs';
 const ID=/^(10635424000186|10635424000348)-1-(\d{6})\/(20\d{2})$/;
 const int=n=>Number.isSafeInteger(n)&&n>0;
 const decimal=v=>{
@@ -81,7 +82,7 @@ export function applyItemResults(item,results){
  if(JSON.stringify(item.results)===JSON.stringify(results))return item;
  return {...item,results};
 }
-export function planItemResults(procedures,{state={},now=new Date(),limit=15,slot=Math.floor(now.getTime()/86400000)}={}){
+export function planItemResults(procedures,{state={},now=new Date(),limit=15,slot=Math.floor(now.getTime()/86400000),priorityTargets=new Set()}={}){
  if(!Number.isSafeInteger(limit)||limit<1||limit>60||!Number.isSafeInteger(slot)||slot<0)throw Error('Limite de resultados invalido');
  const today=now.toISOString().slice(0,10);
  const eligible=procedures.filter(p=>ID.test(p.pncpId)&&inScopePurchaseId(p.pncpId)).sort((a,b)=>a.pncpId.localeCompare(b.pncpId));
@@ -106,7 +107,13 @@ export function planItemResults(procedures,{state={},now=new Date(),limit=15,slo
   return out;
  };
  const reviewQuota=reviews.length?pending.length?Math.max(1,Math.floor(limit/5)):limit:0;
- const first=drain(pending,limit-reviewQuota);
+ const pendingQuota=limit-reviewQuota;
+ const guided=drain(pending.map(g=>g.filter(i=>priorityTargets.has(tenderResultTarget(i.pncpId,i.number)))),Math.min(4,Math.floor(pendingQuota/4)));
+ const selected=new Set(guided);
+ const ordinary=pending.map(g=>g.filter(i=>!selected.has(i)));
+ const first=guided.concat(drain(ordinary,pendingQuota-guided.length));
+ // Usa a mesma fila após remover as vagas dirigidas e já drenadas.
+ pending.splice(0,pending.length,...ordinary);
  const second=drain(reviews,limit-first.length);
  return first.concat(second,drain(pending,limit-first.length-second.length));
 }
