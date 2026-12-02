@@ -20,6 +20,7 @@ import {matchesDocumentBudgetScope} from './budget-crosswalk.js';
 import {createNdPilotSession} from './nd-pilot.js';
 import {renderNdPilotView} from './nd-pilot-panel.js';
 import {loadCoverageIndex} from './coverage-panel.js';
+import {singleFlight,settleInBatches} from './public-loaders.js';
 const $ = id => document.getElementById(id);
 const fmtMoney = cents => Number.isSafeInteger(cents)
   ? new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100)
@@ -788,7 +789,7 @@ async function fetchMonth(month) {
 }
 async function loadObservationOwners(months){
  const names=new Set(months.flatMap(m=>(m.commitmentObservations||[]).map(o=>o.ownerDate.slice(0,7))));
- await Promise.allSettled([...names].filter(m=>state.manifest.months.includes(m)).map(fetchMonth));
+ await settleInBatches([...names].filter(m=>state.manifest.months.includes(m)),fetchMonth);
 }
 let locatorPromise=null;
 async function relationshipLocator(){
@@ -813,7 +814,7 @@ async function loadLinkedCompetencies(id){
  if(!x)return false;
  const months=[...new Set([...(x.owners[id]||[]),...(x.neighbors[id]||[])])].filter(m=>state.manifest.months.includes(m));
  if(!months.length)return false;
- const results=await Promise.allSettled(months.map(fetchMonth));
+ const results=await settleInBatches(months,fetchMonth);
  return results.every(r=>r.status==='fulfilled');
 }
 async function locateLinkedDocument(id) {
@@ -823,7 +824,7 @@ async function locateLinkedDocument(id) {
   }
   const locator=await relationshipLocator();
   if(locator?.owners[id]?.length){
-    await Promise.allSettled(locator.owners[id].filter(m=>state.manifest.months.includes(m)).map(fetchMonth));
+    await settleInBatches(locator.owners[id].filter(m=>state.manifest.months.includes(m)),fetchMonth);
     for(const data of cache.values()){const doc=data.documents.find(d=>d.id===id);if(doc)return {doc,data};}
   }
   let unavailable = false;
@@ -1700,7 +1701,7 @@ function renderAll() {
     : 'Sem registro de atualização';
 }
 
-async function loadAllTrajectoryMonths(){
+const loadAllTrajectoryMonths=singleFlight(async()=>{
   if(trajectoryReady || !state.manifest)return;
   $('trajectory-status').textContent='Carregando competências para reconstruir as trajetórias…';
   const months=[...state.manifest.months].sort();
@@ -1717,7 +1718,7 @@ async function loadAllTrajectoryMonths(){
     fmtCount(audit.missingRelationSources)+' origens não localizadas · '+
     fmtCount(audit.conflictingRelations+audit.conflictingDocuments)+' divergências de duplicidade. '+
     'Relações documentais não equivalem a conciliação contábil.';
-}
+});
 function renderRelationshipCatalog(query,index){
  const host=$('trajectory-catalog-results');if(!host)return;host.replaceChildren();
  const kind=$('trajectory-catalog-kind').value;
@@ -2809,8 +2810,7 @@ function renderTenderItems(){
   tr.append(resultCell);tbody.append(tr);
  }
 }
-async function loadTenderItems(){
- if(tenderItemsState.loading)return;
+const loadTenderItems=singleFlight(async()=>{
  tenderItemsState.loading=true;$('tender-items-load').disabled=true;
  $('tender-items-coverage').textContent='Carregando itens públicos...';
  try{
@@ -2833,7 +2833,7 @@ async function loadTenderItems(){
  }catch{
   $('tender-items-coverage').textContent='Itens ainda indisponíveis; a coleta incremental pode estar em andamento.';
  }finally{tenderItemsState.loading=false;$('tender-items-load').disabled=false;}
-}
+});
 $('procurement-audit-filter').addEventListener('change',()=>{if(latestProcurementAudit)renderProcurementEvidenceAudit();});
 $('procurement-audit-search').addEventListener('input',()=>{if(latestProcurementAudit)renderProcurementEvidenceAudit();});
 $('procurement-audit-export').addEventListener('click',()=>{
