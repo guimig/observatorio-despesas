@@ -35,13 +35,14 @@ function validDimensions(row,meta){
    typeof row.management==='string'&&/^\d{5}$/.test(row.management)&&
    ne&&ne[0].slice(6,11)===row.management&&
    positiveYear(row.inscriptionYear)&&row.inscriptionYear>=Number(ne[1])&&
+   row.inscriptionYear<=Number(meta.asOf.slice(0,4))&&
    MODALITIES.has(row.modality)&&row.asOf===meta.asOf&&
    row.entryType==='saldo'&&TYPES.has(row.entryType)&&cents(row.balanceCents);
 }
 function validControl(control,meta){
  return !!control&&typeof control==='object'&&!Array.isArray(control)&&
    control.unit==='158459'&&control.asOf===meta.asOf&&
-   positiveYear(control.inscriptionYear)&&
+   positiveYear(control.inscriptionYear)&&control.inscriptionYear<=Number(meta.asOf.slice(0,4))&&
    MODALITIES.has(control.modality)&&
    cents(control.balanceCents)&&
    Number.isSafeInteger(control.rows)&&control.rows>=0;
@@ -56,7 +57,8 @@ function controlKey(item){
  * Recusa campos inesperados para evitar confiar no formato errado.
  * Nao devolve valores monetarios, IDs, nomes ou trechos da origem.
  */
-export function preflightRapAccountingSnapshot(snapshot){
+export function preflightRapAccountingSnapshot(snapshot,{expectedAsOf,expectedInscriptionYears}={}){
+ const strict=expectedAsOf!==undefined||expectedInscriptionYears!==undefined;
  if(!snapshot||typeof snapshot!=='object'||Array.isArray(snapshot))
    return fail('invalid_snapshot');
  const {metadata,rows,controls}=snapshot;
@@ -76,9 +78,28 @@ export function preflightRapAccountingSnapshot(snapshot){
     !/^[-\w.]{3,90}$/.test(metadata.accountingRuleVersion))
    return fail('invalid_provenance');
  if(metadata.complete!==true)return fail('source_incomplete');
+ // O escopo de controles vem dos filtros da extração independente,
+ // nunca é deduzido das linhas detalhadas ou dos próprios controles.
+ let expected=null;
+ if(strict){
+   if(!date(expectedAsOf)||expectedAsOf!==metadata.asOf||
+      !Array.isArray(expectedInscriptionYears)||!expectedInscriptionYears.length||
+      new Set(expectedInscriptionYears).size!==expectedInscriptionYears.length||
+      expectedInscriptionYears.some(y=>!positiveYear(y)||y>Number(expectedAsOf.slice(0,4))))
+     return fail('invalid_expected_control_scope');
+   if(Object.keys(metadata).some(k=>!requiredMeta.includes(k))||
+      Object.keys(snapshot).some(k=>!['metadata','rows','controls'].includes(k)))
+     return fail('unexpected_snapshot_field');
+   // Posição de dia encerrado; timestamp de extração exige fuso explícito.
+   if(!/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(metadata.extractedAt)||
+      new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'})
+        .format(new Date(metadata.extractedAt))<=metadata.asOf)
+     return fail('extraction_before_closed_date');
+   expected=new Set(expectedInscriptionYears.flatMap(y=>[...MODALITIES].map(m=>[y,m].join('|'))));
+ }
  if(!Array.isArray(rows)||!Array.isArray(controls))
    return fail('invalid_structure');
- if(!rows.length||!controls.length)return fail('no_evidence');
+ if(!controls.length||!strict&&!rows.length)return fail('no_evidence');
  if(rows.length>100000||controls.length>10000)return fail('limit_exceeded');
  const rowFields=['unit','management','commitment','inscriptionYear',
    'modality','asOf','entryType','balanceCents'];
@@ -92,6 +113,7 @@ export function preflightRapAccountingSnapshot(snapshot){
    if(seen.has(id))return fail('duplicate_position');
    seen.add(id);
    const key=controlKey(row);
+   if(expected&&!expected.has(key))return fail('row_outside_expected_scope');
    const next=(sums.get(key)||0)+row.balanceCents;
    if(!Number.isSafeInteger(next))return fail('amount_overflow');
    sums.set(key,next);
@@ -103,13 +125,15 @@ export function preflightRapAccountingSnapshot(snapshot){
    if(Object.keys(control).some(k=>!controlFields.includes(k)))
      return fail('unexpected_control_field');
    const key=controlKey(control);
+   if(expected&&!expected.has(key))return fail('control_outside_expected_scope');
    if(seenControls.has(key))return fail('duplicate_control');
    seenControls.add(key);
    if((sums.get(key)||0)!==control.balanceCents||
       (count.get(key)||0)!==control.rows)return fail('control_mismatch');
  }
- if(seenControls.size!==sums.size)return fail('control_missing');
- return {ok:true,reason:'structure_and_controls_verified',
+ if([...sums.keys()].some(k=>!seenControls.has(k))||
+    (expected?[...expected].some(k=>!seenControls.has(k)):seenControls.size!==sums.size))return fail('control_missing');
+ return {ok:true,reason:strict?'structure_and_expected_controls_verified':'structure_and_controls_verified',
    recordsValidated:rows.length,controlGroupsValidated:controls.length,
    // Never promote a local technical check into a public financial indicator.
    publishEligible:false};
