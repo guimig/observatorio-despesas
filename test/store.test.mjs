@@ -206,3 +206,20 @@ test('retificacao do valor canônico invalida apenas comparacao, sem apagar outr
   assert.equal(month.coverage.length,2);
   assert.doesNotThrow(()=>validateMonth(month));
 });
+
+test('listagem completa vazia ou reduzida nao elimina liquidacao, pagamento ou aparicao de fase',()=>{
+ const date='2026-11-25',ob='158459000012026OB000001',second='158459000012026NS000002';
+ const first=make(date,2,ns,500);first.links=[{from:ns,to:ne,cents:500}];
+ const paid=make(date,3,ob,500);paid.documents.push(make(date,3,ns,500).documents[0]);paid.coverage.count=2;
+ const full=mergeMonth(null,'2026-11',[first,paid]).data;
+ const empty=phase=>({documents:[],links:[],coverage:{date,phase,complete:true,count:0,invalid:0}});
+ assert.throws(()=>mergeMonth(full,'2026-11',[empty(2)]),/referenciado por outra fase/);
+ assert.throws(()=>mergeMonth(full,'2026-11',[empty(3)]),{code:'CGU_LISTING_CHANGED'});
+ assert.throws(()=>mergeMonth(full,'2026-11',[make(date,3,ob,500)]),{code:'CGU_LISTING_CHANGED'});
+ const isolated=mergeMonth(null,'2026-11',[first]).data;
+ assert.throws(()=>mergeMonth(isolated,'2026-11',[empty(2)]),{code:'CGU_LISTING_CHANGED'});
+ assert.throws(()=>mergeMonth(isolated,'2026-11',[make(date,2,second,500)]),{code:'CGU_LISTING_CHANGED'});
+ const expanded=structuredClone(first);expanded.documents.push(make(date,2,second,500).documents[0]);expanded.coverage.count=2;
+ assert.equal(mergeMonth(isolated,'2026-11',[expanded]).data.documents.length,2);
+ assert.equal(isolated.relations.length,1);
+});

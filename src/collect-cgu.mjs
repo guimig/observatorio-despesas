@@ -16,7 +16,7 @@ const ISOLATABLE=new Set([
   'cpf_mask_validation','money_validation','privacy_validation',
   'targeted_original_missing','referenced_origin_missing','appearance_validation',
   'appearance_coverage_missing','item_validation','classification_validation',
-  'narrative_validation','monetary_provenance','month_schema_validation','ne_listing_changed'
+  'narrative_validation','monetary_provenance','month_schema_validation','ne_listing_changed','listing_changed'
 ]);
 const safePhaseFailure=value=>typeof value==='string'&&
   /^(http_[45][0-9]{2}|CGU_TIMEOUT|CGU_TRANSPORT|CGU_INVALID_JSON|CGU_INVALID_SHAPE|invalid_response)$/.test(value)

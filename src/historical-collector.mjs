@@ -29,6 +29,7 @@ export function safeFailureCategory(error){
   const code=String(error?.code||'').toUpperCase();
   if(code==='CGU_BUDGET_STOP')return 'budget_deferred';
   if(code==='CGU_NE_LISTING_CHANGED')return 'ne_listing_changed';
+  if(code==='CGU_LISTING_CHANGED')return 'listing_changed';
   if(code==='CGU_DOC_COLLISION_DATE')return 'document_duplicate_other_date';
   if(code==='CGU_DOC_COLLISION_PHASE')return 'document_duplicate_other_phase';
   if(code==='CGU_DOC_COLLISION_BOTH')return 'document_duplicate_date_and_phase';
@@ -118,7 +119,7 @@ export async function collectHistoricalDate({
       await persist(patch);
     }catch(error){
       const category=safeFailureCategory(error);
-      if(String(error?.code||'').startsWith('CGU_DOC_COLLISION_')||category==='ne_listing_changed'||category==='document_duplicate_other_date'){
+      if(String(error?.code||'').startsWith('CGU_DOC_COLLISION_')||['ne_listing_changed','listing_changed','document_duplicate_other_date','referenced_origin_missing','targeted_original_missing'].includes(category)){
         failures[category]=(failures[category]||0)+1;
         logger({date,phase,status:'failed',category,count:Number(error?.conflictCount)||0});
         continue; // Nao incorporar fase de contagem inconciliavel; outras datas continuam.
