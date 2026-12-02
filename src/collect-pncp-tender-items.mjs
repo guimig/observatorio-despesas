@@ -4,7 +4,7 @@ import {fetchTenderItems} from './pncp-tender-items.mjs';
 import {readProcurement} from './procurement-store.mjs';
 import {inScopePurchaseId} from './collection-scope.mjs';
 import {validateResults,fetchItemResults,applyItemResults,planItemResults,resultKey} from './pncp-item-results.mjs';
-import {readOperationalState,saveOperationalState} from './operational-state.mjs';
+import {readOperationalState,saveOperationalState,stateKey,effectiveDay,validDay} from './operational-state.mjs';
 import {pncpRestricted,pncpAttemptKey,pncpAttemptCooling,recordPncpFailure} from './pncp-recovery-control.mjs';
 import {assertPublicSafe} from './privacy.mjs';
 import {validatePublishedData} from './store.mjs';
@@ -35,33 +35,81 @@ export function validateTenderCatalog(data,notices){
  }
  return data;
 }
-export function planTenderItems(notices,procedures,limit=5,slot=0,priorityPurchases=new Set(),relationPurchases=new Set(),{state={},now=new Date(),report=()=>{}}={}){
+export function planTenderItems(notices,procedures,limit=5,slot=0,priorityPurchases=new Set(),relationPurchases=new Set(),{state={},now=new Date(),report=()=>{},reviewTargets=new Map()}={}){
  if(!Number.isSafeInteger(limit)||limit<1||limit>10||!Number.isSafeInteger(slot)||slot<0)throw Error('Limite ou rodada invalida');
  const known=new Set(procedures.map(p=>p.pncpId));
  const all=notices.filter(n=>inScopePurchaseId(n.pncpId)&&!known.has(n.pncpId));
  const pending=all.filter(n=>!pncpAttemptCooling(state,pncpAttemptKey('catalog',n.pncpId),now))
   .sort((a,b)=>a.pncpId.localeCompare(b.pncpId));
- report({pending:all.length,eligible:pending.length,cooling:all.length-pending.length});
- if(!pending.length)return [];
- // Alternar o ponto inicial a cada dia impede que uma falha persistente bloqueie o acervo.
- const start=slot%pending.length;
- const rotated=pending.slice(start).concat(pending.slice(0,start));
- const quota=Math.max(1,Math.floor(limit/2));
+ const byNotice=new Map(notices.map(n=>[n.pncpId,n])),today=now.toISOString().slice(0,10);
+ const reviewCandidates=procedures.filter(p=>byNotice.has(p.pncpId)&&inScopePurchaseId(p.pncpId)&&
+  (!p.items.length||reviewTargets.get(p.pncpId)>0));
+ const due=reviewCandidates.filter(p=>{
+  const stamp=effectiveDay(p.checkedAt,state[catalogRevisionKey(p)],now),interval=p.items.length?30:7;
+  return !validDay(stamp)||stamp>today||Date.parse(today)-Date.parse(stamp)>=interval*86400000;
+ });
+ const reviewEligible=due.filter(p=>!pncpAttemptCooling(state,pncpAttemptKey('catalog',p.pncpId),now));
+ const rotate=xs=>xs.length?xs.slice(slot%xs.length).concat(xs.slice(0,slot%xs.length)):[];
+ const ranked=rotate(reviewEligible.sort((a,b)=>a.pncpId.localeCompare(b.pncpId))).sort((a,b)=>
+   Number(!b.items.length)-Number(!a.items.length)||(reviewTargets.get(b.pncpId)||0)-(reviewTargets.get(a.pncpId)||0));
+ // Até duas revisões, no máximo 1/4 do lote quando ainda há catálogos novos.
+ // Nenhuma revisão desloca a reserva dirigida a novas compras.
+ const reviewQuota=Math.min(ranked.length,2,pending.length?Math.floor(limit/4):limit);
+ const newLimit=limit-reviewQuota;
+ const reviewed=ranked.slice(0,reviewQuota).map(p=>byNotice.get(p.pncpId));
+ const rotated=rotate(pending);
+ const quota=Math.min(newLimit,Math.max(1,Math.floor(limit/2)));
+ report({pending:all.length,eligible:pending.length,cooling:all.length-pending.length,
+  reviewCandidates:reviewCandidates.length,reviewDue:due.length,reviewCooling:due.length-reviewEligible.length,reviewSelected:reviewed.length,
+  emptyCatalogs:procedures.filter(p=>!p.items.length).length});
  const directed=rotated.filter(n=>relationPurchases.has(n.pncpId)).slice(0,Math.min(2,Math.floor(quota/2)));
  const priority=[...directed,...rotated.filter(n=>priorityPurchases.has(n.pncpId)&&!directed.includes(n))].slice(0,quota);
- return [...priority,...rotated.filter(n=>!priority.includes(n))].slice(0,limit);
+ return [...priority,...rotated.filter(n=>!priority.includes(n))].slice(0,newLimit).concat(reviewed);
+}
+/** Checkpoint de revisão do catálogo não depende dos resultados dos itens. */
+export const catalogRevisionKey=p=>stateKey(['pncp-catalog-review-v1',p.pncpId,p.checkedAt,
+ p.items.map(i=>[i.number,i.description,i.quantity])]);
+/** Retificação por identidade explícita e consulta integral. Não interpretar
+ * omissão como cancelamento e não apagar resultados já observados. */
+export function applyTenderCatalogRevision(previous,items,checkedAt,{cacheAvailable=true}={}){
+ const incoming={pncpId:previous.pncpId,checkedAt,items};
+ validateTenderCatalog({schema_version:1,procedures:[incoming]},[{pncpId:previous.pncpId}]);
+ if(items.some(i=>Object.hasOwn(i,'results')))throw Error('Consulta de catálogo não fornece resultados');
+ const prior=new Map(previous.items.map(i=>[i.number,i]));
+ if(previous.items.some(i=>!items.some(x=>x.number===i.number)))throw Error('Item confirmado omitido na revisão');
+ let material=false,itemsAdded=0,metadataChanged=0;
+ const merged=items.map(item=>{
+  const old=prior.get(item.number);
+  if(!old){material=true;itemsAdded++;return item;}
+  if(item.description===old.description&&item.quantity===old.quantity)return old;
+  material=true;metadataChanged++;
+  return Object.hasOwn(old,'results')?{...item,results:old.results}:item;
+ }).sort((a,b)=>a.number-b.number);
+ const changed=material||!cacheAvailable&&previous.checkedAt!==checkedAt;
+ return {data:changed?{...previous,checkedAt,items:merged}:previous,changed,material,itemsAdded,metadataChanged};
 }
 /** Executa as duas filas dentro dos limites já existentes. Uma restrição
  * da fonte interrompe AMBAS as filas; sucessos anteriores são preservados. */
 export async function collectTenderEvidence(data,plan,{state={},planResults,fetchTender=fetchTenderItems,
- fetchResults=fetchItemResults,clock=()=>Date.now(),warn=message=>console.warn(message)}={}){
+ fetchResults=fetchItemResults,clock=()=>Date.now(),warn=message=>console.warn(message),cacheAvailable=true}={}){
  let success=0,failed=0,stopReason=null,catalogFailedAttempts=0,resultFailedAttempts=0;
+ let catalogChanged=0,newCatalogs=0,revisedCatalogs=0,unchangedRevisions=0,itemsAdded=0,metadataChanged=0;
  const today=()=>new Date(clock()).toISOString().slice(0,10);
  for(const notice of plan){
   const key=pncpAttemptKey('catalog',notice.pncpId);
   try{
    const items=await fetchTender(notice.pncpId);
-   data.procedures.push({pncpId:notice.pncpId,checkedAt:today(),items});
+   const pos=data.procedures.findIndex(p=>p.pncpId===notice.pncpId);
+   if(pos<0){
+    data.procedures.push({pncpId:notice.pncpId,checkedAt:today(),items});
+    newCatalogs++;catalogChanged++;
+   }else{
+    const old=data.procedures[pos],revision=applyTenderCatalogRevision(old,items,today(),{cacheAvailable});
+    if(revision.changed){data.procedures[pos]=revision.data;catalogChanged++;}
+    if(revision.material)revisedCatalogs++;else unchangedRevisions++;
+    itemsAdded+=revision.itemsAdded;metadataChanged+=revision.metadataChanged;
+    delete state[catalogRevisionKey(old)];state[catalogRevisionKey(revision.data)]=today();
+   }
    delete state[key];success++;
   }catch(e){
    failed++;warn('Falha na consulta de itens; dados parciais descartados.');
@@ -91,7 +139,7 @@ export async function collectTenderEvidence(data,plan,{state={},planResults,fetc
   }
  }
  return {success,failed,resultPlan,resultSuccess,resultFailed,resultChanged,resultRows,stopReason,
-  catalogFailedAttempts,resultFailedAttempts,resultsDeferred};
+  catalogFailedAttempts,resultFailedAttempts,resultsDeferred,catalogChanged,newCatalogs,revisedCatalogs,unchangedRevisions,itemsAdded,metadataChanged};
 }
 async function main(){
  const notices=JSON.parse(await readFile('data/procurement/notices.json','utf8')).notices;
@@ -110,7 +158,7 @@ async function main(){
  const statePath=process.env.PNCP_RESULT_STATE_PATH;
  const state=await readOperationalState(statePath);
  let catalogPlanning,resultPlanning;
- const plan=planTenderItems(notices,data.procedures,Number(process.env.PNCP_TENDER_ITEMS_LIMIT||5),slot,priorityPurchases,before.priorityPurchases,{state,report:r=>catalogPlanning=r});
+ const plan=planTenderItems(notices,data.procedures,Number(process.env.PNCP_TENDER_ITEMS_LIMIT||5),slot,priorityPurchases,before.priorityPurchases,{state,reviewTargets:before.catalogReviews,report:r=>catalogPlanning=r});
  const planResults=relation=>planItemResults(data.procedures,{state,limit:Number(process.env.PNCP_RESULT_LIMIT||15),slot,priorityTargets:relation.priorityResults,report:r=>resultPlanning=r});
  const preview=planResults(before);
  console.log('R13: controle de tentativas PNCP (somente contagens): '+JSON.stringify({catalogPlanning,resultPlanning}));
@@ -121,12 +169,13 @@ async function main(){
  console.log('Itens licitados: '+JSON.stringify({totalNotices:notices.length,srpNotices:notices.filter(n=>n.srp===true).length,already:data.procedures.length,selected:plan.length,remaining:notices.filter(n=>inScopePurchaseId(n.pncpId)&&!data.procedures.some(p=>p.pncpId===n.pncpId)).length}));
  if(process.argv.includes('--dry-run'))return;
  let updated=before;
- const collected=await collectTenderEvidence(data,plan,{state,planResults:()=>{
+ const collected=await collectTenderEvidence(data,plan,{state,cacheAvailable:Boolean(statePath),planResults:()=>{
    updated=recovery();return planResults(updated);
  }});
  const {success,failed,resultPlan,resultSuccess,resultFailed,resultChanged,resultRows,stopReason}=collected;
  console.log('R13: execução PNCP (somente contagens): '+JSON.stringify({stopReason,catalogFailedAttempts:collected.catalogFailedAttempts,resultFailedAttempts:collected.resultFailedAttempts,resultsDeferred:collected.resultsDeferred}));
- if(success||resultChanged){
+ console.log('R14: revisão de catálogos (somente contagens): '+JSON.stringify({newCatalogs:collected.newCatalogs,revisedCatalogs:collected.revisedCatalogs,unchangedRevisions:collected.unchangedRevisions,itemsAdded:collected.itemsAdded,metadataChanged:collected.metadataChanged}));
+ if(collected.catalogChanged||resultChanged){
   data.procedures.sort((a,b)=>a.pncpId.localeCompare(b.pncpId));
   validateTenderCatalog(data,notices);
   try{await writeFile(path+'.tmp',JSON.stringify(data)+'\n');await rename(path+'.tmp',path)}
