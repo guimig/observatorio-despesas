@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {CAMPUS_CNPJ,REITORIA_CNPJ,normalizePncp}
+import {CAMPUS_CNPJ,REITORIA_CNPJ,normalizePncp,HttpFailure,CatalogScanFailure}
  from '../src/procurement.mjs';
 import {blankProcurement,mergeProcurement,validateProcurement}
  from '../src/procurement-store.mjs';
@@ -232,5 +232,24 @@ test('I4: mes indisponivel nao impede recuperar outro no dia seguinte; pendencia
   assert.deepEqual(after.pncpDelta.pendingPublications,data.pncpDelta.pendingPublications.filter(x=>x.publishedMonth!==second.month));
   assert.equal(after.pncpDelta.through,data.pncpDelta.through);
   assert.ok(after.contracts.some(x=>x.pncpId===OLD_ID));
+ });
+});
+
+
+test('I5: recuperacao mensal classifica falhas sem alterar fila nem divulgar excecao',async()=>{
+ await withCatalog(queued().data,async(root,file)=>{
+   const before=await readFile(file,'utf8');
+   for(const [error,reason,httpStatus,failureReason] of [
+     [new HttpFailure(0,'timeout_or_abort'),'timeout_or_abort',0,'timeout_or_abort'],
+     [new HttpFailure(503),'http_503',503,'http'],
+     [new CatalogScanFailure('page_limit','CPF 123.456.789-00 segredo'),'page_limit',0,'page_limit']
+   ]){
+     error.scope='campus';error.page=1;
+     const result=await recoverPncpPending({root,now:NOW,scanFn:async()=>{throw error;}});
+     assert.deepEqual(result,{status:'unavailable',reason,month:'2026-09',
+       httpStatus,failureReason,failureScope:'campus',failurePage:1,changed:false,pendingInMonth:1});
+     assert.equal(JSON.stringify(result).includes('segredo'),false);
+     assert.equal(await readFile(file,'utf8'),before);
+   }
  });
 });
