@@ -1,0 +1,60 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {adaptPaymentRecovery,impactAttemptKey,summarizePaymentRelationRecovery} from '../src/enrich-month.mjs';
+const now=new Date('2026-12-01T16:00:00Z');
+const pid=(year,n)=>'15845926422'+year+'OB'+String(n).padStart(6,'0');
+const nid=(year,n)=>'15845926422'+year+'NE'+String(n).padStart(6,'0');
+const doc=(id,phase,extra={})=>({id,phase,cents:100,date:id.slice(11,15)+'-01-10',...extra});
+const month=(m,documents,relations=[])=>({month:m,documents,relations});
+const task=(id,extra={})=>({kind:'payment',id,month:id.slice(11,15)+'-01',...extra});
+test('R1 preserva reservas e distribui vagas comuns pelo passivo elegível, com piso anual',()=>{
+ const rows=[month('2024-01',Array.from({length:2},(_,i)=>doc(pid(2024,i+1),3))),
+  month('2025-01',Array.from({length:12},(_,i)=>doc(pid(2025,i+1),3))),
+  month('2026-01',Array.from({length:4},(_,i)=>doc(pid(2026,i+1),3)))];
+ const ns={kind:'liquidation',id:'ns'},hist={kind:'itemHistory',id:'hist'};
+ const protectedTask=task(pid(2025,1)),rap=task(pid(2025,2),{rapRecovery:true}),review=task(pid(2025,3),{recheck:true});
+ const tasks=[ns,protectedTask,...Array.from({length:8},(_,i)=>task(pid(2025,i+4))),hist,rap,review];
+ const r=adaptPaymentRecovery(tasks,rows,{enabled:true,now,protectedIds:[protectedTask.id]});
+ assert.equal(r.tasks.length,tasks.length);assert.equal(r.tasks[0],ns);assert.equal(r.tasks[1],protectedTask);
+ assert.equal(r.tasks[10],hist);assert.equal(r.tasks[11],rap);assert.equal(r.tasks[12],review);
+ assert.equal(new Set(r.tasks.map(t=>t.id)).size,r.tasks.length);
+ assert.equal(r.summary.selected,8);assert.equal(r.summary.protected,3);
+ for(const y of ['2024','2025','2026'])assert.ok(r.summary.byYear[y].selected>=1);
+ assert.ok(r.summary.byYear[2025].selected>r.summary.byYear[2024].selected);
+ assert.equal(r.summary.unfilledSlots,0);assert.ok(!JSON.stringify(r.summary).includes(pid(2025,4)));
+});
+test('R1 reserva pistas explícitas conhecidas nos dois sentidos, sem incluir origem ambígua, cooldown ou fora do recorte',()=>{
+ const a=nid(2026,1),b=nid(2026,2),p=pid(2026,1),q=pid(2026,2),dup=pid(2026,3),cool=pid(2026,4);
+ const rows=[month('2026-01',[doc(a,1,{relatedIds:[p]}),doc(b,1),doc(p,3),doc(q,3,{relatedIds:[b,b]}),doc(dup,3,{relatedIds:[a]}),doc(cool,3,{relatedIds:[a]}),
+  ...Array.from({length:9},(_,i)=>doc(pid(2026,i+5),3)),doc(pid(2023,1),3)]) ,
+  month('2026-02',[doc(dup,3)])];
+ const state={[impactAttemptKey(rows[0],cool,'payment')]:'2026-11-30'};
+ const tasks=Array.from({length:8},(_,i)=>task(pid(2026,i+5)));
+ const r=adaptPaymentRecovery(tasks,rows,{enabled:true,now,state,slot:0});
+ assert.equal(r.summary.withKnownHints,2);assert.equal(r.summary.cooldown,1);assert.equal(r.summary.ambiguousOrInvalid,2);
+ assert.equal(r.summary.selectedWithKnownHints,2);assert.ok(r.summary.reservedForHints<=2);
+ assert.ok(!r.tasks.some(t=>[dup,cool,pid(2023,1)].includes(t.id)));
+ assert.equal(r.summary.pending,r.summary.eligible+r.summary.cooldown+r.summary.ambiguousOrInvalid+r.summary.protected);
+ assert.equal(adaptPaymentRecovery(tasks,rows,{enabled:false,now}).tasks,tasks);
+});
+test('R1 gira exercícios em lote pequeno e não inventa vagas quando o acervo elegível é insuficiente',()=>{
+ const rows=[month('2024-01',[doc(pid(2024,1),3)]),month('2025-01',[doc(pid(2025,1),3)]),month('2026-01',[doc(pid(2026,1),3)])];
+ const base=[task(pid(2024,1))];
+ const years=[0,1,2].map(slot=>adaptPaymentRecovery(base,rows,{enabled:true,now,slot}).tasks[0].id.slice(11,15));
+ assert.deepEqual(years,['2024','2025','2026']);
+ const ns={kind:'liquidation',id:'ns'};
+ const out=adaptPaymentRecovery([...base,task(pid(2025,2)),ns],rows.slice(0,1),{enabled:true,now});
+ assert.equal(out.summary.unfilledSlots,1);assert.deepEqual(out.tasks,[base[0],ns]);
+});
+test('R1 mede pares únicos persistidos, perdas e origens recuperadas, sem confundir pistas com vínculos',()=>{
+ const p=pid(2026,1),q=pid(2026,2),z=pid(2026,3),a=nid(2026,1),b=nid(2026,2),c=nid(2026,3);
+ const checked=id=>doc(id,3,{paymentLinksChecked:true});
+ const link=(from,to)=>({from,to,cents:100});
+ const before=[month('2026-01',[checked(p),checked(q),doc(z,3,{relatedIds:[a]}),doc(a,1)],[link(p,a),link(p,a),link(q,b)])];
+ const after=[month('2026-01',[checked(p),checked(q),checked(z),doc(a,1),doc(b,1)],[link(q,b),link(z,a),link(z,c)])];
+ const r=summarizePaymentRelationRecovery(before,after,{requests:4});
+ assert.equal(r.beforePairs,2);assert.equal(r.afterPairs,3);assert.equal(r.newPairs,2);assert.equal(r.lostPairs,1);
+ assert.equal(r.netPairs,1);assert.equal(r.newPairsWithKnownOrigin,1);assert.equal(r.knownOriginsRecovered,1);
+ assert.equal(r.newPairsPerRequest,.5);assert.equal(r.byYear['2026'].newPairs,2);
+ assert.ok(!JSON.stringify(r).includes(p));assert.equal(summarizePaymentRelationRecovery(before,before).newPairsPerRequest,null);
+});
