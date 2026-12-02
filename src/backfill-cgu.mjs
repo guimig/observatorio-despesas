@@ -1,5 +1,5 @@
 import {FIRST_MONTH} from './collection-scope.mjs';
-import {planAdaptiveBackfill} from './backfill-adaptive.mjs';
+import {planAdaptiveBackfill,summarizeHistoricalBacklog} from './backfill-adaptive.mjs';
 import {createCguBudget,BACKFILL_LIMITS,HISTORICAL_INTENSIVE_LIMITS} from './cgu-budget.mjs';
 /** Recuperação CGU por pequenos lotes, com checkpoints no próprio JSON mensal. */
 import { readFile, readdir } from 'node:fs/promises';
@@ -34,7 +34,8 @@ async function main() {
     Number(new Intl.DateTimeFormat('en-US',{timeZone:'America/Sao_Paulo',day:'numeric'}).format(now))%2===1);
   const adaptive=process.env.BACKFILL_ADAPTIVE==='true'&&!process.env.BACKFILL_MONTH&&process.env.BACKFILL_RECHECK!=='true';
   const intensive=adaptive&&process.env.BACKFILL_INTENSIVE==='true';
-  const adaptivePlan=adaptive?await planAdaptiveBackfill({maxDays:intensive?HISTORICAL_INTENSIVE_LIMITS.days:BACKFILL_LIMITS.days,now,earliestMonth:process.env.BACKFILL_EARLIEST_MONTH||FIRST_MONTH,loadExisting:readExisting,priorityYears,prioritize,prioritizeCurrent:true,prioritizeRapClosing:process.env.BACKFILL_RAP_CLOSING==='true',priorityDates:(process.env.BACKFILL_PRIORITY_DATES||'').split(',').filter(Boolean)}):null;
+  const adaptivePlan=adaptive?await planAdaptiveBackfill({maxDays:intensive?HISTORICAL_INTENSIVE_LIMITS.days:BACKFILL_LIMITS.days,now,earliestMonth:process.env.BACKFILL_EARLIEST_MONTH||FIRST_MONTH,loadExisting:readExisting,priorityYears,prioritize,prioritizeCurrent:true,prioritizeRapClosing:process.env.BACKFILL_RAP_CLOSING==='true',priorityDates:(process.env.BACKFILL_PRIORITY_DATES||'').split(',').filter(Boolean),balanceHistoricalBacklog:intensive}):null;
+  if(adaptive)console.log('R2: passivo historico e alocacao anual (somente contagens): '+JSON.stringify({backlog:adaptivePlan.backlog,balance:adaptivePlan.balance}));
   const month = adaptive?adaptivePlan.tasks[0]?.month:await chooseHistoricalMonth({
     requestedMonth:process.env.BACKFILL_MONTH||'',
     earliestMonth:process.env.BACKFILL_EARLIEST_MONTH||FIRST_MONTH,
@@ -137,8 +138,15 @@ async function main() {
     for(const [kind,n] of Object.entries(result.failures))
       failureKinds[kind]=(failureKinds[kind]||0)+n;
   }
-  await validatePublishedData(process.cwd());
+  const validated=await validatePublishedData(process.cwd());
   const measurement=budget.snapshot();
+  if(adaptive){
+    const before=adaptivePlan.backlog,after=summarizeHistoricalBacklog(validated.months,{now,earliestMonth:process.env.BACKFILL_EARLIEST_MONTH||FIRST_MONTH});
+    const delta=(a,b)=>({completeDays:b.completeDays-a.completeDays,pendingDays:b.pendingDays-a.pendingDays,pendingPhases:b.pendingPhases-a.pendingPhases});
+    console.log('R2: ganho de cobertura validado (somente contagens): '+JSON.stringify({before,after,delta:delta(before,after),
+      byYear:Object.fromEntries(Object.keys(before.byYear).map(y=>[y,delta(before.byYear[y],after.byYear[y])])),requests:measurement.requests,
+      netCompleteDaysPerRequest:measurement.requests?Math.round(1000*(after.completeDays-before.completeDays)/measurement.requests)/1000:null}));
+  }
   console.log('Telemetria CGU backfill: '+JSON.stringify({adaptive,plannedDays:days.length,attemptedDays,completedDays,partiallyRecoveredDays,attemptedPhases,consultedPhases,failedPhases,deferredPhases,valuesRecovered,valuesAttempted,valuesUnresolved,valueComponentPairs,valueCompleteInterannualPairs,documents:totalDocs,...measurement,limits}));
   console.log('Resultado da coleta histórica: '+completedDays+
     ' dia(s) com tres fases completas; '+partiallyRecoveredDays+
