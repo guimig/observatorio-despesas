@@ -26,6 +26,8 @@ Estas instruções orientam contribuições humanas ou automatizadas (incluindo 
 ## Validação antes do merge
 Executar `npm run check:syntax`, `npm test`, `npm run check:data`, `npm run build:site`, `npm run backfill:plan`. Para mudança de coletor, testar sucesso, resposta parcial, timeout/falha e repetição sem duplicata. Verificar Actions e Pages após merge. Não declarar testes locais ou deploy sem comprovante.
 
+Consultar o [roteiro de operação e validação](docs/OPERACAO-E-VALIDACAO.md): CI ausente não é aprovação, checagem parcial não substitui os testes integrais, e a publicação precisa confirmar os arquivos efetivamente servidos.
+
 ## Backlog e homologação
 Marcos e limites: `docs/PLANO-DIRETOR.md`. Issues abertas mostram pendências de dados **mesmo se a estrutura de código existir**. Registrar nos PRs o que foi testado, o que não foi e instruções de rollback. O site é independente e não substitui fonte oficial.
 
