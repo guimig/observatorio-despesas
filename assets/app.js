@@ -447,12 +447,10 @@ function filteredDocuments({ignoreBudget=false}={}) {
       if (state.phase !== 'all' && String(doc.phase) !== state.phase && (state.budgetScope||!observed.has(doc.id))) continue;
       if (state.day !== 'all' && listingDate !== state.day) continue;
       const codes = [doc.id, doc.process, doc.partyRef,query?documentNature(doc).code:null].filter(Boolean).map(compactCode);
-      const fields = [doc.id, doc.process, doc.cpfMasked, doc.partyRef,
+      const fields = [doc.id, doc.process, doc.cpfMasked, doc.partyRef, doc.description, query?documentNature(doc).code:null,
         doc.partyRef && ownerData.beneficiaries?.[doc.partyRef], ...Object.values(doc.nature || {}),
         ...pncpCommitmentEvidence(doc).flatMap(({detail:d})=>[d.pi,d.nature,d.amendment,d.amendmentInfo?.author])];
-      const exactCode = code && codes.includes(code);
-      if (!query || exactCode || searchText(fields.filter(Boolean).join(' ')).includes(query) ||
-          (code && codes.some(value => value.includes(code)))) {
+      if (matchesCatalogSearch(query,fields) || (code && codes.some(value => value.includes(code)))) {
         matches.push({doc,data:ownerData,listingDate,observation,ambiguousIdentity:(owners.get(doc.id)||0)>1});
       }
     }
@@ -1722,19 +1720,18 @@ const loadAllTrajectoryMonths=singleFlight(async()=>{
 function renderRelationshipCatalog(query,index){
  const host=$('trajectory-catalog-results');if(!host)return;host.replaceChildren();
  const kind=$('trajectory-catalog-kind').value;
- const norm=v=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
- const q=norm(query);if(!q){host.append(element('p','small-muted','Pesquise para localizar registros administrativos ou financeiros, inclusive os ainda sem NE vinculada.'));return;}
+ const q=String(query??'').trim();if(!q){host.append(element('p','small-muted','Pesquise para localizar registros administrativos ou financeiros, inclusive os ainda sem NE vinculada.'));return;}
  const records=[];
  const push=(type,record,label,search,action)=>{
    if(kind!=='all'&&kind!==type)return;
-   if(norm([label,...search].join(' ')).includes(q))records.push({label,action});
+   if(matchesCatalogSearch(q,[label,...search]))records.push({label,action});
  };
  for(const d of index.docs.values())if(d.phase!==1)push(d.phase===2?'liquidation':'payment',d,d.id,[d.description,d.process],()=>{const m=cache.get(d.month)||[...cache.values()].find(m=>m.documents.some(x=>x.id===d.id));if(m)showDocument(d,m);});
- for(const c of index.cguEvidence.records.values())push('cgu_contract',c,cguContractTitle(c),[c.process,c.number,c.unitCode,...c.refs],()=>showCguContractEvidence(c));
+ for(const c of index.cguEvidence.records.values())push('cgu_contract',c,cguContractTitle(c),[c.process,c.number,c.unitCode,c.supplierCnpj,...c.refs],()=>showCguContractEvidence(c));
  for(const c of index.instruments.values())push('instrument',c,instrumentTitle(c),[c.pncpId,c.object,c.process,c.supplierName,c.supplierCnpj],()=>showCatalogDetail(c,'instrument'));
  for(const n of index.noticeMap.values())push('notice',n,'Licitação / contratação '+n.number,[n.pncpId,n.process,n.object],()=>showCatalogDetail(n,'notice'));
- for(const a of index.ataMap.values())push('ata',a,'Ata '+(a.number||a.sequence),[a.id,ataControlFor(a),index.noticeMap.get(a.procurementId)?.object],()=>showCatalogDetail(a,'ata'));
- host.append(element('p','small-muted',fmtCount(records.length)+' registros correspondentes · competências financeiras carregadas '+fmtCount(cache.size)));
+ for(const a of index.ataMap.values())push('ata',a,'Ata '+(a.number||a.sequence),[a.id,ataControlFor(a),a.procurementId,index.noticeMap.get(a.procurementId)?.object],()=>showCatalogDetail(a,'ata'));
+ host.append(element('p','small-muted',fmtCount(records.length)+' registros correspondentes nos catálogos e competências carregados · '+fmtCount(cache.size)+' de '+fmtCount(state.manifest?.months.length||0)+' competências financeiras publicadas'));
  for(const row of records.slice(0,40))host.append(relationButton(row.label,row.action));
  if(records.length>40)host.append(element('p','helper','Exibidos 40 registros; refine a pesquisa.'));
 }
@@ -1755,9 +1752,9 @@ function renderCommitmentTrajectories(){
   $('trajectory-prev').disabled=trajectoryPage===0;$('trajectory-next').disabled=trajectoryPage===pages-1;
   $('trajectory-page-info').textContent='Página '+fmtCount(trajectoryPage+1)+' de '+fmtCount(pages);
   const tbody=$('trajectory-rows');tbody.replaceChildren();
-  $('trajectory-count').textContent=fmtCount(all.length)+' empenho(s) com registro ou vínculo · '+fmtCount(cache.size)+' competências carregadas';
+  $('trajectory-count').textContent=fmtCount(all.length)+' empenho(s) com registro ou vínculo · '+fmtCount(cache.size)+' de '+fmtCount(state.manifest?.months.length||0)+' competências publicadas carregadas';
   if(!all.length){
-    const row=element('tr'),cell=element('td','','Nenhum empenho corresponde à pesquisa.');
+    const row=element('tr'),cell=element('td','',trajectoryReady?'Nenhum empenho corresponde à pesquisa no acervo publicado.':'Nenhum empenho corresponde nas competências carregadas. Amplie a consulta ao histórico; ausência no acervo não comprova inexistência.');
     cell.colSpan=7;row.append(cell);tbody.append(row);return;
   }
   for(const entry of all.slice(trajectoryPage*25,(trajectoryPage+1)*25)){
@@ -1944,9 +1941,15 @@ function showCommitmentTrajectory(entry){
   showContractAssociations(doc,{entry});
   showDialogFromTop($('document-dialog'));
 }
+function indicateTrajectoryScope(directedId=''){
+ if(trajectoryReady||!state.manifest)return;
+ const current=$('trajectory-search').value.trim().toUpperCase();
+ const directed=directedId&&current===directedId;
+ $('trajectory-status').textContent=(directed?'Consulta direcionada por índice para este documento':'Consulta nas competências atualmente carregadas')+' · '+fmtCount(cache.size)+' de '+fmtCount(state.manifest.months.length)+' competências publicadas. Use Consultar histórico completo para ampliar.';
+}
 async function initTrajectories(){
   $('trajectory-search').addEventListener('input',()=>{
-    trajectoryPage=0;renderCommitmentTrajectories();
+    trajectoryPage=0;renderCommitmentTrajectories();indicateTrajectoryScope();
   });
   $('trajectory-catalog-kind').addEventListener('change',()=>renderRelationshipCatalog($('trajectory-search').value,integratedIndex()));
   $('trajectory-evidence').addEventListener('change',()=>{trajectoryPage=0;renderCommitmentTrajectories();});
@@ -1977,7 +1980,7 @@ async function loadTrajectoryView(){
     try{
       const id=$('trajectory-search').value.trim().toUpperCase();
       if(/^158459\d{5}20\d{2}[A-Z]{2}\d{6}$/.test(id)&&await loadLinkedCompetencies(id)){
-        renderCommitmentTrajectories();$('trajectory-status').textContent='Consulta direcionada por índice · '+fmtCount(cache.size)+' competências carregadas. Use Consultar histórico completo para ampliar.';
+        renderCommitmentTrajectories();indicateTrajectoryScope(id);
       }else await loadAllTrajectoryMonths();
     }
     catch{$('trajectory-status').textContent='Não foi possível reconstruir as trajetórias. Verifique a disponibilidade dos JSONs mensais.';}
@@ -2495,7 +2498,7 @@ function filteredNotices() {
   if(!dateStatus('notices',noticesState))return [];
   const query = searchText(noticesState.query);
   const ataMatches = new Set(query ? (atasData?.atas || []).filter(ata =>
-    [ata.id, ata.number].some(value => searchText(value).includes(query)))
+    matchesCatalogSearch(query,[ata.id,ata.number,ataControlFor(ata)]))
     .map(ata => ata.procurementId) : []);
   return (noticesData?.notices||[]).filter(item=>{
     if(!filterStructuredNotice(item,noticesState))return false;
