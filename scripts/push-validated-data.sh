@@ -8,6 +8,8 @@ if ! git diff --quiet || ! git diff --cached --quiet || [[ -n "$(git ls-files --
   exit 1
 fi
 for attempt in 1 2 3; do
+  # Validar tambem a primeira tentativa e repetir depois de cada rebase.
+  node "$(dirname "${BASH_SOURCE[0]}")/../src/check-data-regression.mjs" HEAD^ HEAD
   if git push origin HEAD:main; then exit 0; fi
   base=$(git rev-parse HEAD^)
   git fetch --depth=1 origin main

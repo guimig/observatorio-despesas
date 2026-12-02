@@ -17,22 +17,26 @@ async function fixture(t){
  configure(seed);
  await mkdir(join(seed,'data','procurement'),{recursive:true});
  await mkdir(join(seed,'data','months'),{recursive:true});
- await writeFile(join(seed,'data/months/2024-01.json'),'initial\n');
- await writeFile(join(seed,'data/procurement/contracts.json'),'initial\n');
+ await writeFile(join(seed,'data/months/2024-01.json'),JSON.stringify({revision:'initial',documents:[{id:'NE001'}],relations:[]}));
+ await writeFile(join(seed,'data/procurement/contracts.json'),JSON.stringify({revision:'initial',contracts:[{id:'PNCP001'}]}));
  await writeFile(join(seed,'package.json'),JSON.stringify({scripts:{test:'node -e "process.exit(0)"','check:data':'node -e "process.exit(0)"'}}));
  git(seed,'add','.');git(seed,'commit','-m','initial');git(seed,'push','origin','HEAD:main');
  git(root,'clone',bare,a);git(root,'clone',bare,b);configure(a);configure(b);
  return {bare,a,b};
 }
-async function commit(cwd,file,value){await writeFile(join(cwd,file),value+'\n');git(cwd,'add',file);git(cwd,'commit','-m','data update')}
+async function commit(cwd,file,value,override={}){
+ const data=file.includes('/months/')?{documents:[{id:'NE001'}],relations:[]}:{contracts:[{id:'PNCP001'}]};
+ await writeFile(join(cwd,file),JSON.stringify({...data,revision:value,...override}));git(cwd,'add',file);git(cwd,'commit','-m','data update');
+}
+const revision=(bare,file)=>JSON.parse(git(bare,'show','main:'+file)).revision;
 test('dois coletores com arquivos disjuntos preservam ambos os commits apos rebase',async t=>{
  const {bare,a,b}=await fixture(t),cgu='data/months/2024-01.json',pncp='data/procurement/contracts.json';
  await commit(a,cgu,'cgu');await commit(b,pncp,'pncp');
  git(b,'push','origin','HEAD:main');
  const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});
  assert.equal(r.status,0,r.stderr);
- assert.equal(git(bare,'show','main:'+cgu),'cgu');
- assert.equal(git(bare,'show','main:'+pncp),'pncp');
+ assert.equal(revision(bare,cgu),'cgu');
+ assert.equal(revision(bare,pncp),'pncp');
 });
 test('alteracoes concorrentes no mesmo arquivo nao sobrescrevem o remoto',async t=>{
  const {bare,a,b}=await fixture(t),file='data/months/2024-01.json';
@@ -40,11 +44,31 @@ test('alteracoes concorrentes no mesmo arquivo nao sobrescrevem o remoto',async 
  git(b,'push','origin','HEAD:main');
  const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});
  assert.notEqual(r.status,0);
- assert.equal(git(bare,'show','main:'+file),'remote');
+ assert.equal(revision(bare,file),'remote');
 });
 
 test('coleta com outro arquivo de dados nao staged nao publica commit parcial',async t=>{
  const {bare,a}=await fixture(t),file='data/months/2024-01.json';
  await commit(a,file,'local');await writeFile(join(a,'data/procurement/contracts.json'),'pendente\n');
- const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});assert.notEqual(r.status,0);assert.match(r.stderr,/pendentes de stage/);assert.equal(git(bare,'show','main:'+file),'initial');
+ const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});assert.notEqual(r.status,0);assert.match(r.stderr,/pendentes de stage/);assert.equal(revision(bare,file),'initial');
+});
+
+test('B5 bloqueia primeira tentativa com substituicao de identidade e mesma contagem',async t=>{
+ const {bare,a}=await fixture(t),file='data/months/2024-01.json';
+ await commit(a,file,'regression',{documents:[{id:'NE002'}]});
+ const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});
+ assert.notEqual(r.status,0);assert.match(r.stdout,/"blocked":\["documents"\]/);
+ assert.doesNotMatch(r.stdout,/NE001|NE002/);assert.equal(revision(bare,file),'initial');
+});
+test('B5 permite retificacao de atributos da mesma identidade',async t=>{
+ const {bare,a}=await fixture(t),file='data/months/2024-01.json';
+ await commit(a,file,'rectified',{documents:[{id:'NE001',cents:42}]});
+ const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});
+ assert.equal(r.status,0,r.stderr);assert.equal(revision(bare,file),'rectified');
+});
+test('B5 rejeita arquivo nao pertencente ao acervo antes do primeiro push',async t=>{
+ const {bare,a}=await fixture(t),oldHead=git(bare,'rev-parse','main');
+ await writeFile(join(a,'outside.txt'),'test');git(a,'add','outside.txt');git(a,'commit','-m','outside');
+ const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});
+ assert.notEqual(r.status,0);assert.equal(git(bare,'rev-parse','main'),oldHead);
 });
