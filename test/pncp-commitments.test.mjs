@@ -217,3 +217,29 @@ test('prioriza confronto com NE real sem converter criterio em vinculo e sem sel
  assert.equal(new Set(plan.map(x=>x.id)).size,3);
  assert.notEqual(assessContractAttribution(candidate,[d]).level,'confirmed');
 });
+
+test('D3: paginação de empenhos rejeita sobreposição de sequencial mesmo com total bruto correto',async()=>{
+ const c=base(),row=(seq,numeroEmpenho=ne)=>({sequencialEmpenho:seq,numeroEmpenho});
+ await assert.rejects(fetchLinkedCommitments(c,{fetcher:async url=>({
+   data:new URL(url).searchParams.get('pagina')==='1'?[row(1),row(2)]:[row(2),row(3)],
+   totalPaginas:2,totalRegistros:4
+ })}),/duplicado/);
+ const ok=await fetchLinkedCommitments(c,{fetcher:async()=>({data:[row(1),row(2)],totalPaginas:1,totalRegistros:2})});
+ assert.deepEqual(ok,{refs:[ne],count:2});
+});
+test('D3: contagens nulas/booleanas e presença variável de total não confirmam vazio',async()=>{
+ const c=base(),row={sequencialEmpenho:1,numeroEmpenho:ne};
+ for(const body of [{data:[],totalPaginas:null},{data:[],totalPaginas:false},{data:[],totalPaginas:0,totalRegistros:null},{data:[],totalPaginas:0,totalRegistros:false}])
+   await assert.rejects(fetchLinkedCommitments(c,{fetcher:async()=>body}));
+ await assert.rejects(fetchLinkedCommitments(c,{fetcher:async url=>{
+  const first=new URL(url).searchParams.get('pagina')==='1';
+  return {data:[{...row,sequencialEmpenho:first?1:2}],totalPaginas:2,...(first?{totalRegistros:2}:{})};
+ }}),/inconsistente/);
+});
+test('D3: teto conhecido encerra consulta sem requisições impossíveis de aproveitar',async()=>{
+ let requests=0;
+ await assert.rejects(fetchLinkedCommitments(base(),{maxPages:2,fetcher:async()=>{
+  requests++;return {data:[{sequencialEmpenho:requests,numeroEmpenho:ne}],totalPaginas:3};
+ }}),/incompleta/);
+ assert.equal(requests,1);
+});

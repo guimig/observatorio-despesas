@@ -48,3 +48,18 @@ test('R14 rotina reconsulta catálogo sem duplicá-lo e registra só checkpoint 
  assert.equal(revised.revisedCatalogs,1);assert.equal(revised.itemsAdded,1);assert.equal(data.procedures.length,1);
  assert.deepEqual(data.procedures[0].items[0].results,[]);
 });
+
+test('D2: atualizacao oficial habilita revisao seletiva antes de 30 dias, sem romper cooldown',()=>{
+ const procedures=[p(1,'2026-11-20',[item(1,1)]),p(2,'2026-11-20',[item(2,1)]),p(3,'2026-11-01',[item(3,1)]),p(4,'2026-11-01',[item(4,1)])];
+ const notices=Array.from({length:12},(_,i)=>({pncpId:id(i+1),...(i===0?{sourceUpdatedAt:'2026-11-22'}:i===1?{sourceUpdatedAt:'2027-01-01'}:{})}));
+ const reviewTargets=new Map([[id(1),{references:2,distinct:1,byReason:{beyond_catalog_max:1}}],[id(2),1],
+ [id(3),{references:100,distinct:1,byReason:{beyond_catalog_max:1}}],[id(4),{references:1,distinct:1,byReason:{within_catalog_range:1}}]]);
+ let report;
+ const select=(state={})=>planTenderItems(notices,procedures,8,0,new Set(),new Set(),{now,state,reviewTargets,report:r=>report=r});
+ assert.deepEqual(select().slice(-2).map(n=>n.pncpId),[id(1),id(4)]);
+ assert.equal(report.reviewSourceChangedDue,1);
+ assert.equal(report.reviewWithinRangeDue,1);
+ assert.deepEqual(select({[pncpAttemptKey('catalog',id(1))]:'2026-12-01'}).slice(-2).map(n=>n.pncpId),[id(4),id(3)]);
+ const noRepeat=select({[catalogRevisionKey(procedures[0])]:'2026-11-23'});
+ assert.ok(!noRepeat.some(n=>n.pncpId===id(1)));
+});

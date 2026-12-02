@@ -42,16 +42,32 @@ export function planTenderItems(notices,procedures,limit=5,slot=0,priorityPurcha
  const pending=all.filter(n=>!pncpAttemptCooling(state,pncpAttemptKey('catalog',n.pncpId),now))
   .sort((a,b)=>a.pncpId.localeCompare(b.pncpId));
  const byNotice=new Map(notices.map(n=>[n.pncpId,n])),today=now.toISOString().slice(0,10);
+ const evidence=p=>{
+  const row=reviewTargets.get(p.pncpId);
+  // Compatibilidade com planejamentos numéricos anteriores.
+  return typeof row==='number'?{distinct:row,byReason:{}}:row||{distinct:0,byReason:{}};
+ };
  const reviewCandidates=procedures.filter(p=>byNotice.has(p.pncpId)&&inScopePurchaseId(p.pncpId)&&
-  (!p.items.length||reviewTargets.get(p.pncpId)>0));
+  (!p.items.length||evidence(p).distinct>0));
+ const stamp=p=>effectiveDay(p.checkedAt,state[catalogRevisionKey(p)],now);
+ const sourceChanged=p=>{
+  const date=byNotice.get(p.pncpId)?.sourceUpdatedAt,last=stamp(p);
+  return validDay(date)&&date<=today&&validDay(last)&&date>last;
+ };
  const due=reviewCandidates.filter(p=>{
-  const stamp=effectiveDay(p.checkedAt,state[catalogRevisionKey(p)],now),interval=p.items.length?30:7;
-  return !validDay(stamp)||stamp>today||Date.parse(today)-Date.parse(stamp)>=interval*86400000;
+  const last=stamp(p),interval=!p.items.length||sourceChanged(p)?7:30;
+  return !validDay(last)||last>today||Date.parse(today)-Date.parse(last)>=interval*86400000;
  });
  const reviewEligible=due.filter(p=>!pncpAttemptCooling(state,pncpAttemptKey('catalog',p.pncpId),now));
  const rotate=xs=>xs.length?xs.slice(slot%xs.length).concat(xs.slice(0,slot%xs.length)):[];
+ const within=p=>evidence(p).byReason?.within_catalog_range||0;
+ // Uma atualização declarada do edital não prova mudança no catálogo,
+ // mas justifica revisão antes dos 30 dias, respeitando piso de sete dias.
+ // Buraco dentro do catálogo precede número acima do máximo; não presumir
+ // que a numeração CGU seja a numeração da compra, nem repetir por volume.
  const ranked=rotate(reviewEligible.sort((a,b)=>a.pncpId.localeCompare(b.pncpId))).sort((a,b)=>
-   Number(!b.items.length)-Number(!a.items.length)||(reviewTargets.get(b.pncpId)||0)-(reviewTargets.get(a.pncpId)||0));
+   Number(!b.items.length)-Number(!a.items.length)||Number(sourceChanged(b))-Number(sourceChanged(a))||
+   Number(within(b)>0)-Number(within(a)>0)||evidence(b).distinct-evidence(a).distinct);
  // Até duas revisões, no máximo 1/4 do lote quando ainda há catálogos novos.
  // Nenhuma revisão desloca a reserva dirigida a novas compras.
  const reviewQuota=Math.min(ranked.length,2,pending.length?Math.floor(limit/4):limit);
@@ -61,7 +77,9 @@ export function planTenderItems(notices,procedures,limit=5,slot=0,priorityPurcha
  const quota=Math.min(newLimit,Math.max(1,Math.floor(limit/2)));
  report({pending:all.length,eligible:pending.length,cooling:all.length-pending.length,
   reviewCandidates:reviewCandidates.length,reviewDue:due.length,reviewCooling:due.length-reviewEligible.length,reviewSelected:reviewed.length,
-  emptyCatalogs:procedures.filter(p=>!p.items.length).length});
+  emptyCatalogs:procedures.filter(p=>!p.items.length).length,
+  reviewSourceChangedDue:due.filter(sourceChanged).length,reviewWithinRangeDue:due.filter(p=>within(p)>0).length,
+  reviewSourceChangedSelected:reviewed.filter(n=>sourceChanged(procedures.find(p=>p.pncpId===n.pncpId))).length});
  const directed=rotated.filter(n=>relationPurchases.has(n.pncpId)).slice(0,Math.min(2,Math.floor(quota/2)));
  const priority=[...directed,...rotated.filter(n=>priorityPurchases.has(n.pncpId)&&!directed.includes(n))].slice(0,quota);
  return [...priority,...rotated.filter(n=>!priority.includes(n))].slice(0,newLimit).concat(reviewed);
