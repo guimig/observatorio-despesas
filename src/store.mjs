@@ -309,6 +309,15 @@ export function mergeMonth(existing, month, patches, now = new Date(), {commitme
        (next.phaseObservations||[]).some(item=>item.id===doc.id))){
       throw Error('Documento de origem referenciado por outra fase: revisar retificacao');
     }
+    // Uma listagem completa em transporte pode estar defasada na fonte.
+    // Omissao de identidade ja conhecida em qualquer fase nao comprova retificacao.
+    const oldPhaseObservations=(next.phaseObservations||[]).filter(o=>o.date===coverage.date&&o.phase===coverage.phase);
+    if(previousDocs.some(d=>!incomingIds.has(d.id))||
+       oldPhaseObservations.some(o=>!incomingIds.has(o.id))||
+       oldObservations.some(o=>!incomingIds.has(o.id))){
+      if(!coverage.complete)continue;
+      throw Object.assign(Error('Listagem omitiu documento anteriormente observado'),{code:'CGU_LISTING_CHANGED'});
+    }
     const removedIds=new Set(previousDocs.map(doc=>doc.id));
     const previousLinks=next.relations.filter(link=>removedIds.has(link.from));
     const incomingOrigins=new Set(links.map(link=>link.from));

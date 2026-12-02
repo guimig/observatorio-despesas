@@ -73,3 +73,17 @@ test('backfill reserva datas do mes atual sem exceder limites e sem consultar ho
  assert.ok(plan.tasks.slice(0,3).every(t=>t.month==='2026-11'&&Number(t.date.slice(0,2))<27));
  assert.ok(plan.tasks.slice(3).some(t=>t.month!=='2026-11'));
 });
+
+test('incremental isola listagem vazia regressiva de fase e preserva documentos conhecidos',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'incremental-'));
+ try{
+   const date='2026-11-25',p=patch(date,2,ns);
+   await persistWindow(root,[p],now);
+   const result=await runIncremental({root,now,token:'fake',logger:silent,
+    collect:async()=>[patch(date,2,null),patch(date,1,ne)]});
+   assert.equal(result.status,'partial');assert.equal(result.mergeConflicts,1);
+   const {months}=await validatePublishedData(root);
+   assert.equal(months[0].documents.length,2);
+   assert.equal(months[0].documents.find(d=>d.id===ns).cents,100);
+ }finally{await rm(root,{recursive:true,force:true})}
+});
