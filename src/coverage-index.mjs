@@ -2,7 +2,7 @@
 import {buildIntegratedIndex,summarizeIntegratedCoverage} from '../assets/integrated-trajectory.js';
 import {auditBudgetCrosswalk} from '../assets/budget-crosswalk.js';
 import {isIfcAdhesion} from '../assets/procurement-structured-filters.js';
-import {scopeMonths,brazilMonth,FIRST_DATE,inScopeNe,closedCatalogCoverage} from './collection-scope.mjs';
+import {scopeMonths,brazilMonth,FIRST_DATE,inScopeNe,inScopePurchaseId,closedCatalogCoverage} from './collection-scope.mjs';
 import {currentDateInBrazil} from './backfill.mjs';
 import {INCIDENT_START,reopenUnverifiedMonth,isAvailabilityPending,planAvailabilityRecovery} from './cgu-availability.mjs';
 import {currentFreshness} from './cgu-freshness-state.mjs';
@@ -13,17 +13,20 @@ import {buildRapTrajectories,summarizeRapReadiness} from '../assets/rap-trajecto
 const ratio=(n,d)=>d?Number((100*n/d).toFixed(2)):null;
 const latest=values=>values.filter(Boolean).sort().at(-1)||null;
 const checked=(items,field)=>items.filter(x=>Boolean(x[field])).length;
-// Denominator: catalogued ARPs only; empty denotes a completed source query,
-// not the absence of spending. Existing inverse links may come from other sources.
+// The detail planner only queries purchases from 2024 onward. Preserve older
+// catalogue entries without treating them as an actionable backlog. Empty
+// denotes a completed source query, not the absence of spending.
 function arpInstrumentCoverage(atas,details){
- let withLinks=0,empty=0,links=0;
+ let withLinks=0,empty=0,links=0,outsideScope=0;
  for(const ata of atas){
+  if(!inScopePurchaseId(ata.procurementId)){outsideScope++;continue}
   const list=details.get(ata.id)?.instruments;
   if(!Array.isArray(list))continue;
   if(list.length){withLinks++;links+=list.length}
   else empty++;
  }
- return {checked:withLinks+empty,withLinks,empty,unchecked:atas.length-withLinks-empty,links};
+ const eligible=atas.length-outsideScope;
+ return {eligible,outsideScope,checked:withLinks+empty,withLinks,empty,unchecked:eligible-withLinks-empty,links};
 }
 function status(c,closed){
  if(!c)return 'missing';
@@ -69,6 +72,7 @@ export function buildCoverageIndex({months,manifest,procurement,notices,atas,ten
   return {year,atas:rows.length,participants:rows.filter(a=>participationIds.has(a.id)).length,
    items:ds.filter(d=>d.compras).length,instruments:instrument.checked,
    instrumentsWithLinks:instrument.withLinks,instrumentsEmpty:instrument.empty,instrumentsUnchecked:instrument.unchecked,
+   instrumentsEligible:instrument.eligible,instrumentsOutsideScope:instrument.outsideScope,
    files:ds.filter(d=>Object.hasOwn(d,'files')).length,fileLinks:ds.reduce((n,d)=>n+(d.files?.length||0),0)};
  });
  const contractCoverage=new Map((procurement?.coverage||[]).map(c=>[c.month+'/'+c.source,c]));
@@ -132,6 +136,7 @@ export function buildCoverageIndex({months,manifest,procurement,notices,atas,ten
    arpInstrumentChecks:instrumentCoverage.checked,
    arpInstrumentWithLinks:instrumentCoverage.withLinks,arpInstrumentEmpty:instrumentCoverage.empty,
    arpInstrumentUnchecked:instrumentCoverage.unchecked,arpInstrumentLinks:instrumentCoverage.links,
+   arpInstrumentEligible:instrumentCoverage.eligible,arpInstrumentOutsideScope:instrumentCoverage.outsideScope,
    arpFilesChecked:(participants?.details||[]).filter(d=>Object.hasOwn(d,'files')).length,
    arpFilesAvailable:(participants?.details||[]).filter(d=>d.files?.length).length,
    arpFileLinks:(participants?.details||[]).reduce((n,d)=>n+(d.files?.length||0),0),
