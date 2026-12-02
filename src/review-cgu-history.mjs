@@ -3,6 +3,7 @@
  * pode apresentar outra data e nao e usado para alterar a competencia.
  */
 import {resolve} from 'node:path';
+import {INCIDENT_START} from './cgu-availability.mjs';
 import {fileURLToPath} from 'node:url';
 import {collectDayPhase} from './cgu.mjs';
 import {currentDateInBrazil} from './backfill.mjs';
@@ -33,7 +34,7 @@ export function planHistoricalReviews(months,{now=new Date(),state={},limit=4}={
      groups.get(key).push(d);
    }
    for(const c of m.coverage){
-     if(!c.complete||c.invalid!==0||!inScopeDate(c.date)||c.date>=windowStart)continue;
+     if(!c.complete||c.invalid!==0||!inScopeDate(c.date)||c.date>=windowStart||(c.date>=INCIDENT_START&&!c.sourceThrough))continue;
      const docs=groups.get(c.date+'/'+c.phase)||[];
      const key=phaseKey(c.date,c.phase),last=validDay(state[key])&&state[key]<=today?state[key]:'';
      const lastImpact=c.phase===1?docs.reduce((max,d)=>{const x=impact.get(d.id)||'';return x>max?x:max},''):'';
