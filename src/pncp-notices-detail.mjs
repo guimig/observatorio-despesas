@@ -44,7 +44,7 @@ export async function fetchNoticeDetailWithRetry(id,{
   }
   throw Error('PNCP não respondeu à consulta de contratação');
 }
-export function planMissingNotices(contracts,notices,{count=18,slot=0}={}){
+export function planMissingNotices(contracts,notices,{count=18,slot=0,relationTargets=new Map()}={}){
   const max=Number(count);
   if(!Number.isSafeInteger(max)||max<1||max>35)
     throw Error('Tamanho de lote PNCP inválido');
@@ -63,6 +63,12 @@ export function planMissingNotices(contracts,notices,{count=18,slot=0}={}){
   if(!ordered.length)return [];
   const priority=ordered.filter(x=>x.weight===0),rest=ordered.filter(x=>x.weight!==0);
   const rotate=list=>list.length?list.slice(slot%list.length).concat(list.slice(0,slot%list.length)):[];
-  const first=rotate(priority).slice(0,Math.max(1,Math.ceil(max/2)));
-  return [...first,...rotate(rest),...rotate(priority).filter(x=>!first.includes(x))].slice(0,max).map(item=>item.id);
+  const quota=Math.max(1,Math.ceil(max/2));
+  // Somente IDs já elegíveis pela rota existente, sem busca por coincidência.
+  // Até duas vagas dentro da metade dirigida; rodízio em empates.
+  const directed=rotate(ordered.filter(x=>relationTargets.get(x.id)>0))
+    .sort((a,b)=>relationTargets.get(b.id)-relationTargets.get(a.id))
+    .slice(0,Math.min(2,Math.floor(quota/2)));
+  const first=[...directed,...rotate(priority).filter(x=>!directed.includes(x))].slice(0,quota);
+  return [...first,...rotate(rest).filter(x=>!first.includes(x)),...rotate(priority).filter(x=>!first.includes(x))].slice(0,max).map(item=>item.id);
 }

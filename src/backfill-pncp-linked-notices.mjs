@@ -1,5 +1,9 @@
 /** Backfill seletivo da contratação já referenciada em contrato PNCP do IFC. */
 import {fileURLToPath} from 'node:url';
+import {readFile} from 'node:fs/promises';
+import {validatePublishedData} from './store.mjs';
+import {buildIntegratedIndex} from '../assets/integrated-trajectory.js';
+import {buildItemRelationRecovery} from './item-relation-recovery.mjs';
 import {readProcurement} from './procurement-store.mjs';
 import {HttpFailure} from './procurement.mjs';
 import {readNotices,writeDirectNotice} from './pncp-notices-store.mjs';
@@ -19,9 +23,17 @@ async function main(){
     console.log('Nenhum contrato disponível para buscar contratação originária.');
     return;
   }
+  const {months}=await validatePublishedData(process.cwd());
+  const optional=async(path,key)=>{try{return JSON.parse(await readFile(path,'utf8'))[key]||[]}
+    catch(e){if(e.code==='ENOENT')return [];throw e;}};
+  const [atas,arpDetails]=await Promise.all([optional('data/procurement/atas.json','atas'),optional('data/procurement/ata-participants.json','details')]);
+  const recovery=buildItemRelationRecovery(buildIntegratedIndex({months,contracts:contracts.contracts,notices:notices.notices,atas,arpDetails}));
   const selected=planMissingNotices(contracts,notices,{
-    count:remaining,slot:Math.floor(Date.now()/86400000)
+    count:remaining,slot:Math.floor(Date.now()/86400000),relationTargets:recovery.priorityNotices
   });
+  console.log('R9: recuperação de editais relacionados (somente contagens): '+JSON.stringify({
+    candidates:recovery.priorityNotices.size,selected:selected.filter(id=>recovery.priorityNotices.has(id)).length,
+    planned:selected.length,reversePlanned:reverse.planned}));
   console.log('Recuperação histórica por ID PNCP: '+selected.length+
     ' contratação(ões) ausentes do catálogo de editais.');
   if(dryRun){

@@ -59,7 +59,7 @@ function checkConservation(result){
   }
  }
 }
-export function auditNdPilot({months,natureAudit,today}){
+export function auditNdPilot({months,natureAudit,today,onEligible=()=>{}}){
  if(!months.length)return {status:'no_published_months',parity:null};
  // Reproduz a seleção de todos os documentos do recorte, sem filtros adicionais.
  const entries=months.flatMap(data=>data.documents.filter(doc=>doc.phase===1&&inScopeNe(doc.id)).map(doc=>({doc,data})));
@@ -69,6 +69,7 @@ export function auditNdPilot({months,natureAudit,today}){
  const cold=session.run({entries,phase:'1'}),coldMs=millis(start);
  assertInvariant(['available','no_eligible_commitments'].includes(cold.status));
  checkConservation(cold);
+ for(const group of cold.groups)for(const member of group.members)onEligible(member.doc.id);
  const checked=session.stats().evaluatedIdentities;
  const canonical=natureAudit.years.map(y=>({year:String(y.year),total:y.ndd.commitments,eligible:y.ndd.monetaryPreflight.ndTechnicalCandidates,
   items:y.ndd.monetaryPreflight.ndTechnicalCandidateItems,codes:y.ndd.aggregationExperiment.nd.codes}));
