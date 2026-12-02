@@ -82,11 +82,11 @@ export async function writeChanged(root,path,previous,next,validate){
  catch(e){await unlink(tmp).catch(()=>{});throw e;}
  return true;
 }
-export async function validateBudgetHistory(root=process.cwd(),now=new Date()){
+export async function validateBudgetHistory(root=process.cwd(),now=new Date(),{load=(path,validate)=>readCatalog(root,path,validate)}={}){
  const [annual,indices,legacy,detail]=await Promise.all([
-  readCatalog(root,ANNUAL_PATH,d=>validateAnnual(d,now)),
-  readCatalog(root,INDEX_PATH,d=>validateIndices(d,now)),
-  readCatalog(root,LEGACY_PATH,validateLegacy),readCatalog(root,DETAIL_PATH,d=>d)]);
+  load(ANNUAL_PATH,d=>validateAnnual(d,now)),
+  load(INDEX_PATH,d=>validateIndices(d,now)),
+  load(LEGACY_PATH,validateLegacy),load(DETAIL_PATH,d=>d)]);
  const details=validateDetailCatalog(detail,annual);
  return {annual,indices,legacy,details};
 }
