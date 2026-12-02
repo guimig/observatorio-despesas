@@ -15,6 +15,20 @@ const BASE='https://api.portaldatransparencia.gov.br/api-de-dados/';
 const UG=new Set(['158459','158125']),P=/^\d{5}\.\d{6}\/20\d{2}-\d{2}$/,NUM=/^\d{1,6}\/20\d{2}$/,CNPJ=/^\d{14}$/;
 const exact=(o,keys)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).every(k=>keys.includes(k));
 const uniq=a=>[...new Set(a)].sort();
+const identityFields=['reference','unitCode','buyingUnit','number','process','signed','supplierCnpj'];
+const identityConflict=(a,b)=>identityFields.some(k=>a[k]!==undefined&&b[k]!==undefined&&a[k]!==b[k]);
+// Consolidar apenas observações compatíveis da mesma identidade oficial.
+function collectPageIdentities(rows,today){
+ const identities=new Map(),conflicts=new Set();
+ for(const row of rows){
+  const c=normalizeCguContractIdentity(row);
+  if(!c||c.reference>today||conflicts.has(c.id))continue;
+  const old=identities.get(c.id);
+  if(old&&identityConflict(old,c)){identities.delete(c.id);conflicts.add(c.id);continue;}
+  identities.set(c.id,{...old,...c});
+ }
+ return {identities,conflicts};
+}
 const numericId=v=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0&&v<1e13;
 const parseId=v=>/^[1-9]\d{0,12}$/.test(String(v??''))?Number(v):null;
 const unit=o=>{const s=String(o?.codigo??'');return /^\d{6}$/.test(s)?s:null;};
@@ -92,7 +106,7 @@ export function mergeCguContractEvidence(previous,identity,refs){
  if(!refs.length)return {changed:false,data:previous};
  const old=previous.contracts.find(c=>c.id===identity.id);
  const row={...identity,refs:uniq([...(old?.refs||[]),...refs])};
- if(old&&['reference','unitCode','buyingUnit','number','process','signed','supplierCnpj'].some(k=>old[k]!==undefined&&row[k]!==undefined&&old[k]!==row[k]))throw Error('Identidade CGU alterada; revisar');
+ if(old&&identityConflict(old,row))throw Error('Identidade CGU alterada; revisar');
  const record={...old,...row};
  const data=validateCguContractEvidence({...previous,contracts:previous.contracts.filter(c=>c.id!==record.id).concat(record).sort((a,b)=>a.id-b.id)});
  return {changed:JSON.stringify(data)!==JSON.stringify(previous),data};
@@ -131,7 +145,7 @@ export async function collectCguContractEvidence({previous=emptyCguContractEvide
  validateCguContractEvidence(previous);
  const plan=planCguContractDiscovery({state,now,limit}),nextState={...state},today=now.toISOString().slice(0,10);
  let data=previous;
- const report={plannedWindows:plan.length,windows:0,contractsDiscovered:0,contractsQueried:0,positiveContracts:0,references:0,changes:0,identityDetails:0,identityDetailsImproved:0,identityDetailFailures:{},failures:{}};
+ const report={plannedWindows:plan.length,windows:0,contractsDiscovered:0,contractsQueried:0,positiveContracts:0,references:0,changes:0,identityDetails:0,identityDetailsImproved:0,identityListingImproved:0,identityListingConflicts:0,identityDetailFailures:{},failures:{}};
  const fail=e=>{const k=Number.isInteger(e?.status)?'http_'+e.status:'invalid_or_unavailable';report.failures[k]=(report.failures[k]||0)+1};
  const call=(path,query)=>request(BASE+path+'?'+new URLSearchParams(query),{token,budget});
  if(dryRun)return {data,state:nextState,report};
@@ -164,14 +178,25 @@ export async function collectCguContractEvidence({previous=emptyCguContractEvide
    const rows=await call('contratos',{codigoOrgao:'26422',dataInicial:br(bounds.start),dataFinal:br(bounds.end),pagina:String(page)});
    if(!Array.isArray(rows)||rows.length>2000)throw Error('Lista de contratos CGU invalida');
    report.windows++;
-   const identities=new Map();
-   for(const row of rows){const c=normalizeCguContractIdentity(row);if(c&&c.reference<=today)identities.set(c.id,c);}
+   const {identities,conflicts}=collectPageIdentities(rows,today);
    report.contractsDiscovered+=identities.size;
-   let complete=true;
+   report.identityListingConflicts+=conflicts.size;
+   let complete=conflicts.size===0;
    for(const identity of identities.values()){
-    if(fresh(nextState[contractKey(identity.id)],now))continue;
-    if(budget.stopped()){complete=false;break;}
+    // Uma listagem pode trazer metadados novos mesmo quando a consulta de
+    // documentos relacionados ainda está no cooldown. Não renovar esse
+    // checkpoint nem criar relações novas por observação administrativa.
+    const old=data.contracts.find(c=>c.id===identity.id);
+    if(old&&identityConflict(old,identity)){
+     complete=false;report.identityListingConflicts++;continue;
+    }
     try{
+     if(old){
+      const merged=mergeCguContractEvidence(data,identity,old.refs);
+      if(merged.changed){data=merged.data;report.identityListingImproved++;report.changes++;}
+     }
+     if(fresh(nextState[contractKey(identity.id)],now))continue;
+     if(budget.stopped()){complete=false;break;}
      const refs=extractCguContractRefs(await call('contratos/documentos-relacionados',{id:String(identity.id)}));
      report.contractsQueried++;report.references+=refs.length;
      if(refs.length){report.positiveContracts++;const merged=mergeCguContractEvidence(data,identity,refs);data=merged.data;if(merged.changed)report.changes++;}
