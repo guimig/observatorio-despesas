@@ -38,13 +38,31 @@ function knownOrigin(source,id){
  const owners=source.owners.get(id)||[];
  return inScopeNe(id)&&owners.length===1&&owners[0].doc.phase===1;
 }
-/** Used by R4 only for choosing queries, never for asserting reconciled NE. */
-export function collectReliableImpactOrigins(months){
- const source=indexFinancialImpacts(months),origins=new Map();
+function identityHints(source){
+ const hints=new Map();
+ for(const [id,owners] of source.owners)for(const {doc} of owners){
+  if(neId(id)){
+   for(const related of doc.relatedIds||[])if(documentId(related)&&!neId(related)){
+    if(!hints.has(related))hints.set(related,new Set());hints.get(related).add(id);
+   }
+  }else for(const related of doc.relatedIds||[])if(neId(related)){
+   if(!hints.has(id))hints.set(id,new Set());hints.get(id).add(related);
+  }
+ }
+ return hints;
+}
+function arithmeticMatches(v){
+ return Number.isSafeInteger(v.doc.cents)&&v.doc.amountKnown!==false&&
+  v.links.reduce((sum,l)=>sum+BigInt(l.cents),0n)===BigInt(v.doc.cents);
+}
+/** R4: choosing queries. R9: optional strict arithmetic gate, no reconciliation of phases. */
+export function collectReliableImpactOrigins(months,{arithmetic=false}={}){
+ const source=indexFinancialImpacts(months),origins=new Map(),hints=arithmetic?identityHints(source):null;
  for(const id of source.edges.keys()){
   const v=inspectSource(source,id);
   if(v?.status!=='checked_with_impacts')continue;
-  for(const link of v.links)if(knownOrigin(source,link.to)){
+  if(arithmetic&&(!arithmeticMatches(v)||[...hints.get(id)||[]].some(ne=>!v.links.some(l=>l.to===ne))))continue;
+  for(const link of v.links)if(knownOrigin(source,link.to)&&(!arithmetic||!source.overlap.has(link.to))){
    const info=origins.get(link.to)||{liquidation:0,payment:0};
    info[v.doc.phase===2?'liquidation':'payment']++;origins.set(link.to,info);
   }
@@ -104,19 +122,10 @@ export function auditFinancialRelations(months,index){
 /** Contexto relacional para RECONSULTAR ND, nunca para preencher a natureza
  * de uma liquidação/pagamento a partir da NE. Todos os códigos são observados. */
 export function buildNdRelationReview(months){
- const source=indexFinancialImpacts(months),hints=new Map(),candidates=new Set();
+ const source=indexFinancialImpacts(months),hints=identityHints(source),candidates=new Set();
  const count=()=>({documents:0,context:{}});
  const report={byPhase:{2:count(),3:count()},byYear:{},candidateDocuments:0,
   inferenceAuthorized:false,monetaryAggregationAuthorized:false};
- for(const [id,owners] of source.owners)for(const {doc} of owners){
-  if(neId(id)){
-   for(const related of doc.relatedIds||[])if(documentId(related)&&!neId(related)){
-    if(!hints.has(related))hints.set(related,new Set());hints.get(related).add(id);
-   }
-  }else for(const related of doc.relatedIds||[])if(neId(related)){
-   if(!hints.has(id))hints.set(id,new Set());hints.get(id).add(related);
-  }
- }
  function classify(v,id){
   if(v.status!=='checked_with_impacts')return v.status;
   const {doc,links}=v,targets=new Set(links.map(l=>l.to));
