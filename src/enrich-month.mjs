@@ -411,6 +411,38 @@ export function summarizeImpactBacklog(months){
  }
  return Object.fromEntries(Object.keys(pending).map(k=>[k,{documents:all[k].size,pending:pending[k].size}]));
 }
+/** C1: rendimento da rodada efetiva, sem ID, valor, arquivo ou chamada extra.
+ * A consulta concluida sem vinculo tambem fecha pendencia documental;
+ * nao equivale a origem confirmada ou a pagamento conciliado. */
+export function summarizeEnrichmentProductivity({phaseResults={},snapshot,beforeImpacts,afterImpacts,catalogRecovery,historyRecovery}){
+ const per100=(n,d)=>d>0?Math.round(1000*n/d)/10:null;
+ const phase=kind=>{
+  const p=phaseResults[kind]||{},requests=p.requests||0;
+  return {requests,attempted:p.attempted||0,completed:p.successes||0,failed:p.errors||0,
+    changed:p.changed||0,completedPer100Requests:per100(p.successes||0,requests)};
+ };
+ const phases={};
+ for(const kind of ['payment','liquidation']){
+  const p=phaseResults[kind]||{},common=phase(kind);
+  const beforePending=beforeImpacts[kind].pending,afterPending=afterImpacts[kind].pending;
+  const newlyChecked=p.newlyChecked||0,withLinks=p.newlyCheckedWithOrigin||0,withoutLinks=p.newlyCheckedNoOrigin||0;
+  phases[kind]={...common,beforePending,afterPending,netPendingReduction:beforePending-afterPending,
+    newlyChecked,newlyCheckedWithLinks:withLinks,newlyCheckedWithoutLinks:withoutLinks,
+    newlyCheckedPer100Requests:per100(newlyChecked,common.requests),
+    newlyCheckedWithLinksPer100Requests:per100(withLinks,common.requests)};
+ }
+ const items=phase('items'),histories=phase('itemHistory');
+ phases.items={...items,firstCatalogsWithItems:catalogRecovery.recovered,firstEmptyCatalogs:catalogRecovery.empty,
+   firstCatalogsWithItemsPer100Requests:per100(catalogRecovery.recovered,items.requests)};
+ phases.itemHistory={...histories,newlyChecked:historyRecovery.newlyChecked,emptyHistories:historyRecovery.empty,
+   newlyCheckedPer100Requests:per100(historyRecovery.newlyChecked,histories.requests)};
+ const attributed=Object.values(phases).reduce((n,p)=>n+p.requests,0);
+ return {requests:snapshot.requests,phaseRequests:attributed,
+  otherRequests:snapshot.requests>=attributed?snapshot.requests-attributed:null,
+  requestAccountingConsistent:snapshot.requests>=attributed,
+  stopReason:snapshot.stopReason,elapsedMs:snapshot.elapsedMs,
+  phases,frequencyIncreaseAuthorized:false};
+}
 const PAYMENT_PRIORITY_MIN_BACKLOG=100,PAYMENT_PRIORITY_RATIO=4;
 const PAYMENT_RELATION_RESERVE=8;
 // O tipo financeiro vem da fase canônica CGU, não da sigla do documento.
@@ -851,6 +883,7 @@ async function main(){
   console.log('Resultado do passivo de impactos CGU (somente contagens): '+JSON.stringify({before:beforeImpacts,after:afterImpacts,
     pendingDelta:Object.fromEntries(Object.keys(beforeImpacts).map(k=>[k,afterImpacts[k].pending-beforeImpacts[k].pending])),
     phases:Object.fromEntries(['payment','liquidation'].map(k=>[k,phaseResults[k]||{}]))}));
+  console.log('C1: produtividade por requisicao e tipo de evidência (somente contagens): '+JSON.stringify(summarizeEnrichmentProductivity({phaseResults,snapshot,beforeImpacts,afterImpacts,catalogRecovery,historyRecovery})));
   console.log('R1: ganho relacional de pagamentos (somente contagens): '+JSON.stringify(summarizePaymentRelationRecovery(months,comparedMonths,{requests:phaseResults.payment?.requests||0})));
   const afterChronology=buildCommitmentChronology(comparedMonths,{today});
   const afterCatalogs=summarizeCatalogBacklog(comparedMonths);
