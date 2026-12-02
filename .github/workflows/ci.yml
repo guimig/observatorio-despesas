@@ -71,3 +71,6 @@ jobs:
         run: npm run budget-history:plan
       - name: Validar preflight local NDD com acervo canonico
         run: node src/check-ndd-reference.mjs --dry-run "$(TZ=America/Sao_Paulo date +%F)"
+
+      - name: Sondagem pontual A2 da origem publica CGU sem credenciais
+        run: node src/cgu-source-availability.mjs

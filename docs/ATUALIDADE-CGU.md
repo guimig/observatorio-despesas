@@ -10,7 +10,7 @@ A listagem por data/fase, mesmo terminada com página vazia, não comprova retif
 
 ## Continuidade
 
-- A1: proteção de identidade implementada neste PR, homologação via CI.
+- A1: integrado na PR #294 (3f4c638, 972/972 testes).
 - A2: monitor estruturado da linha oficial “Tesouro Gerencial - Despesas Diárias”; validar acesso real do runner e relação com endpoint documental.
 - A3: distinguir paginação de disponibilidade, impedir que dias abertos ou não disponibilizados sejam confirmados, compatibilidade com acervo legado; revisar todos os consumidores.
 - A4: fila durável reconstruível por data/fase, inclusive lacunas que ultrapassam a janela incremental; reabrir o incidente desde 26/11 sem invalidar o histórico indiscriminadamente.
@@ -20,3 +20,7 @@ A listagem por data/fase, mesmo terminada com página vazia, não comprova retif
 - A8: homologação integrada, documentação, monitorar recuperação real antes de afirmar normalização.
 
 Próxima etapa: A2, seguida de A3/A4. Nenhum resultado de coleta nova é inferido a partir da execução de CI.
+
+## A2 — metadados estruturados da disponibilidade da fonte
+
+Em 02/12/2026, conferência externa da página oficial de origem dos dados confirmou a linha Tesouro Gerencial - Despesas Diárias, atualização até 26/11/2026 e processamento de 27/11. Não confundir a referência de processamento, previsão de próxima atualização ou horário da consulta com o limite informado de disponibilidade. O runner deve confirmar acesso real; ainda não se pressupõe equivalência com o endpoint documental por UG. Novo módulo `src/cgu-source-availability.mjs` lê exclusivamente a linha e a coluna de disponibilidade, valida datas no fuso de Brasília, rejeita duplicidade ou markup não reconhecido e não retorna data se indisponível. Uma requisição HTTPS pública, sem credenciais, sem redirecionamento, limite 1 MiB/15 s, sem HTML bruto, cache, novo cron ou alteração de acervo. Testes sintéticos de processamento, identidade da linha, datas, timeout, falha e limite. Sondagem pontual na CI desta PR será removida antes de integrar. O resultado não confirma cobertura de documentos nem autoriza promover consultas vazias. A3/A4 só após medir e definir regra de persistência/consumidores. Rollback por revert.
