@@ -75,3 +75,46 @@ test('R12 registra falha individual real da rotina, não grava mês nem penaliza
   assert.equal((await refreshNarratives({...next,dryRun:true})).classificationDates,0);
  }finally{await rm(root,{recursive:true,force:true});}
 });
+
+test('R19: pares por fase distinguem inclusões, remoções e reclassificação de identidade comum',()=>{
+ const n=id('NS',2),amb=id('OB',3);
+ const a=snap({...old,documents:[doc(ne,1),doc(p,3),doc(n,2),doc(amb,3),doc(amb,3)],
+  relations:[{from:p,to:ne,cents:100},{from:n,to:ne,cents:100},{from:amb,to:ne,cents:100}]});
+ const b=snap({...fresh,documents:[doc(ne,1),doc(p,3),doc(q,3),doc(n,2),doc(amb,3)],
+  relations:[{from:q,to:ne,cents:100},{from:n,to:ne,cents:100},{from:amb,to:ne,cents:100}]});
+ const r=compareEvidenceSnapshots(a,b,{now}).relations;
+ assert.equal(r.added,1);assert.equal(r.removed,1);assert.equal(r.commonPhaseReclassified,1);
+ assert.deepEqual(r.byPhase['3'],{before:1,after:2,added:1,removed:1,addedWithKnownOrigin:1,reclassifiedIn:1,reclassifiedOut:0});
+ assert.equal(r.byPhase['2'].added,0);assert.equal(r.byPhase.other_or_ambiguous.reclassifiedOut,1);
+ assert.ok(!JSON.stringify(r).includes(ne));
+});
+test('R19: checkpoints distinguem mês fechado, tentativa indisponível e vazio confirmado',()=>{
+ const month='2025-11',later='2026-11',earlier='2025-10';
+ const a=snap(old,{contractCoverage:[
+  {month,source:'pncp',status:'unavailable'},
+  {month:earlier,source:'compras',status:'complete',count:0,closedMonth:true}
+ ],noticeCoverage:[{month,modality:6,status:'complete',count:1}]});
+ const b=snap(old,{contractCoverage:[
+  {month,source:'pncp',status:'complete',count:0,closedMonth:true},
+  {month:later,source:'pncp',status:'unavailable'}
+ ],noticeCoverage:[{month,modality:6,status:'complete',count:1,closedMonth:true},
+  {month:later,modality:8,status:'partial',count:0}]});
+ const r=compareEvidenceSnapshots(a,b,{now});
+ assert.equal(r.pncp.contracts.added,0);
+ const c=r.pncp.monthlyCoverage.contracts;
+ assert.deepEqual(c.closedComplete,{before:1,after:1,added:1,removed:1});
+ assert.deepEqual(c.confirmedClosedEmpty,{before:1,after:1,added:1,removed:1});
+ assert.deepEqual(c.transitions,{'unavailable>closed_complete_empty':1,
+  'closed_complete_empty>not_observed':1,'not_observed>unavailable':1});
+ assert.equal(c.bySource.pncp.closedComplete.added,1);
+ assert.equal(r.pncp.monthlyCoverage.notices.transitions['complete_unclosed>closed_complete_nonempty'],1);
+ assert.equal(r.pncp.monthlyCoverage.notices.confirmedClosedEmpty.after,0);
+ assert.ok(!JSON.stringify(c).includes(month));
+});
+test('R19: comparação de cobertura falha fechada sob ausência ou identidade duplicada',()=>{
+ const a=snap(old),b=snap(old,{noticeCoverage:[]});
+ assert.deepEqual(compareEvidenceSnapshots(a,b,{now}).pncp.monthlyCoverage.notices,{available:false});
+ const row={month:'2026-11',modality:6,status:'complete',count:0,closedMonth:true};
+ assert.throws(()=>compareEvidenceSnapshots(snap(old,{noticeCoverage:[row,row]}),b,{now}),/duplicada/);
+ assert.throws(()=>compareEvidenceSnapshots(snap(old,{noticeCoverage:[{...row,count:null}]}),b,{now}),/invalido/);
+});

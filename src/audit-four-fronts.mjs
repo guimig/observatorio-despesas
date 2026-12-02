@@ -85,6 +85,7 @@ export async function readFourFrontsInputs(root=process.cwd(),now=new Date(),{
   read('procurement/tender-items.json'),read('procurement/cgu-contract-links.json'),
   read('siop/dictionaries.json'),budget()]);
  return {months,contracts:contracts.contracts,notices:notices.notices,
+  contractCoverage:contracts.coverage,noticeCoverage:notices.coverage,
   atas:atas.atas,arpDetails:arp.details,tender,cguContracts:cgu.contracts,dictionaries:siop.dictionaries,budgetHistory,now};
 }
 export async function readFourFrontsAudit(root=process.cwd(),now=new Date()){
