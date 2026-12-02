@@ -581,7 +581,7 @@ export function summarizePaymentRelationRecovery(before,after,{requests=0}={}){
 /** Reordenar somente espaços de impactos comuns; preservar os objetos,
  * posições das tarefas NE, reconsultas e reservas de contratos/RAP.
  * Não elevar cotas, nem eliminar tarefas ou alterar o rodízio intrafase. */
-export function prioritizePaymentBacklog(tasks,backlog,{enabled=false,maxLiquidations=40,protectedIds=[]}={}){
+export function prioritizePaymentBacklog(tasks,backlog,{enabled=false,maxLiquidations=40,protectedIds=[],allowExtremeShift=false}={}){
  const liqCount=tasks.filter(t=>t.kind==='liquidation').length;
  const reserve=Math.min(liqCount,Math.ceil(bounded(maxLiquidations,40,40)/2));
  const payments=backlog?.payment?.pending||0,liquidations=backlog?.liquidation?.pending||0;
@@ -590,25 +590,48 @@ export function prioritizePaymentBacklog(tasks,backlog,{enabled=false,maxLiquida
  const base=prefix(tasks);
  const summary={enabled:!!enabled,eligible:!!eligible,pendingPayments:payments,pendingLiquidations:liquidations,
   liquidationReserve:reserve,shiftedPayments:0,previewFirst120:{before:base,after:base}};
+ const protectedSet=new Set(protectedIds);
+ const protectedTask=t=>t.recheck||t.rapRecovery||protectedSet.has(t.id);
+ const ordinaryLiquidations=rows=>rows.slice(0,120).filter(t=>t.kind==='liquidation'&&!protectedTask(t)).length;
  if(!eligible)return {tasks,summary};
- const protectedSet=new Set(protectedIds),positions=[],movable=[];
- let seenLiquidations=0;
- for(let i=0;i<tasks.length;i++){
-  const t=tasks[i];
-  if(t.kind==='liquidation')seenLiquidations++;
-  if(t.recheck||t.rapRecovery||protectedSet.has(t.id))continue;
-  if(t.kind==='payment'||t.kind==='liquidation'&&seenLiquidations>reserve){
-   positions.push(i);movable.push(t);
+ const reorder=floor=>{
+  const positions=[],movable=[];let seenLiquidations=0;
+  for(let i=0;i<tasks.length;i++){
+   const t=tasks[i];if(t.kind==='liquidation')seenLiquidations++;
+   if(protectedTask(t))continue;
+   if(t.kind==='payment'||t.kind==='liquidation'&&seenLiquidations>floor){positions.push(i);movable.push(t);}
+  }
+  const ordered=[...movable.filter(t=>t.kind==='payment'),...movable.filter(t=>t.kind==='liquidation')];
+  const out=[...tasks];let shifted=0;
+  positions.forEach((position,i)=>{
+   if(ordered[i].kind==='payment'&&ordered[i]!==tasks[position])shifted++;
+   out[position]=ordered[i];
+  });
+  return {out,shifted,preview:prefix(out)};
+ };
+ const normal=reorder(reserve);
+ let chosen=normal,floor=reserve;
+ // C2: duas rodadas reais saturaram o orçamento com maior rendimento de
+ // novos vínculos de pagamento. Um ajuste máximo de quatro posições é
+ // admissível apenas em fila intensiva extremamente desproporcional.
+ // Não mudar cotas, estimar chamadas por tarefa nem deslocar reservas.
+ const extreme=allowExtremeShift&&payments>=1000&&payments>=10*Math.max(1,liquidations)&&reserve>=16;
+ if(extreme){
+  const minOrdinary=Math.min(8,ordinaryLiquidations(normal.out));
+  for(let reduction=Math.min(4,reserve-16);reduction>0;reduction--){
+   const candidate=reorder(reserve-reduction),gain=candidate.preview.payment-normal.preview.payment;
+   if(gain<=0||gain>4||candidate.preview.liquidation<16||ordinaryLiquidations(candidate.out)<minOrdinary)continue;
+   chosen=candidate;floor=reserve-reduction;break;
   }
  }
- const ordered=[...movable.filter(t=>t.kind==='payment'),...movable.filter(t=>t.kind==='liquidation')];
- const out=[...tasks];
- positions.forEach((position,i)=>{
-  if(ordered[i].kind==='payment'&&ordered[i]!==tasks[position])summary.shiftedPayments++;
-  out[position]=ordered[i];
- });
- summary.previewFirst120.after=prefix(out);
- return {tasks:out,summary};
+ summary.liquidationReserve=floor;
+ summary.shiftedPayments=chosen.shifted;
+ summary.previewFirst120.after=chosen.preview;
+ summary.extremeAdjustment={eligible:!!extreme,applied:floor!==reserve,
+  baselineReserve:reserve,extraPaymentsInPrefix:chosen.preview.payment-normal.preview.payment,
+  ordinaryLiquidationsBefore:ordinaryLiquidations(normal.out),ordinaryLiquidationsAfter:ordinaryLiquidations(chosen.out),
+  frequencyIncreaseAuthorized:false};
+ return {tasks:chosen.out,summary};
 }
 /** Resultado de uma consulta de histórico já persistida e relida.
  * Primeira observação no item não significa nova inscrição contábil. */
@@ -724,7 +747,7 @@ async function main(){
   });
   console.log('R1: passivo e selecao adaptativa de pagamentos (somente contagens): '+JSON.stringify(adaptivePayments.summary));
   const {tasks,summary:paymentPriority}=prioritizePaymentBacklog(adaptivePayments.tasks,beforeImpacts,{
-    enabled:paymentRecoveryEnabled,maxLiquidations:args.maxLiquidations,protectedIds:impactPlan.protectedIds
+    enabled:paymentRecoveryEnabled,maxLiquidations:args.maxLiquidations,protectedIds:impactPlan.protectedIds,allowExtremeShift:paymentRecoveryEnabled
   });
   console.log('Prioridade do passivo de pagamentos (somente contagens; prefixo de tarefas, nao previsao de chamadas): '+JSON.stringify(paymentPriority));
   console.log('Plano de conciliacao NE (somente contagens): '+JSON.stringify({

@@ -168,3 +168,48 @@ test('C1 distingue reconsulta, vazio confirmado, passivo crescente e sondagem',(
  const invalid=summarizeEnrichmentProductivity(f);
  assert.equal(invalid.requestAccountingConsistent,false);assert.equal(invalid.otherRequests,null);
 });
+
+test('C2: ajuste extremo preserva reservas RAP/contratos, revisoes, cotas e ordem intrafase',()=>{
+ const tasks=[];
+ for(let i=0;i<52;i++){
+  if(i<20)tasks.push({kind:'items',id:'i'+i});
+  if(i<32)tasks.push({kind:'itemHistory',id:'h'+i});
+  if(i<42)tasks.push({kind:'liquidation',id:'l'+i,...(i<8?{recheck:true,rapRecovery:true}:i===10?{recheck:true}:{})});
+  tasks.push({kind:'payment',id:'p'+i,...(i===51?{recheck:true}:{})});
+ }
+ const backlog={payment:{pending:6578},liquidation:{pending:483}};
+ const options={enabled:true,maxLiquidations:40,protectedIds:['p4','l25']};
+ const baseline=prioritizePaymentBacklog(tasks,backlog,options);
+ const shifted=prioritizePaymentBacklog(tasks,backlog,{...options,allowExtremeShift:true});
+ const proof=shifted.summary.extremeAdjustment;
+ assert.equal(proof.eligible,true);assert.equal(proof.applied,true);
+ assert.ok(proof.extraPaymentsInPrefix>0&&proof.extraPaymentsInPrefix<=4);
+ assert.ok(shifted.summary.previewFirst120.after.liquidation>=16);
+ assert.ok(proof.ordinaryLiquidationsAfter>=Math.min(8,proof.ordinaryLiquidationsBefore));
+ assert.equal(proof.frequencyIncreaseAuthorized,false);
+ assert.equal(shifted.tasks.length,tasks.length);
+ assert.equal(new Set(shifted.tasks).size,tasks.length);
+ assert.ok(tasks.every(t=>shifted.tasks.includes(t)));
+ const fixed=t=>t.kind==='items'||t.kind==='itemHistory'||t.recheck||t.rapRecovery||options.protectedIds.includes(t.id);
+ for(let i=0;i<tasks.length;i++)if(fixed(tasks[i]))assert.equal(shifted.tasks[i],tasks[i]);
+ for(const kind of ['liquidation','payment'])
+  assert.deepEqual(shifted.tasks.filter(t=>t.kind===kind&&!fixed(t)),baseline.tasks.filter(t=>t.kind===kind&&!fixed(t)));
+});
+test('C2: sem desproporcao extrema, com fila pequena ou sem ativacao, conserva planejamento anterior',()=>{
+ const tasks=Array.from({length:40},(_,i)=>[{kind:'liquidation',id:'l'+i},{kind:'payment',id:'p'+i}]).flat();
+ for(const [p,l,allow,max] of [[900,10,true,40],[6000,601,true,40],[6000,100,false,40],[6000,100,true,20]]){
+  const backlog={payment:{pending:p},liquidation:{pending:l}};
+  const options={enabled:true,maxLiquidations:max};
+  const base=prioritizePaymentBacklog(tasks,backlog,options);
+  const result=prioritizePaymentBacklog(tasks,backlog,{...options,allowExtremeShift:allow});
+  assert.deepEqual(result.tasks,base.tasks);
+  assert.equal(result.summary.extremeAdjustment.applied,false);
+ }
+});
+test('C2: sem pagamentos adicionais no prefixo de 120, nao reduzir reserva',()=>{
+ const tasks=Array.from({length:40},(_,i)=>[{kind:'liquidation',id:'l'+i},{kind:'payment',id:'p'+i}]).flat();
+ const result=prioritizePaymentBacklog(tasks,{payment:{pending:6578},liquidation:{pending:483}},{enabled:true,allowExtremeShift:true});
+ assert.equal(result.summary.extremeAdjustment.eligible,true);
+ assert.equal(result.summary.extremeAdjustment.applied,false);
+ assert.equal(result.summary.liquidationReserve,20);
+});
