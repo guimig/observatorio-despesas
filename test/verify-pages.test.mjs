@@ -42,7 +42,8 @@ test('Pages acompanha coletas automaticas CGU bem-sucedidas sem duplicar publica
  const pages=await readFile('.github/workflows/publicar-pages.yml','utf8');
  const enrich=await readFile('.github/workflows/enriquecer-cgu.yml','utf8');
  const backfill=await readFile('.github/workflows/backfill-cgu.yml','utf8');
- const names=[backfill,enrich].map(workflow=>/^name: (.+)$/m.exec(workflow)[1]);
+ const originals=await readFile('.github/workflows/recuperar-origens-cgu.yml','utf8');
+ const names=[backfill,enrich,originals].map(workflow=>/^name: (.+)$/m.exec(workflow)[1]);
  const trigger=pages.split('\n').find(line=>line.trim().startsWith('workflows:'));
  for(const name of names)assert.ok(trigger.includes("'"+name+"'"));
  assert.match(pages,/types: \[completed\]\s+branches: \[main\]/);
@@ -51,8 +52,8 @@ test('Pages acompanha coletas automaticas CGU bem-sucedidas sem duplicar publica
  assert.ok(pages.includes("(github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'push')"));
  assert.match(pages,/ref: main\s+persist-credentials: false/);
  assert.ok(pages.includes("if: steps.current.outputs.current != 'true'"));
- for(const workflow of [enrich,backfill]){
-  assert.ok(workflow.includes("if: github.event_name == 'workflow_dispatch' && needs.atualizar.outputs.changed == 'true'"));
+ for(const [workflow,job] of [[enrich,'atualizar'],[backfill,'atualizar'],[originals,'recuperar']]){
+  assert.ok(workflow.includes("if: github.event_name == 'workflow_dispatch' && needs."+job+".outputs.changed == 'true'"));
   assert.ok(workflow.includes('uses: ./.github/workflows/publicar-pages.yml'));
  }
 });

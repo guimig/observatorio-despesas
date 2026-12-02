@@ -16,10 +16,10 @@ on:
       - 'package.json'
   workflow_dispatch:
   workflow_call:
-  # Publicar backfill e enriquecimento automaticos apos liberar a fila CGU.
+  # Publicar backfill, enriquecimento e recuperacao dirigida automatica apos liberar a fila CGU.
   # Disparos manuais ja publicam pelo workflow_call; o filtro abaixo os exclui.
   workflow_run:
-    workflows: ['Recuperar historico CGU - Observatorio', 'Enriquecer liquidações, pagamentos e itens CGU']
+    workflows: ['Recuperar historico CGU - Observatorio', 'Enriquecer liquidações, pagamentos e itens CGU', 'Recuperar origens CGU de NEs referenciadas - por codigo']
     types: [completed]
     branches: [main]
   # Consolidar os checkpoints da main; pushes do GITHUB_TOKEN nao disparam on:push.
