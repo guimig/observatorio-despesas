@@ -8,6 +8,7 @@ on:
       - 'src/cgu.mjs'
       - 'src/collect-cgu.mjs'
       - 'src/cgu-freshness.mjs'
+      - 'src/cgu-availability.mjs'
       - 'src/store.mjs'
       - '.github/workflows/coleta-cgu.yml'
   schedule:
@@ -57,13 +58,15 @@ jobs:
         run: |
           npm test
           npm run check:data
-      - name: Consultar atualidade oficial CGU (diagnostico)
+      - name: Consultar atualidade oficial CGU
+        id: freshness
         run: node src/cgu-freshness.mjs
       - name: Coleta incremental CGU
         id: collect
         if: steps.credential.outputs.enabled == 'true'
         env:
           CGU_API_KEY: ${{ secrets.CGU_API_KEY }}
+          CGU_DECLARED_THROUGH: ${{ steps.freshness.outputs.declared_through }}
           # Mantém a janela de reconciliação matinal e prioriza o dia em curso nas demais rodadas.
           CGU_LOOKBACK_DAYS: ${{ (github.event_name != 'schedule' || github.event.schedule == '27 10 * * *') && '7' || '3' }}
           CGU_INCLUDE_TODAY: 'true'
@@ -110,7 +113,9 @@ jobs:
         env:
           SOURCE_STATUS: ${{ needs.atualizar.outputs.source_status }}
         run: |
-          if [ "$SOURCE_STATUS" != "complete" ]; then
+          if [ "$SOURCE_STATUS" = "awaiting_source" ]; then
+            echo "::notice::Consulta realizada; disponibilidade temporal ainda nao confirmada. Pendencias preservadas."
+          elif [ "$SOURCE_STATUS" != "complete" ]; then
             echo "::warning::Coleta parcial, indisponivel ou sem credencial; dados validos preservados."
             exit 1
           fi

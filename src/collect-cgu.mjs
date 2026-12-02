@@ -4,6 +4,9 @@ import { resolve } from 'node:path';
 import { collectWindow } from './cgu.mjs';
 import { persistWindow, validatePublishedData, mergeMonth, indexCommitmentOwners } from './store.mjs';
 import { safeFailureCategory } from './historical-collector.mjs';
+import {availabilityPolicy,qualifyListing,reopenUnverifiedMonth,isAvailabilityPending} from './cgu-availability.mjs';
+import {brazilDay} from './cgu-freshness.mjs';
+import {persistAvailabilityRecheck} from './store.mjs';
 
 // Only known local validation failures are isolated. Unexpected code or I/O
 // errors still abort the workflow, before any commit can be published.
@@ -42,10 +45,11 @@ export function planIncrementalPatches(months,patches,now=new Date()){
 
 export async function runIncremental({root=process.cwd(),now=new Date(),token,
   lookback=7,maxPages=30,maxImpactPages=8,includeToday=false,dryRun=false,
-  collect=collectWindow,logger=console}={}){
+  collect=collectWindow,logger=console,availability=null}={}){
   if(!token)throw Error('CGU_API_KEY ausente');
   // Validate the canonical baseline before classifying an incoming conflict.
-  const {months}=await validatePublishedData(root);
+  const baseline=await validatePublishedData(root);
+  const months=availability?baseline.months.map(m=>reopenUnverifiedMonth(m,availability).data):baseline.months;
   const sourceFailures=[];
   const patches=await collect({token,now,lookback,maxPages,maxImpactPages,includeToday,
     onPhaseFailure({date,phase,failure}){
@@ -53,12 +57,14 @@ export async function runIncremental({root=process.cwd(),now=new Date(),token,
       sourceFailures.push({date,phase,category});
       logger.warn('CGU: '+date+' fase '+phase+' falha na fonte ('+category+').');
     }});
-  const {accepted,rejected}=planIncrementalPatches(months,patches,now);
+  const qualified=availability?patches.map(p=>qualifyListing(p,availability)):patches;
+  const {accepted,rejected}=planIncrementalPatches(months,qualified,now);
   for(const {date,phase,category} of rejected)
     logger.warn('CGU: '+date+' fase '+phase+' conflito de incorporacao ('+category+'); acervo preservado.');
   if(!accepted.length)throw Object.assign(Error('Nenhuma fase CGU incorporavel'),{code:'CGU_NO_VALID_PHASE'});
   const updatedMonths=new Set();
   if(!dryRun){
+    if(availability)for(const month of await persistAvailabilityRecheck(root,availability,now))updatedMonths.add(month);
     // Replay exactly the validated phase sequence. Never suppress disk or
     // post-write validation errors, which must block commit and publication.
     for(const patch of accepted){
@@ -67,11 +73,12 @@ export async function runIncremental({root=process.cwd(),now=new Date(),token,
     }
     await validatePublishedData(root);
   }
-  const partial=accepted.filter(p=>!p.coverage.complete||p.coverage.invalid>0).length;
+  const provisional=accepted.filter(p=>isAvailabilityPending(p.coverage)).length;
+  const partial=accepted.filter(p=>(!p.coverage.complete&&!isAvailabilityPending(p.coverage))||p.coverage.invalid>0).length;
   const invalid=accepted.reduce((n,p)=>n+p.coverage.invalid,0);
-  const summary={status:sourceFailures.length||rejected.length||partial?'partial':'complete',
+  const summary={status:sourceFailures.length||rejected.length||partial?'partial':provisional?'awaiting_source':'complete',
     sourceFailures:sourceFailures.length,mergeConflicts:rejected.length,
-    accepted:accepted.length,partial,invalid,
+    accepted:accepted.length,partial,invalid,provisional,
     documents:accepted.reduce((n,p)=>n+p.coverage.count,0),
     updatedMonths:[...updatedMonths].sort()};
   logger.log('CGU incremental (somente contagens): '+JSON.stringify(summary));
@@ -80,7 +87,9 @@ export async function runIncremental({root=process.cwd(),now=new Date(),token,
 
 async function main(){
   const dryRun=process.argv.includes('--dry-run');
-  const summary=await runIncremental({token:process.env.CGU_API_KEY,
+  const now=new Date();
+  const availability=availabilityPolicy({today:brazilDay(now),declaredThrough:process.env.CGU_DECLARED_THROUGH||null});
+  const summary=await runIncremental({token:process.env.CGU_API_KEY,now,availability,
     lookback:process.env.CGU_LOOKBACK_DAYS||7,
     maxPages:process.env.CGU_MAX_PAGES||30,maxImpactPages:process.env.CGU_MAX_IMPACT_PAGES||8,
     includeToday:process.env.CGU_INCLUDE_TODAY==='true',dryRun});

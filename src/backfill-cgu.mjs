@@ -1,4 +1,6 @@
 import {FIRST_MONTH} from './collection-scope.mjs';
+import {INCIDENT_START,availabilityPolicy,qualifyListing} from './cgu-availability.mjs';
+import {fetchCguFreshness,freshnessSummary,brazilDay} from './cgu-freshness.mjs';
 import {planAdaptiveBackfill,summarizeHistoricalBacklog} from './backfill-adaptive.mjs';
 import {createCguBudget,BACKFILL_LIMITS,HISTORICAL_INTENSIVE_LIMITS} from './cgu-budget.mjs';
 /** Recuperação CGU por pequenos lotes, com checkpoints no próprio JSON mensal. */
@@ -78,6 +80,10 @@ async function main() {
   }
   const token = process.env.CGU_API_KEY;
   if (!token) throw Error('CGU_API_KEY ausente no repositório');
+  // Uma consulta de metadados por lote, somente se houver datas do incidente.
+  // Indisponibilidade do monitor nao impede a recuperacao historica anterior.
+  const observation=days.some(t=>isoDate(t.date)>=INCIDENT_START)?await fetchCguFreshness({now}):null;
+  const policy=availabilityPolicy({today:brazilDay(now),declaredThrough:observation?freshnessSummary(observation,{now}).declaredThrough:null});
   const budget=createCguBudget(limits);
   let completedDays=0,partiallyRecoveredDays=0,failedPhases=0,totalDocs=0,attemptedDays=0,attemptedPhases=0,consultedPhases=0,deferredPhases=0,valuesRecovered=0,valuesAttempted=0,valuesUnresolved=0;
   const failureKinds={};
@@ -88,10 +94,10 @@ async function main() {
     const monthData=await readExisting(month);
     const result=await collectHistoricalDate({
       date,existing:monthData,recheck:options.recheck,listingOnly:!options.recheck,shouldStop:budget.stopped,
-      collect:(value,phase)=>collectDayPhase(value,phase,{
+      collect:async(value,phase)=>qualifyListing(await collectDayPhase(value,phase,{
         token,budget,deferLiquidationValues:!options.recheck&&!(monthData?.coverage||[]).some(c=>c.date===isoDate(value)&&c.phase===2&&c.complete&&c.invalid>0&&!canResumeLiquidations(monthData,c.date)),maxPages:process.env.CGU_MAX_PAGES || 30,
         maxImpactPages:process.env.CGU_MAX_IMPACT_PAGES || 8
-      }),
+      }),policy),
       persist:async patch=>{
         const current=await readExisting(month);
         const collision=documentCollisionSummary(current,patch,{allowCommitmentDateObservations:true});

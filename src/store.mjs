@@ -1,3 +1,4 @@
+import {AVAILABILITY_REASONS,reopenUnverifiedMonth,preservePendingAvailability,validCivilDay} from './cgu-availability.mjs';
 /** Cache canônico mensal, idempotente e independente da produção do EmailBackupHub. */
 import { readFile, writeFile, mkdir, rename, readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -214,12 +215,13 @@ export function validateMonth(data) {
   }
   const keys = new Set();
   for (const c of data.coverage) {
-    assertAllowedKeys(c, ['date', 'phase', 'complete', 'count', 'invalid', 'reason', 'unlinked']);
+    assertAllowedKeys(c, ['date', 'phase', 'complete', 'count', 'invalid', 'reason', 'unlinked', 'sourceThrough']);
     if (!DATE_RE.test(c.date) || !c.date.startsWith(data.month) ||
       !phases.has(c.phase) || typeof c.complete !== 'boolean' ||
       !Number.isSafeInteger(c.count) || c.count < 0 ||
       !Number.isSafeInteger(c.invalid) || c.invalid < 0 || c.invalid > c.count ||
-      (c.reason !== undefined && !['limite_paginas', 'pagina_repetida', 'consulta_individual'].includes(c.reason)) ||
+      (c.reason !== undefined && !['limite_paginas', 'pagina_repetida', 'consulta_individual', ...AVAILABILITY_REASONS].includes(c.reason)) ||
+      (c.sourceThrough!==undefined&&(!c.complete||!validCivilDay(c.sourceThrough)||c.sourceThrough<c.date)) ||
       (c.unlinked !== undefined && (!Number.isSafeInteger(c.unlinked) || c.unlinked < 0))) {
       throw Error('Cobertura documental inválida');
     }
@@ -274,11 +276,14 @@ export function mergeMonth(existing, month, patches, now = new Date(), {commitme
   if (original.month !== month) throw Error('Competência incompatível');
   let next = structuredClone(original);
   for (const patch of patches) {
-    const { coverage, documents, links } = patch;
+    const { documents, links } = patch;
+    let {coverage}=patch;
     const key = coverage.date + '/' + coverage.phase;
     if (!coverage.date.startsWith(month) || !Array.isArray(documents) ||
         !Array.isArray(links)) throw Error('Lote CGU incompatível com o mês');
     const previous = next.coverage.find(c => c.date + '/' + c.phase === key);
+    const localDay=now.toLocaleDateString('sv-SE',{timeZone:'America/Sao_Paulo'});
+    coverage=preservePendingAvailability(previous,coverage,localDay);
     // Uma nova resposta truncada nunca substitui um retrato já completo.
     if (previous?.complete && !coverage.complete) continue;
     if (previous && !previous.complete && !coverage.complete &&
@@ -727,6 +732,22 @@ export async function persistTargetedDocument(root,document,now=new Date()){
   if(JSON.stringify(nextManifest)!==JSON.stringify(manifest))
     await atomicWrite(manifestPath,JSON.stringify(nextManifest,null,2)+'\n');
   return {changed:true,month};
+}
+
+/** Migracao limitada de metadados; nao substitui listagens nem documentos. */
+export async function persistAvailabilityRecheck(root,policy,now=new Date()){
+  const {manifest,months}=await validatePublishedData(root);
+  const changes=months.map(m=>reopenUnverifiedMonth(m,policy)).filter(r=>r.changed);
+  for(const {data} of changes)validateMonth(data);
+  for(const {data} of changes){
+    await atomicWrite(join(root,'data','months',data.month+'.json'),JSON.stringify({...data,updated_at:now.toISOString()})+'\n');
+  }
+  if(changes.length){
+    const next={...manifest,updated_at:now.toISOString()};
+    validateManifest(next);
+    await atomicWrite(join(root,'data','manifest.json'),JSON.stringify(next,null,2)+'\n');
+  }
+  return changes.map(r=>r.data.month);
 }
 
 export async function persistWindow(root, patches, now = new Date()) {
