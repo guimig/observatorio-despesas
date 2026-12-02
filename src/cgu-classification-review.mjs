@@ -6,18 +6,24 @@ import {inScopeDate,inScopeMonth,inScopeNe} from './collection-scope.mjs';
 import {currentDateInBrazil} from './backfill.mjs';
 import {validateMonth} from './store.mjs';
 import {buildNdRelationReview} from './financial-relation-audit.mjs';
-import {effectiveDay,stateKey} from './operational-state.mjs';
+import {effectiveDay,stateKey,validDay} from './operational-state.mjs';
 export const classificationKey=doc=>stateKey(['classification-v1',doc.id,doc.date,doc.phase,doc.cents,doc.nature||{},doc.natureCheckedAt||null]);
 const TARGET=['function','subfunction','economicCategory','applicationMode','locator','subtitle','budgetPlan'];
 const DAY=86400000;
+const FAILURE_COOLDOWN_DAYS=2;
+export const classificationAttemptKey=(date,phase)=>stateKey(['classification-attempt-v1',date,phase]);
+export function classificationAttemptCooling(date,phase,state,now){
+ const stamp=state[classificationAttemptKey(date,phase)],today=currentDateInBrazil(now);
+ return validDay(stamp)&&stamp<=today&&Date.parse(today)-Date.parse(stamp)<FAILURE_COOLDOWN_DAYS*DAY;
+}
 export function needsClassification(doc){
  return TARGET.some(key=>!doc.nature?.[key])||['missing','partial'].includes(documentNature(doc).status);
 }
 export function planClassificationReview(months,{now=new Date(),batch=6,exclude=[],state={},report=()=>{}}={}){
  if(!Array.isArray(months)||!Number.isSafeInteger(batch)||batch<0||batch>12)throw Error('Lote classificacao invalido');
- if(!batch){report({selectedDates:0,selectedNdPriorityDates:0,selectedDensityDates:0,selectedNdPendingDocuments:0,financialCandidates:{dates:0,documents:0,reservedDates:0,selectedDates:0,selectedDocuments:0},relationalCandidates:{dates:0,documents:0,reservedDates:0,selectedDates:0,selectedDocuments:0},byPhase:{}});return [];}
+ if(!batch){report({selectedDates:0,selectedNdPriorityDates:0,selectedDensityDates:0,selectedNdPendingDocuments:0,failedAttemptCooldownDates:0,financialCandidates:{dates:0,documents:0,reservedDates:0,selectedDates:0,selectedDocuments:0},relationalCandidates:{dates:0,documents:0,reservedDates:0,selectedDates:0,selectedDocuments:0},byPhase:{}});return [];}
  const today=currentDateInBrazil(now),excluded=new Set(exclude),keys=new Set(),priority=new Set(),ndPending=new Map();
- const financialPriority=new Map(),owners=new Map(),observations=new Map();
+ const financialPriority=new Map(),owners=new Map(),observations=new Map(),coolingDates=new Set();
  const relational=buildNdRelationReview(months),relationalPriority=new Map();
  // A prioridade exige identidade única e todas as observações do acervo
  // fornecido, inclusive fora da competência da NE. Nenhum dado é persistido.
@@ -36,6 +42,7 @@ export function planClassificationReview(months,{now=new Date(),batch=6,exclude=
    if(!inScopeDate(doc.date)||doc.date>=today||![1,2,3].includes(doc.phase)||excluded.has(key)||!needsClassification(doc))continue;
    const stamp=effectiveDay(doc.natureCheckedAt,state[classificationKey(doc)],now);
    if(stamp&&now.getTime()-Date.parse(stamp+'T00:00:00Z')<90*DAY)continue;
+   if(classificationAttemptCooling(doc.date,doc.phase,state,now)){coolingDates.add(key);continue;}
    keys.add(key);
    const incompleteNd=['missing','partial'].includes(documentNature(doc).status);
    if(incompleteNd){
@@ -95,7 +102,7 @@ export function planClassificationReview(months,{now=new Date(),batch=6,exclude=
  const countRelational=dates=>dates.reduce((n,k)=>n+relationalPriority.get(k).size,0);
  const countFinancial=dates=>dates.reduce((n,k)=>n+financialPriority.get(k).size,0);
  report({selectedDates:selected.length,selectedNdPriorityDates:preferred.length,selectedDensityDates:density.length,
-  selectedNdPendingDocuments:pendingIds.size,financialCandidates:{
+  selectedNdPendingDocuments:pendingIds.size,failedAttemptCooldownDates:coolingDates.size,financialCandidates:{
    dates:financialPriority.size,documents:countFinancial([...financialPriority.keys()]),
    reservedDates:financial.length,selectedDates:selectedFinancial.length,selectedDocuments:countFinancial(selectedFinancial)
   },relationalContext:relational.report,relationalCandidates:{dates:relationalPriority.size,
