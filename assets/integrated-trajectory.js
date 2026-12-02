@@ -5,6 +5,7 @@ import {buildCommitmentTrajectories} from './trajectory.js';
 import {extractAraquariNeEvidence,matchDocumentContract} from './procurement-links.js';
 import {commitmentChronologyEvidence,commitmentValueEvidence} from './siafi-movement-reconciliation.js';
 import {isFormalContract} from './instrument-types.js';
+import {matchesCatalogSearch} from './procurement-structured-filters.js';
 const NE=/^158459\d{5}20\d{2}NE\d{6}$/;
 const PURCHASE=/^\d{14}-1-\d{6}\/20\d{2}$/;
 const ATA=/^(\d{14}-1-\d{6}\/20\d{2})-(\d{6})$/;
@@ -12,7 +13,6 @@ const PROC=/^\d{5}\.\d{6}\/20\d{2}-\d{2}$/;
 const inScope=id=>typeof id==='string'&&NE.test(id)&&Number(id.slice(11,15))>=2024;
 const add=(map,key,value)=>{if(!map.has(key))map.set(key,[]);map.get(key).push(value);};
 const unique=items=>[...new Set(items)];
-const labelText=value=>String(value??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
 export function parseAtaControl(control){
  const m=typeof control==='string'&&ATA.exec(control);
  if(!m||Number(m[2])<1||Number(m[1].slice(-4))<2024)return null;
@@ -324,17 +324,17 @@ export function cguContractExecutionEvidence(index,id){
  return result;
 }
 export function trajectoryMatches(index,entry,query){
- const q=labelText(query);if(!q)return true;
+ if(!String(query??'').trim())return true;
  const fields=[entry.id,entry.document?.process,entry.document?.partyRef,entry.document?.description,
   ...Object.values(entry.document?.nature||{}),...entry.links.map(l=>l.id),...(entry.items||[]).flatMap(i=>[i.purchaseItem,i.description])];
- for(const row of index.cguEvidence.byNe.get(entry.id)||[])fields.push(String(row.id),row.number,row.process,row.signed);
+ for(const row of index.cguEvidence.byNe.get(entry.id)||[])fields.push(String(row.id),row.number,row.process,row.signed,row.supplierCnpj);
  for(const e of index.neEdges.get(entry.id)||[]){
   const c=index.instruments.get(e.instrumentId);
-  fields.push(c?.number,c?.pncpId,c?.process,c?.object);
+  fields.push(c?.number,c?.pncpId,c?.process,c?.object,c?.supplierName,c?.supplierCnpj);
   for(const p of index.noticeEdges.get(e.instrumentId)||[])fields.push(p.purchaseId,p.notice?.number,p.notice?.object);
   for(const a of index.ataEdges.get(e.instrumentId)||[])fields.push(a.ataId,a.ata?.number,ataControlFor(a.ata),c?.ataControl);
  }
- return labelText(fields.filter(Boolean).join(' ')).includes(q);
+ return matchesCatalogSearch(query,fields);
 }
 /** Cruzamento de itens: sequencial extraido de descricao CGU e referencia
  * a catalogo exato; nao prova identidade do item, consumo ou saldo. */
