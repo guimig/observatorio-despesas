@@ -397,6 +397,139 @@ export function summarizeImpactBacklog(months){
  return Object.fromEntries(Object.keys(pending).map(k=>[k,{documents:all[k].size,pending:pending[k].size}]));
 }
 const PAYMENT_PRIORITY_MIN_BACKLOG=100,PAYMENT_PRIORITY_RATIO=4;
+const PAYMENT_RELATION_RESERVE=8;
+const paymentId=id=>typeof id==='string'&&/^158459\d{5}20\d{2}(OB|DF|DR|GP)\d{6}$/.test(id)&&Number(id.slice(11,15))>=2024;
+const neId=id=>typeof id==='string'&&/^158459\d{5}20\d{2}NE\d{6}$/.test(id);
+function paymentOwners(months){
+ const owners=new Map();
+ for(const month of months)if(inScopeMonth(month.month))for(const doc of month.documents){
+  const rows=owners.get(doc.id)||[];rows.push({doc,month});owners.set(doc.id,rows);
+ }
+ return owners;
+}
+const rotated=(rows,slot)=>rows.length?rows.slice(slot%rows.length).concat(rows.slice(0,slot%rows.length)):[];
+/** Pistas explícitas em ambos os sentidos; somente origens locais conhecidas,
+ * identidade única e par válido. Pista não é impacto financeiro confirmado. */
+function paymentHints(owners){
+ const hints=new Map();
+ for(const [id,rows] of owners)if(rows.length===1){
+  const {doc}=rows[0];
+  for(const other of doc.relatedIds||[]){
+   if(!validRelatedPair(id,other))continue;
+   const ne=doc.phase===1?id:other,payment=doc.phase===1?other:id;
+   const origin=owners.get(ne),destination=owners.get(payment);
+   if(!inScopeNe(ne)||!paymentId(payment)||origin?.length!==1||origin[0].doc.phase!==1||
+    destination?.length!==1||destination[0].doc.phase!==3)continue;
+   const refs=hints.get(payment)||new Set();refs.add(ne);hints.set(payment,refs);
+  }
+ }
+ return hints;
+}
+function orderPaymentYear(rows,slot){
+ const byStamp=new Map();
+ for(const r of rows){
+  const group=byStamp.get(r.last)||new Map(),month=group.get(r.month)||[];
+  month.push(r);group.set(r.month,month);byStamp.set(r.last,group);
+ }
+ return [...byStamp.keys()].sort().flatMap(stamp=>{
+  const groups=byStamp.get(stamp),months=rotated([...groups.keys()].sort(),slot);
+  const queues=months.map(m=>rotated(groups.get(m).sort((a,b)=>a.id.localeCompare(b.id)),slot));
+  return roundRobin(queues,rows.length);
+ });
+}
+/** Reutiliza exclusivamente as vagas de pagamento comum da fila final.
+ * Reserva pequena para pistas verificáveis; demais vagas proporcionais ao
+ * passivo elegível de cada exercício, com piso e rodízio por competência.
+ * Nenhuma inferência de vínculo, aumento de cota ou alteração em NE/NS/RAP. */
+export function adaptPaymentRecovery(tasks,months,{enabled=false,state={},now=new Date(),slot=0,protectedIds=[]}={}){
+ if(!Number.isSafeInteger(slot)||slot<0)throw Error('Rodizio de pagamentos invalido');
+ const owners=paymentOwners(months),hints=paymentHints(owners),protectedSet=new Set(protectedIds);
+ const movable=t=>t.kind==='payment'&&!t.recheck&&!t.rapRecovery&&!protectedSet.has(t.id);
+ const positions=tasks.map((t,i)=>movable(t)?i:-1).filter(i=>i>=0);
+ const occupied=new Set(tasks.filter(t=>!movable(t)).map(t=>t.id));
+ const counts=()=>({pending:0,ambiguousOrInvalid:0,cooldown:0,protected:0,eligible:0,withKnownHints:0,selected:0,selectedWithKnownHints:0});
+ const report={enabled:!!enabled,slots:positions.length,...counts(),byYear:{},byMonth:{},reservedForHints:0,unfilledSlots:0};
+ const rows=[],today=now.toISOString().slice(0,10),cached=Object.keys(state).length>0;
+ const buckets=(year,month)=>[report,report.byYear[year]||=counts(),report.byMonth[month]||=counts()];
+ for(const [id,entries] of owners){
+  const pending=entries.filter(({doc})=>doc.phase===3&&doc.paymentLinksChecked!==true);
+  if(!pending.length)continue;
+  const {month}=pending[0],year=paymentId(id)?id.slice(11,15):month.month.slice(0,4);
+  const b=buckets(year,month.month);for(const v of b)v.pending++;
+  const count=k=>{for(const v of b)v[k]++;};
+  if(entries.length!==1||!paymentId(id)){count('ambiguousOrInvalid');continue;}
+  if(occupied.has(id)){count('protected');continue;}
+  const last=cached?state[impactAttemptKey(month,id,'payment')]:null;
+  const valid=validDay(last)&&last<=today;
+  if(valid&&Date.parse(today)-Date.parse(last)<2*86400000){count('cooldown');continue;}
+  count('eligible');const refs=hints.get(id)?.size||0;
+  if(refs)count('withKnownHints');
+  rows.push({id,month:month.month,year,last:valid?last:'',refs});
+ }
+ if(!enabled||!positions.length)return {tasks,summary:report};
+ const years=rotated([...new Set(rows.map(r=>r.year))].sort(),slot);
+ const groups=years.map(year=>{
+  const queue=orderPaymentYear(rows.filter(r=>r.year===year),slot);
+  return {year,queue,weight:queue.length,allocated:0};
+ });
+ const selected=[],limit=positions.length;
+ const take=(g,i=0)=>{
+  if(!g?.queue.length||selected.length>=limit||i<0)return;
+  selected.push(g.queue.splice(i,1)[0]);g.allocated++;
+ };
+ const weighted=gs=>[...gs].sort((a,b)=>b.weight/(b.allocated+1)-a.weight/(a.allocated+1))[0];
+ // Um piso por exercício quando há vagas; se não houver, rodízio entre anos.
+ for(const g of groups)take(g);
+ // A reserva é adicional somente dentro das vagas comuns existentes.
+ const reserve=Math.min(PAYMENT_RELATION_RESERVE,Math.floor(limit/4));
+ for(let i=0;i<reserve&&selected.length<limit;i++){
+  const g=weighted(groups.filter(x=>x.queue.some(r=>r.refs>0)));
+  if(!g)break;
+  take(g,g.queue.findIndex(r=>r.refs>0));report.reservedForHints++;
+ }
+ while(selected.length<limit){
+  const g=weighted(groups.filter(x=>x.queue.length));if(!g)break;take(g);
+ }
+ for(const r of selected)for(const b of buckets(r.year,r.month)){
+  b.selected++;if(r.refs)b.selectedWithKnownHints++;
+ }
+ report.unfilledSlots=limit-selected.length;
+ // Mantém todas as tarefas protegidas intactas, inclusive sua ordem relativa.
+ const replacements=new Map(positions.map((p,i)=>[p,selected[i]?{kind:'payment',id:selected[i].id,month:selected[i].month}:null]));
+ const result=tasks.flatMap((t,i)=>replacements.has(i)?(replacements.get(i)?[replacements.get(i)]:[]):[t]);
+ return {tasks:result,summary:report};
+}
+/** Ganho líquido de pares financeiros efetivamente persistidos. Contagem
+ * por identidade única, nunca por linha, e sem divulgar IDs/valores. */
+function paymentPairSnapshot(months){
+ const owners=paymentOwners(months),pairs=new Map();
+ for(const month of months)if(inScopeMonth(month.month))for(const r of month.relations||[]){
+  const owner=owners.get(r.from);
+  if(owner?.length!==1||owner[0].doc.phase!==3||owner[0].doc.paymentLinksChecked!==true||
+     !paymentId(r.from)||!neId(r.to)||!Number.isSafeInteger(r.cents))continue;
+  const origin=owners.get(r.to);
+  pairs.set(r.from+'>'+r.to,{year:r.from.slice(11,15),knownOrigin:inScopeNe(r.to)&&origin?.length===1&&origin[0].doc.phase===1});
+ }
+ return pairs;
+}
+export function summarizePaymentRelationRecovery(before,after,{requests=0}={}){
+ const a=paymentPairSnapshot(before),b=paymentPairSnapshot(after);
+ const counts=()=>({beforePairs:0,afterPairs:0,newPairs:0,lostPairs:0,newPairsWithKnownOrigin:0,knownOriginsRecovered:0,knownOriginsLost:0});
+ const report={...counts(),requests,byYear:{}};
+ const bump=(v,k)=>{report[k]++;(report.byYear[v.year]||=counts())[k]++;};
+ for(const [key,v] of a){
+  bump(v,'beforePairs');
+  if(!b.has(key))bump(v,'lostPairs');
+  else if(v.knownOrigin&&!b.get(key).knownOrigin)bump(v,'knownOriginsLost');
+ }
+ for(const [key,v] of b){
+  bump(v,'afterPairs');
+  if(!a.has(key)){bump(v,'newPairs');if(v.knownOrigin)bump(v,'newPairsWithKnownOrigin');}
+  else if(v.knownOrigin&&!a.get(key).knownOrigin)bump(v,'knownOriginsRecovered');
+ }
+ return {...report,netPairs:report.afterPairs-report.beforePairs,
+  newPairsPerRequest:requests>0?Math.round(1000*report.newPairs/requests)/1000:null};
+}
 /** Reordenar somente espaços de impactos comuns; preservar os objetos,
  * posições das tarefas NE, reconsultas e reservas de contratos/RAP.
  * Não elevar cotas, nem eliminar tarefas ou alterar o rodízio intrafase. */
@@ -537,9 +670,13 @@ async function main(){
     maxItemHistories:args.maxItemHistories,maxHistoryRechecks:args.maxHistoryRechecks,cguContracts,rapTrajectories,ndHistoryPriority:!selected
   });
   const beforeImpacts=summarizeImpactBacklog(months);
-  const {tasks,summary:paymentPriority}=prioritizePaymentBacklog(plannedTasks,beforeImpacts,{
-    enabled:!selected&&process.env.ENRICH_INTENSIVE==='true'&&process.env.ENRICH_PAYMENT_BACKLOG_PRIORITY==='true',
-    maxLiquidations:args.maxLiquidations,protectedIds:impactPlan.protectedIds
+  const paymentRecoveryEnabled=!selected&&process.env.ENRICH_INTENSIVE==='true'&&process.env.ENRICH_PAYMENT_BACKLOG_PRIORITY==='true';
+  const adaptivePayments=adaptPaymentRecovery(plannedTasks,months,{
+    enabled:paymentRecoveryEnabled,state:historyState,now,slot,protectedIds:impactPlan.protectedIds
+  });
+  console.log('R1: passivo e selecao adaptativa de pagamentos (somente contagens): '+JSON.stringify(adaptivePayments.summary));
+  const {tasks,summary:paymentPriority}=prioritizePaymentBacklog(adaptivePayments.tasks,beforeImpacts,{
+    enabled:paymentRecoveryEnabled,maxLiquidations:args.maxLiquidations,protectedIds:impactPlan.protectedIds
   });
   console.log('Prioridade do passivo de pagamentos (somente contagens; prefixo de tarefas, nao previsao de chamadas): '+JSON.stringify(paymentPriority));
   console.log('Plano de conciliacao NE (somente contagens): '+JSON.stringify({
@@ -698,6 +835,7 @@ async function main(){
   console.log('Resultado do passivo de impactos CGU (somente contagens): '+JSON.stringify({before:beforeImpacts,after:afterImpacts,
     pendingDelta:Object.fromEntries(Object.keys(beforeImpacts).map(k=>[k,afterImpacts[k].pending-beforeImpacts[k].pending])),
     phases:Object.fromEntries(['payment','liquidation'].map(k=>[k,phaseResults[k]||{}]))}));
+  console.log('R1: ganho relacional de pagamentos (somente contagens): '+JSON.stringify(summarizePaymentRelationRecovery(months,comparedMonths,{requests:phaseResults.payment?.requests||0})));
   const afterChronology=buildCommitmentChronology(comparedMonths,{today});
   const afterCatalogs=summarizeCatalogBacklog(comparedMonths);
   console.log('Evidencia RAP depois da rodada (somente contagens): '+JSON.stringify(summarizeRapEvidence(comparedMonths)));
