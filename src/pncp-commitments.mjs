@@ -39,7 +39,13 @@ export async function fetchLinkedCommitments(contract,{
   if(contract?.source!=='pncp')throw Error('Somente contratos PNCP');
   if(!Number.isSafeInteger(maxPages)||maxPages<1||maxPages>30)
     throw Error('Limite de páginas incorreto');
-  const rows=[];let expected=null,expectedRecords=null;const seen=new Set();
+  const rows=[];let expected=null,expectedRecords=null,declaredCount=null;
+  const seen=new Set(),sequences=new Set();
+  const count=(raw,max)=>{
+    if(typeof raw!=='number'&&!(typeof raw==='string'&&/^\d+$/.test(raw)))return null;
+    const value=Number(raw);
+    return Number.isSafeInteger(value)&&value>=0&&value<=max?value:null;
+  };
   const done=()=>({refs:extractCommitmentRefs(rows),count:rows.length,
     ...(includeDetails?extractCommitmentMetadata(rows,contract):{}),
     ...(shortIndex?{shortAudit:auditShortCommitments(rows,contract,shortIndex)}:{}),
@@ -50,15 +56,17 @@ export async function fetchLinkedCommitments(contract,{
        !Array.isArray(response.data)){
       throw Error('Resposta PNCP de empenhos sem data');
     }
-    const total=Number(response.totalPaginas);
-    if(!Number.isSafeInteger(total)||total<0||total>1000) {
-      throw Error('Paginação PNCP de empenhos desconhecida');
-    }
+    const total=count(response.totalPaginas,1000);
+    if(total===null)throw Error('Paginação PNCP de empenhos desconhecida');
     if(expected===null)expected=total;
     if(total!==expected)throw Error('Contagem PNCP alterada durante consulta');
-    if(response.totalRegistros!==undefined){
-      const n=Number(response.totalRegistros);
-      if(!Number.isSafeInteger(n)||n<0||n>50000||(expectedRecords!==null&&n!==expectedRecords))
+    if(total>maxPages)throw Error('Paginação de empenhos incompleta: limite excedido');
+    const hasCount=Object.hasOwn(response,'totalRegistros');
+    if(declaredCount!==null&&declaredCount!==hasCount)throw Error('Presença de total de registros inconsistente');
+    declaredCount=hasCount;
+    if(hasCount){
+      const n=count(response.totalRegistros,50000);
+      if(n===null||(expectedRecords!==null&&n!==expectedRecords))
         throw Error('Total de registros de empenhos PNCP inconsistente');
       expectedRecords=n;
     }
@@ -71,7 +79,18 @@ export async function fetchLinkedCommitments(contract,{
     const fp=JSON.stringify(ids);
     if(seen.has(fp))throw Error('Página de empenhos duplicada');
     seen.add(fp);
+    for(const row of response.data){
+      if(!row||typeof row!=='object'||Array.isArray(row))throw Error('Linha de empenho inválida');
+      // Uma mesma NE pode ter vários registros de empenho/PI. A chave
+      // de página é o sequencial oficial, não o número abreviado da NE.
+      if(Object.hasOwn(row,'sequencialEmpenho')&&row.sequencialEmpenho!==null){
+        const seq=count(row.sequencialEmpenho,Number.MAX_SAFE_INTEGER);
+        if(!seq||sequences.has(seq))throw Error('Sequencial de empenho inválido ou duplicado');
+        sequences.add(seq);
+      }
+    }
     rows.push(...response.data);
+    if(expectedRecords!==null&&rows.length>expectedRecords)throw Error('Total PNCP de empenhos divergente');
     if(page===total){
       if(expectedRecords!==null&&expectedRecords!==rows.length)throw Error('Total PNCP de empenhos divergente');
       return done();

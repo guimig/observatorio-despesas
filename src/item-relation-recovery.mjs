@@ -8,11 +8,11 @@ const inc=(o,k)=>{o[k]=(o[k]||0)+1;};
 export const tenderResultTarget=(purchase,number)=>purchase+'/'+number;
 /** Sets são usados só pelo planejador, nunca serializados; report só contagens. */
 export function buildItemRelationRecovery(index){
- const priorityPurchases=new Set(),priorityResults=new Set(),priorityNotices=new Map(),catalogReviews=new Map(),missingItemKeys=new Set();
+ const priorityPurchases=new Set(),priorityResults=new Set(),priorityNotices=new Map(),catalogReviews=new Map(),missingByPurchase=new Map();
  const report={commitmentsWithExplicitItems:0,explicitItems:0,qualifiedItems:0,blocked:{},tenderState:{},
   candidateReferences:0,confirmedInstrumentReferences:0,candidateInstrumentReferences:0,
   withTender:0,withAtaItem:0,resultState:{},supplierComparison:{},ataContext:{},priorityPurchases:0,priorityResults:0,priorityNotices:0,
-  missingItemPurchases:0,missingDistinctItemNumbers:0,missingItemContext:{}};
+  missingItemPurchases:0,missingDistinctItemNumbers:0,missingItemContext:{},missingDistinctItemContext:{}};
  for(const entry of index.entries){
   if(!inScopeNe(entry.id))continue;
   const items=(entry.items||[]).filter(validItem);
@@ -39,9 +39,11 @@ export function buildItemRelationRecovery(index){
     if(!matches.length&&eligiblePurchase){
      const numbers=tender.items.map(i=>Number(i.number));
      const max=numbers.reduce((n,v)=>Math.max(n,v),0);
-     inc(report.missingItemContext,!numbers.length?'empty_catalog':number>max?'beyond_catalog_max':'within_catalog_range');
-     catalogReviews.set(purchase,(catalogReviews.get(purchase)||0)+1);
-     missingItemKeys.add(tenderResultTarget(purchase,number));
+     const reason=!numbers.length?'empty_catalog':number>max?'beyond_catalog_max':'within_catalog_range';
+     inc(report.missingItemContext,reason);
+     if(!missingByPurchase.has(purchase))missingByPurchase.set(purchase,{references:0,numbers:new Map()});
+     const gap=missingByPurchase.get(purchase);
+     gap.references++;gap.numbers.set(number,reason);
     }
    }else inc(report.tenderState,'item_found');
    inc(report.ataContext,!ata?'no_specific_ata_collected':ata.procurementId!==purchase?'different_purchase':
@@ -77,6 +79,11 @@ export function buildItemRelationRecovery(index){
   throw Error('Item relation recovery conservation failure');
  report.priorityPurchases=priorityPurchases.size;report.priorityResults=priorityResults.size;
  report.priorityNotices=priorityNotices.size;
- report.missingItemPurchases=catalogReviews.size;report.missingDistinctItemNumbers=missingItemKeys.size;
+ for(const [purchase,gap] of missingByPurchase){
+  const byReason={};for(const reason of gap.numbers.values()){inc(byReason,reason);inc(report.missingDistinctItemContext,reason);}
+  catalogReviews.set(purchase,{references:gap.references,distinct:gap.numbers.size,byReason});
+  report.missingDistinctItemNumbers+=gap.numbers.size;
+ }
+ report.missingItemPurchases=catalogReviews.size;
  return {priorityPurchases,priorityResults,priorityNotices,catalogReviews,report};
 }

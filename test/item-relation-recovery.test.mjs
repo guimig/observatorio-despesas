@@ -58,3 +58,13 @@ test('R5 preserva cotas de catálogo e revisão de resultados',()=>{
  const noReview=planItemResults(procedures,{limit:10,slot:0,now,state,priorityTargets:target});
  assert.ok(noReview.every(i=>!Object.hasOwn(i,'results')));
 });
+
+test('D2: faltas repetidas nao multiplicam quantidade de numeros distintos para revisao',()=>{
+ const i=build({tender:{procedures:[{pncpId:purchase,items:[item(purchase,1),item(purchase,3)]}]}});
+ const r=buildItemRelationRecovery(i);
+ assert.equal(r.report.missingItemPurchases,1);
+ assert.equal(r.report.missingDistinctItemNumbers,1);
+ assert.deepEqual(r.report.missingItemContext,{within_catalog_range:2});
+ assert.deepEqual(r.report.missingDistinctItemContext,{within_catalog_range:1});
+ assert.deepEqual(r.catalogReviews.get(purchase),{references:2,distinct:1,byReason:{within_catalog_range:1}});
+});
