@@ -3,9 +3,78 @@ import {scopeMonths,assertScopeMonth,FIRST_MONTH} from './collection-scope.mjs';
 import {planHistoricalDays,currentDateInBrazil} from './backfill.mjs';
 import {BACKFILL_LIMITS,HISTORICAL_INTENSIVE_LIMITS} from './cgu-budget.mjs';
 import {canResumeLiquidations,MAX_VALUES_PER_DATE} from './recover-liquidation-values.mjs';
+import {closedDaysInMonth} from '../assets/quality.js';
 
 const MAX_EXTRA_PARTIAL_DAYS=3;
 const brazilianDate=date=>`${date.slice(8,10)}/${date.slice(5,7)}/${date.slice(0,4)}`;
+const phaseCounts=()=>({missingListing:0,partialListing:0,invalidValues:0});
+const gapCounts=()=>({closedDays:0,completeDays:0,missingDays:0,partialDays:0,pendingDays:0,
+ pendingPhases:0,onePhasePendingDays:0,resumableLiquidationValueOnlyDays:0,byPhase:{1:phaseCounts(),2:phaseCounts(),3:phaseCounts()}});
+/** Same criterion as the canonical daily coverage audit: three complete
+ * phases, no invalid monetary values. Only closed Brazilian calendar days. */
+export function summarizeHistoricalBacklog(months,{now=new Date(),earliestMonth=FIRST_MONTH}={}){
+ assertScopeMonth(earliestMonth);
+ const byMonth=new Map(months.filter(Boolean).map(m=>[m.month,m]));
+ const result={...gapCounts(),byYear:{}};
+ for(const month of scopeMonths(now).filter(m=>m>=earliestMonth)){
+  const days=closedDaysInMonth(month,now);
+  if(!days)continue;
+  const existing=byMonth.get(month),checkpoints=new Map();
+  for(const c of existing?.coverage||[]){
+   const phases=checkpoints.get(c.date)||new Map();phases.set(c.phase,c);checkpoints.set(c.date,phases);
+  }
+  const year=result.byYear[month.slice(0,4)]||=gapCounts();
+  const buckets=[result,year];
+  for(let day=1;day<=days;day++){
+   const date=month+'-'+String(day).padStart(2,'0'),statuses=checkpoints.get(date);
+   let missing=[];
+   for(const phase of [1,2,3]){
+    const c=statuses?.get(phase);
+    if(c?.complete===true&&c.invalid===0)continue;
+    const kind=!c?'missingListing':c.complete!==true?'partialListing':'invalidValues';
+    missing.push(phase);
+    for(const b of buckets)b.byPhase[phase][kind]++;
+   }
+   for(const b of buckets){
+    b.closedDays++;
+    if(!missing.length){b.completeDays++;continue;}
+    b.pendingDays++;b.pendingPhases+=missing.length;
+    b[statuses?.size?'partialDays':'missingDays']++;
+    if(missing.length===1)b.onePhasePendingDays++;
+    if(missing.length===1&&missing[0]===2&&canResumeLiquidations(existing,date))b.resumableLiquidationValueOnlyDays++;
+   }
+  }
+ }
+ return result;
+}
+function countTaskYears(tasks){
+ const counts={};
+ for(const t of tasks){const y=t.month.slice(0,4);counts[y]=(counts[y]||0)+1;}
+ return counts;
+}
+/** Preserve all existing reservations. Allocate the remaining general
+ * slots by the actual annual backlog, not the number of months with gaps.
+ * At least one date per available year where space permits; weighted
+ * allocation accounts for dates already reserved and preserves each
+ * year's rotating monthly queue. No extra dates or calls. */
+function balanceGeneralQueue(tasks,queue,backlog,maxDays){
+ const result=[...tasks],selected=countTaskYears(tasks);
+ const pools=new Map();
+ for(const t of queue){const year=t.month.slice(0,4),rows=pools.get(year)||[];rows.push(t);pools.set(year,rows);}
+ const take=year=>{
+  if(result.length>=maxDays||!pools.get(year)?.length)return;
+  result.push(pools.get(year).shift());selected[year]=(selected[year]||0)+1;
+ };
+ for(const year of pools.keys())if(!selected[year])take(year);
+ while(result.length<maxDays){
+  const eligible=[...pools.keys()].filter(y=>pools.get(y).length);
+  if(!eligible.length)break;
+  eligible.sort((a,b)=>backlog.byYear[b].pendingDays/((selected[b]||0)+1)-
+   backlog.byYear[a].pendingDays/((selected[a]||0)+1));
+  take(eligible[0]);
+ }
+ return result;
+}
 
 /** Reserva temporaria: fechamento de 2024/2025, fase 2 sem listagem completa.
  * Valores invalidos continuam na fila geral; nao confundimos listagem com saldo. */
@@ -37,13 +106,13 @@ export async function closingPriorityDates({months,loadExisting,today,slot,maxDa
 
 export async function planAdaptiveBackfill({now=new Date(),earliestMonth=FIRST_MONTH,
  loadExisting=async()=>null,priorityYears=[],prioritize=false,slot=Math.floor(now.getTime()/14400000),
- maxDays=BACKFILL_LIMITS.days,priorityDates=[],prioritizeCurrent=false,prioritizeRapClosing=false}={}){
+ maxDays=BACKFILL_LIMITS.days,priorityDates=[],prioritizeCurrent=false,prioritizeRapClosing=false,balanceHistoricalBacklog=false}={}){
  assertScopeMonth(earliestMonth);
  if(!Number.isSafeInteger(slot)||slot<0||!Number.isSafeInteger(maxDays)||maxDays<1||maxDays>HISTORICAL_INTENSIVE_LIMITS.days)
   throw Error('Plano adaptativo invalido');
  const months=scopeMonths(now).filter(m=>m>=earliestMonth);
  const offset=slot%Math.max(1,months.length),ordered=months.slice(offset).concat(months.slice(0,offset));
- const candidates=[],targeted=[],partialDays=[],nearCompleteDays=[],valueReadyDays=[],missingMonths=[];
+ const candidates=[],targeted=[],partialDays=[],nearCompleteDays=[],valueReadyDays=[],missingMonths=[],loaded=[];
  const today=currentDateInBrazil(now);
  const closing=prioritizeRapClosing?await closingPriorityDates({months,loadExisting,today,slot,maxDays,excluded:priorityDates}):{eligible:0,selected:[]};
  for(const date of [...new Set([...priorityDates,...closing.selected])]){
@@ -55,6 +124,7 @@ export async function planAdaptiveBackfill({now=new Date(),earliestMonth=FIRST_M
  }
  for(const month of ordered){
   const existing=await loadExisting(month);
+  if(existing)loaded.push(existing);
   const dates=planHistoricalDays({month,existing,now,batchDays:7,dayOffset:slot});
   if(!dates.length)continue;
   candidates.push({month,dates,priority:priorityYears.includes(month.slice(0,4))});
@@ -129,11 +199,20 @@ export async function planAdaptiveBackfill({now=new Date(),earliestMonth=FIRST_M
   if(!available(task))continue;
   reserve(task);
  }
+ const backlog=summarizeHistoricalBacklog(loaded,{now,earliestMonth});
  const a=makeQueue(primary).filter(t=>!seen.has(t.date)),b=makeQueue(ordinary).filter(t=>!seen.has(t.date));
- while(tasks.length<maxDays&&(a.length||b.length)){
-  const next=(tasks.length%2===0?a.shift()||b.shift():b.shift()||a.shift());
-  tasks.push(next);
+ const baseline=[...tasks],a0=[...a],b0=[...b];
+ while(baseline.length<maxDays&&(a0.length||b0.length)){
+  const next=(baseline.length%2===0?a0.shift()||b0.shift():b0.shift()||a0.shift());
+  baseline.push(next);
  }
- return {tasks,closingEligibleDates:closing.eligible,closingReserved:tasks.filter(t=>closing.selected.includes(t.date.split('/').reverse().join('-'))).length,eligibleMonths:candidates.length,nearCompleteEligibleMonths:nearCompleteDays.length,nearCompleteReserved,
+ // Do not change the existing alternating reservation for missing origins.
+ const applied=balanceHistoricalBacklog&&primary.length===0;
+ const finalTasks=applied?balanceGeneralQueue(tasks,b,backlog,maxDays):baseline;
+ if(finalTasks.length!==baseline.length||new Set(finalTasks.map(t=>t.date)).size!==finalTasks.length)
+  throw Error('Historical backlog allocation invariant failed');
+ const balance={enabled:balanceHistoricalBacklog,applied,reason:!balanceHistoricalBacklog?'disabled':primary.length?'reference_priority_preserved':'annual_backlog',
+  preservedPriorityDays:tasks.length,baselineByYear:countTaskYears(baseline),selectedByYear:countTaskYears(finalTasks)};
+ return {tasks:finalTasks,backlog,balance,closingEligibleDates:closing.eligible,closingReserved:finalTasks.filter(t=>closing.selected.includes(t.date.split('/').reverse().join('-'))).length,eligibleMonths:candidates.length,nearCompleteEligibleMonths:nearCompleteDays.length,nearCompleteReserved,
   nearCompleteValueEligibleMonths:new Set(valueReadyDays.map(t=>t.month)).size,nearCompleteValueReserved};
 }
