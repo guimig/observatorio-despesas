@@ -41,6 +41,11 @@ jobs:
           BACKFILL_PRIORITY_REFERENCES: 'true'
           BACKFILL_RAP_CLOSING: 'true'
         run: npm run backfill:plan
+      - name: Validar planejamento de origens CGU por identidade, sem API
+        env:
+          CGU_ORIGINAL_SCOPE: 'all'
+          CGU_ORIGINAL_LIMIT: '15'
+        run: npm run recovery:cgu-plan
       - name: Validar planejamento de conciliacao e enriquecimento
         env:
           ENRICH_INTENSIVE: 'true'

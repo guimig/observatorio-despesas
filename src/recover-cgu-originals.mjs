@@ -326,7 +326,7 @@ export async function recoverReferencedNe({
  const selected=reserved.concat(remaining?chooseNeBatch(rest,{limit:remaining,slot}):[],selectFinancial);
  const output={status:dryRun?'dry_run':'complete',scope,missing:missing.length,
    missingByYear:byYear(missing),eligible:eligible.length,
-   selected:byYear(selected.filter(inScopeNe)),attempted:0,
+   selected:byYear(selected.filter(inScopeNe)),planned:selected.length,attempted:0,budgetDeferred:0,budgetInterrupted:0,
    recovered:0,unchanged:0,failures:{},financialMissing:financial.length,financialSelected:selectFinancial.length,financialAttempted:0,financialRecovered:0,financialUnchanged:0,deferred:eligible.length-dueNe.length+financial.length-dueFinancial.length};
  if(!dryRun&&!selected.length&&(missing.length||financial.length))output.status='no_eligible';
  if(dryRun||!selected.length)return output;
@@ -344,16 +344,24 @@ export async function recoverReferencedNe({
      else if(result.changed)output.recovered++;else output.unchanged++;
      delete state[attemptKey(id)];
    }catch(error){
+     if(error?.code==='CGU_BUDGET_STOP'){
+       output.budgetInterrupted++;
+       break;
+     }
      const reason=categorize(error);
      output.failures[reason]=(output.failures[reason]||0)+1;
      if(statePath&&!budget?.stopped())state[attemptKey(id)]=today;
    }
  }
+ // O limite pode encerrar o lote entre documentos ou durante uma tentativa.
+ // Nao confundir adiamento operacional com falha da fonte nem aplicar cooldown.
+ output.budgetDeferred=output.planned-output.attempted+output.budgetInterrupted;
  if(budget)output.telemetry=budget.snapshot();
  if(persist===persistTargetedOriginal&&persistFinancial===persistTargetedDocument)
    await validatePublishedData(root);
  await saveOperationalState(statePath,state,{now});
  if(Object.keys(output.failures).length)output.status='partial';
+ else if(output.budgetDeferred)output.status='budget_deferred';
  return output;
 }
 /**
