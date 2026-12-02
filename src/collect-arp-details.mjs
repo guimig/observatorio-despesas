@@ -52,7 +52,7 @@ async function main(){
    if(next!==before){details.set(task.ata.id,next);changed=true;count('units','changed')}
    state[task.key]=today;count('units','success');
    for(const u of result.data.units)count('units',u.unitCode==='158459'?'campusRows':'reitoriaRows');
-  }catch(e){count('units',e.status?'http_'+e.status:'validation_or_conflict');if([401,403,429].includes(e.status))break}
+  }catch(e){count('units',arpFailureCategory(e));if([401,403,429].includes(e.status))break}
  }
  if(changed){
   data.details=[...details.values()].sort((a,b)=>a.ataId.localeCompare(b.ataId));
