@@ -58,6 +58,37 @@ test('I10: planejamento padrão confronta lacunas elegíveis sem contar referên
 test('I10: lote saturado não representa recuperação integral',()=>{
  const contracts=Array.from({length:40},(_,n)=>({procurementId:'10635424000186-1-'+String(n+1).padStart(6,'0')+'/2025'}));
  const r=auditPncpRecoveryPlan({contracts,notices:[],atas:[],arpDetails:[],now:new Date('2026-12-03T12:00:00Z')});
- assert.deepEqual(r.planning.purchases,{eligible:40,limit:30,planned:30,expectedWithinLimit:30,countMatches:true,limited:true});
+ assert.deepEqual(r.planning.purchases,{eligible:40,limit:30,planned:30,expectedWithinLimit:30,countMatches:true,limited:true,unexpectedSelected:0,duplicateSelections:0,eligibleNotSelected:10,selectionMatches:true});
  assert.equal(r.planning.instruments.planned,0);
+});
+
+test('I11: duas atas de uma mesma compra ausente exigem apenas um alvo de recuperação',()=>{
+ const p='10635424000186-1-000001/2025';
+ const q='10635424000186-1-000002/2025';
+ const s='10635424000186-1-000003/2025';
+ const r=auditPncpRecoveryPlan({contracts:[
+  {ataControl:p+'-000001'},{ataControl:p+'-000002'},
+  {ataControl:q+'-000001'},{ataControl:s+'-000001'}
+ ],notices:[{pncpId:q,srp:true},{pncpId:s,srp:false}],atas:[],arpDetails:[],now:new Date('2026-12-03T12:00:00Z')});
+ assert.equal(r.gaps.atas.blockedNotice,2);
+ assert.deepEqual(r.ataDependencies.blockedNotice,{distinctPurchases:1,selectedForNoticeRecovery:1,ataReferencesOnSelectedPurchases:2});
+ assert.equal(r.ataDependencies.eligible.distinctPurchases,1);
+ assert.equal(r.ataDependencies.blockedSrp.distinctPurchases,1);
+ assert.equal(r.planning.purchases.selectionMatches,true);
+ assert.equal(r.planning.purchases.eligibleNotSelected,0);
+ assert.ok(!JSON.stringify(r).includes(p));
+});
+test('I11: planejador não pode substituir identidade elegível por detalhe órfão sem sinalização',()=>{
+ const p='10635424000186-1-000001/2025';
+ const i='10635424000186-2-000001/2025';
+ const orphan='10635424000186-2-000002/2025';
+ const r=auditPncpRecoveryPlan({contracts:[],notices:[],atas:[{id:p+':ata:1'}],arpDetails:[
+  {ataId:p+':ata:1',instruments:[{pncpId:i}]},
+  {ataId:p+':ata:2',instruments:[{pncpId:orphan}]}
+ ],now:new Date('2026-12-03T12:00:00Z')});
+ assert.equal(r.planning.instruments.eligible,1);
+ assert.equal(r.planning.instruments.planned,2);
+ assert.equal(r.planning.instruments.unexpectedSelected,1);
+ assert.equal(r.planning.instruments.selectionMatches,false);
+ assert.ok(!JSON.stringify(r).includes(orphan));
 });
