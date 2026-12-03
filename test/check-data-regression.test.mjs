@@ -87,3 +87,36 @@ test('B6 admite novas evidências, mudanças de atributos e consulta anteriormen
  const r=compareChangedData([change('data/procurement/ata-participants.json',old,fresh)]);
  assert.equal(r.ok,true);assert.equal(r.counts.arpInstrumentRefs.added,1);assert.equal(r.counts.arpFileRefs.removed,0);assert.equal(r.counts.arpItemRefs.removed,0);
 });
+
+test('R38: bloqueia perda de papeis e metadados mesmo preservando a identidade da consulta',()=>{
+ const file='data/procurement/ata-participants.json';
+ const data=c=>({checks:[{ataId:'ata-fixture',...c}]});
+ const before=data({campusRoles:[1],candidateRoles:[2],candidateRuleVersion:2});
+ const stripped=data({campusRoles:[]});
+ const r=compareChangedData([change(file,before,stripped)]);
+ assert.equal(r.ok,false);
+ assert.equal(r.counts.ataChecks.removed,0);
+ assert.deepEqual(r.blocked,['arpConfirmedRoles','arpObservedRoles','arpCandidateChecks','arpVersionedChecks']);
+ assert.equal(r.counts.arpObservedRoles.removed,2);
+ assert.ok(!JSON.stringify(r).includes('ata-fixture'));
+});
+test('R38: permite promocao de candidato para confirmado, mas nao degradacao de confirmado',()=>{
+ const file='data/procurement/ata-participants.json';
+ const data=(campusRoles,candidateRoles)=>({checks:[{ataId:'ata',campusRoles,candidateRoles,candidateRuleVersion:2}]});
+ const r=compareChangedData([change(file,data([1],[2]),data([1,2],[]))]);
+ assert.equal(r.ok,true);
+ assert.equal(r.counts.arpConfirmedRoles.added,1);
+ assert.equal(r.counts.arpObservedRoles.removed,0);
+ assert.deepEqual(compareChangedData([change(file,data([1,2],[]),data([1],[2]))]).blocked,['arpConfirmedRoles']);
+ assert.deepEqual(compareChangedData([change(file,data([1],[2]),data([1],[3]))]).blocked,['arpObservedRoles']);
+});
+test('R38: evidencia vazia e versao da consulta nao podem desaparecer; atualizacao aditiva permitida',()=>{
+ const file='data/procurement/ata-participants.json';
+ const data=c=>({checks:[{ataId:'ata',campusRoles:[],...c}]});
+ const prior=data({candidateRoles:[]}),current=data({candidateRoles:[],candidateRuleVersion:2});
+ const old=data({});
+ assert.equal(compareChangedData([change(file,old,prior)]).ok,true);
+ assert.equal(compareChangedData([change(file,prior,current)]).ok,true);
+ assert.deepEqual(compareChangedData([change(file,current,prior)]).blocked,['arpVersionedChecks']);
+ assert.deepEqual(compareChangedData([change(file,prior,old)]).blocked,['arpCandidateChecks']);
+});
