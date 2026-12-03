@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {participantsUrl,normalizeParticipants,scanParticipants,classifyCampusPart} from '../src/pncp-ata-participants.mjs';
-import {planParticipants,validateParticipants,validateParticipantReferences,mergeParticipantCheck,participationKey} from '../src/collect-pncp-ata-participants.mjs';
+import {planParticipants,validateParticipants,validateParticipantReferences,mergeParticipantCheck,participationKey,referencedAtaIds,participationFailureKey,summarizeReferencedParticipation} from '../src/collect-pncp-ata-participants.mjs';
 const ata={id:'10635424000186-1-000001/2026:ata:1',procurementId:'10635424000186-1-000001/2026',sequence:1};
 test('consulta lista de partes PNCP sem inferir contratacao',async()=>{
  assert.match(participantsUrl(ata),/\/atas\/1\/partesenvolvidas$/);
@@ -122,4 +122,41 @@ test('B2: metadado explícito inválido ou parte sem identidade/papel reconhecid
  ])assert.throws(()=>normalizeParticipants(input));
  assert.equal(normalizeParticipants({dados:[],totalPaginas:0}).checkedComplete,true);
  assert.deepEqual(normalizeParticipants([{tipoParteEnvolvida:{id:2},orgao:{cnpj:'10635424000348'}}]).candidateRoles,[2]);
+});
+
+
+test('R31: reserva apenas um terco para atas referenciadas sem consulta, sem duplicar ou extrapolar limite',()=>{
+ const make=(n,seq=1)=>{const p='10635424000186-1-'+String(n).padStart(6,'0')+'/2026';return {id:p+':ata:'+seq,procurementId:p,sequence:seq}};
+ const atas=[...Array.from({length:12},(_,i)=>make(i+1)),make(10,2)];
+ const control=a=>a.procurementId+'-'+String(a.sequence).padStart(6,'0');
+ const refs=atas.slice(8);
+ const contracts=[...refs.map(a=>({ataControl:control(a)})),{ataControl:control(refs[0])},
+  {ataControl:'10635424000186-1-000099/2026-000001'}];
+ const priorityIds=referencedAtaIds(atas,contracts);
+ assert.equal(priorityIds.size,5);
+ const now=new Date('2026-12-03T12:00:00Z');
+ const checks=[{ataId:refs[0].id,checkedAt:'2026-10-01',campusRoles:[]}];
+ const plan=planParticipants(atas,checks,now,6,{}, {priorityIds,slot:0});
+ assert.equal(plan.length,6);assert.equal(new Set(plan.map(a=>a.id)).size,6);
+ assert.ok(plan.slice(0,2).every(a=>priorityIds.has(a.id)&&a.id!==refs[0].id));
+ assert.equal(new Set(plan.slice(0,2).map(a=>a.procurementId)).size,2);
+ assert.equal(plan.filter(a=>priorityIds.has(a.id)).length,2);
+ const next=planParticipants(atas,checks,now,6,{}, {priorityIds,slot:1});
+ assert.notDeepEqual(next.slice(0,2),plan.slice(0,2));
+ const afterChecks=[...checks,{ataId:plan[0].id,checkedAt:'2026-12-03',campusRoles:[]}];
+ const summary=summarizeReferencedParticipation({atas,contracts,beforeChecks:checks,afterChecks,plan,now});
+ assert.deepEqual(summary,{referenced:5,checkedBefore:1,pendingBefore:4,eligiblePending:4,blockedByCooldown:0,selectedPending:2,
+  newlyChecked:1,newlyCheckedSelected:1,checkedAfter:2,pendingAfter:3});
+ assert.ok(!JSON.stringify(summary).includes(refs[0].id));
+});
+test('R31: cooldown de falha evita repeticao sem declarar consulta concluida',()=>{
+ const contracts=[{ataControl:ata.procurementId+'-000001'}],now=new Date('2026-12-03T12:00:00Z');
+ const state={[participationFailureKey(ata)]:'2026-12-02'};
+ const priorityIds=referencedAtaIds([ata],contracts);
+ assert.deepEqual(planParticipants([ata],[],now,30,state,{priorityIds}),[]);
+ const report=summarizeReferencedParticipation({atas:[ata],contracts,beforeChecks:[],now,state});
+ assert.equal(report.pendingBefore,1);assert.equal(report.checkedAfter,0);
+ assert.equal(report.blockedByCooldown,1);assert.equal(report.eligiblePending,0);
+ assert.equal(planParticipants([ata],[],new Date('2026-12-04T12:00:00Z'),30,state,{priorityIds}).length,1);
+ assert.equal(planParticipants([ata],[],now,30,{[participationFailureKey(ata)]:'2099-01-01'},{priorityIds}).length,1);
 });
