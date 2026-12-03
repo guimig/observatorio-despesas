@@ -148,3 +148,29 @@ test('I12: uma nova lacuna por perda do catalogo nao e novo vinculo observado',(
  assert.equal(same.purchases.persistent,2);
  assert.equal(same.purchases.cataloged,0);
 });
+
+test('R20: distingue referências direcionais, reciprocidade, vazio e presença do documento',()=>{
+ const n=id('NS',1),missing=id('OB',9);
+ const a=snap({...old,documents:[doc(ne,1,{relatedIds:[n]}),doc(n,2),doc(p,3,{relatedIds:[]})]});
+ const b=snap({...old,documents:[doc(ne,1,{relatedIds:[n,missing]}),doc(n,2,{relatedIds:[ne]}),doc(p,3,{relatedIds:[]})]});
+ const r=compareEvidenceSnapshots(a,b,{now});
+ const e=r.relatedDocuments;
+ assert.deepEqual(e.directedReferences,{before:1,after:3,added:2,removed:0});
+ assert.deepEqual(e.reciprocalIdentities,{before:0,after:1,added:1,removed:0});
+ assert.deepEqual(e.documents.beforeStates,{not_checked:1,checked_empty:1,checked_with_refs:1,ambiguous_identity:0});
+ assert.deepEqual(e.documents.transitions,{'not_checked>checked_with_refs':1});
+ assert.equal(e.targetPresence.missing.added,1);assert.equal(e.targetPresence.unique.after,2);
+ assert.equal(e.byDirection.ne_to_payment.added,1);assert.equal(e.byDirection.liquidation_to_ne.added,1);
+ assert.equal(r.relations.added,0);
+ assert.ok(!JSON.stringify(e).includes(ne));
+});
+test('R20: duplicação e perda de referência não viram evidência financeira nem consulta vazia',()=>{
+ const n=id('NS',1);
+ const a=snap({...old,documents:[doc(ne,1,{relatedIds:[n]}),doc(n,2),doc(n,2)]});
+ const b=snap({...old,documents:[doc(ne,1),doc(n,2)]});
+ const e=compareEvidenceSnapshots(a,b,{now}).relatedDocuments;
+ assert.equal(e.documents.beforeStates.ambiguous_identity,1);
+ assert.deepEqual(e.documents.transitions,{'checked_with_refs>not_checked':1,'ambiguous_identity>not_checked':1});
+ assert.equal(e.directedReferences.removed,1);assert.equal(e.targetPresence.ambiguous.removed,1);
+ assert.throws(()=>compareEvidenceSnapshots(a,snap({...old,documents:[doc(ne,1,{relatedIds:[ne]})]}),{now}),/Referencia documental invalida/);
+});
