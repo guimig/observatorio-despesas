@@ -21,23 +21,44 @@ import {summarizePncpReferenceGaps} from './pncp-reference-coverage.mjs';
 import {planMissingNotices} from './pncp-notices-detail.mjs';
 import {planLinkedInstruments} from './recover-pncp-linked-instruments.mjs';
 import {buildRapTrajectories,summarizeRapLocalReadiness,summarizeRapReadiness} from '../assets/rap-trajectory.js';
-/** I10: confronta o índice de lacunas com o planejamento padrão, sem HTTP.
- * Paridade de contagens no lote não prova igualdade de todas as identidades,
- * principalmente quando o limite está saturado. A divergência é diagnóstica.
+/** I10/I11: confronta lacunas com planejamento padrão, sem HTTP.
+ * Identidades são usadas apenas em memória; o relatório contém contagens.
+ * Um sublote saturado não significa seleção de toda a fila.
  */
 export function auditPncpRecoveryPlan({contracts,notices,atas,arpDetails,relationTargets=new Map(),now=new Date()}){
- const gaps=summarizePncpReferenceGaps({contracts,notices,atas,details:arpDetails});
+ const eligible={purchases:new Set(),instruments:new Set()},ataDependencies=new Map();
+ const gaps=summarizePncpReferenceGaps({contracts,notices,atas,details:arpDetails},{onGap:gap=>{
+  if(gap.status==='eligible'&&eligible[gap.kind])eligible[gap.kind].add(gap.id);
+  if(gap.kind==='atas'){
+   const parents=ataDependencies.get(gap.status)||new Map();
+   parents.set(gap.purchaseId,(parents.get(gap.purchaseId)||0)+1);
+   ataDependencies.set(gap.status,parents);
+  }
+ }});
  const slot=Math.floor(now.getTime()/86400000),batch=30,reverseLimit=Math.floor(batch/4);
  const reverse=planLinkedInstruments({contracts},arpDetails,{limit:reverseLimit,slot});
  const noticeLimit=Math.max(1,batch-reverse.length);
  const purchases=planMissingNotices({contracts},{notices},{count:noticeLimit,slot,relationTargets});
- const compare=(eligible,limit,planned)=>({eligible,limit,planned,
-  expectedWithinLimit:Math.min(eligible,limit),countMatches:planned===Math.min(eligible,limit),
-  limited:eligible>limit});
+ const compare=(ids,limit,plannedIds)=>{
+  const planned=new Set(plannedIds),unexpected=[...planned].filter(id=>!ids.has(id)).length;
+  const countMatches=plannedIds.length===Math.min(ids.size,limit),duplicates=plannedIds.length-planned.size;
+  return {eligible:ids.size,limit,planned:plannedIds.length,expectedWithinLimit:Math.min(ids.size,limit),countMatches,
+   limited:ids.size>limit,unexpectedSelected:unexpected,duplicateSelections:duplicates,
+   eligibleNotSelected:[...ids].filter(id=>!planned.has(id)).length,
+   selectionMatches:countMatches&&unexpected===0&&duplicates===0};
+ };
+ const selectedPurchases=new Set(purchases);
+ const dependencies=Object.fromEntries(['eligible','beforeCutoff','outsideOrg','blockedNotice','blockedSrp'].map(status=>{
+  const parents=ataDependencies.get(status)||new Map();
+  const selected=[...parents].filter(([id])=>selectedPurchases.has(id));
+  return [status,{distinctPurchases:parents.size,selectedForNoticeRecovery:selected.length,
+   ataReferencesOnSelectedPurchases:selected.reduce((n,[,count])=>n+count,0)}];
+ }));
  return {gaps,planning:{scope:'default_dry_run_count_comparison',batch,
-  purchases:compare(gaps.purchases.eligible,noticeLimit,purchases.length),
-  instruments:compare(gaps.instruments.eligible,reverseLimit,reverse.length)},
-  caveat:'Simulacao por contagem, sem API; nao prova identidade integral do conjunto, disponibilidade remota ou recuperacao. Atas dependem da contratacao SRP catalogada.'};
+  purchases:compare(eligible.purchases,noticeLimit,purchases),
+  instruments:compare(eligible.instruments,reverseLimit,reverse)},
+  ataDependencies:dependencies,
+  caveat:'Simulacao sem API; paridade verifica identidades selecionadas, nao disponibilidade remota ou recuperacao. Atas dependem da contratacao SRP catalogada; selecionar a compra nao comprova sua recuperacao.'};
 }
 export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,budgetHistory={},now=new Date(),onNdEligible=()=>{}}){
  const financial=diagnoseCoverage(months,{now});
