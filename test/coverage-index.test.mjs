@@ -164,3 +164,29 @@ test('I9 catálogo vazio não presume lacunas nem altera os indicadores legados'
  for(const row of Object.values(index.procurement.referenceRecovery))assert.equal(row.total,0);
  assert.equal(index.integrated.missingPurchases,0);assert.equal(index.integrated.missingSpecificAtas,0);
 });
+
+
+test('R29: painel distingue NEs ausentes, pares de impacto e alvos de outras fontes',()=>{
+ const ne='158459264222024NE000002',extra='158459264222024NE000003',outside='158459264222023NE000004';
+ const date='2024-01-01',ns={id:'158459264222024NS000001',date,phase:2,cents:100};
+ const ob={id:'158459264222024OB000001',date,phase:3,cents:100};
+ const m=mergeMonth(emptyMonth('2024-01'),'2024-01',[
+  {documents:[ns],links:[{from:ns.id,to:ne,cents:50},{from:ns.id,to:outside,cents:50}],coverage:{date,phase:2,complete:true,count:1,invalid:0}},
+  {documents:[ob],links:[{from:ob.id,to:ne,cents:100}],coverage:{date,phase:3,complete:true,count:1,invalid:0}}
+ ],now).data;
+ const before=JSON.stringify(m);
+ const index=buildCoverageIndex({months:[m],now,cguContracts:[{refs:[ne,extra],id:'fixture',number:'1/2024'}]});
+ const r=index.cgu.originRecovery;
+ assert.equal(index.cgu.missingOrigins,1);assert.equal(index.cgu.originsBeforeCutoff,1);
+ assert.equal(r.financialMissing,1);assert.equal(r.missingImpactPairs,2);
+ assert.equal(r.eligibleDistinct,2);assert.equal(r.eligibleOutsideFinancialBaseline,1);
+ assert.equal(r.financialNotEligible,0);assert.equal(r.byEvidence.cguContracts,2);
+ assert.deepEqual(r.evidenceCombinations,{'impacts+cguContracts':1,cguContracts:1});
+ assert.ok(!JSON.stringify(r).includes(ne));assert.ok(!JSON.stringify(r).includes(extra));assert.equal(JSON.stringify(m),before);
+});
+test('R29: índice vazio não inventa lacunas ou tentativas de recuperação',()=>{
+ const r=buildCoverageIndex({months:[],now}).cgu.originRecovery;
+ assert.equal(r.financialMissing,0);assert.equal(r.missingImpactPairs,0);
+ assert.equal(r.eligibleDistinct,0);assert.equal(r.eligibleOutsideFinancialBaseline,0);
+ assert.equal(r.financialNotEligible,0);assert.deepEqual(r.evidenceCombinations,{});
+});

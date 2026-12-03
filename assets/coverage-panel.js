@@ -42,7 +42,7 @@ function showFreshnessNotice(x){
 function render(root,x){
  const c=x.cgu,p=x.procurement;
  root.replaceChildren(elem('p','helper','Referência: '+dt(x.asOf)+' · UG 158459 (CGU). PNCP inclui publicações do IFC; não presume execução por Araquari. Dias encerrados no fuso de Brasília.'));
- metricGrid(root,[['Dias completos (três fases)',fraction(c.completeDays,c.days)],['Cobertura diária',c.completePercent===null?'—':fmt(c.completePercent)+'%'],['Dias parcialmente consultados',fmt(c.partialDays)],['Dias sem consulta',fmt(c.missingDays)],['NEs de origem pendentes desde 2024',fmt(c.missingOrigins)],['Documentos recuperados',fmt(c.documents)]]);
+ metricGrid(root,[['Dias completos (três fases)',fraction(c.completeDays,c.days)],['Cobertura diária',c.completePercent===null?'—':fmt(c.completePercent)+'%'],['Dias parcialmente consultados',fmt(c.partialDays)],['Dias sem consulta',fmt(c.missingDays)],['NEs ausentes em impactos (desde 2024)',fmt(c.missingOrigins)],['Documentos recuperados',fmt(c.documents)]]);
  if(c.freshness){
   const f=c.freshness;
   root.append(elem('h3','','Disponibilidade temporal da CGU'));
@@ -55,7 +55,14 @@ function render(root,x){
  root.append(elem('h3','','Cobertura por exercício'));
  table(root,['Exercício','Dias completos','Empenhos (dias)','Liquidações (dias)','Pagamentos (dias)','Pendências de enriquecimento'],x.years.map(y=>[y.year,bar(y.completeDays,y.days),fraction(y.completePhases[0],y.days),fraction(y.completePhases[1],y.days),fraction(y.completePhases[2],y.days),fmt(y.pending)]));
  root.append(elem('h3','','Pendências de detalhamento CGU'));
- metricGrid(root,[['Vínculos de liquidações',fmt(c.pendingLiquidations)],['Vínculos de pagamentos',fmt(c.pendingPayments)],['Itens de empenho / revisão v2',fmt(c.pendingItems)],['Históricos de itens conhecidos',fmt(c.pendingHistories)],['Documentos sem descrição publicada',fmt(c.missingDescriptions)],['Liquidações para conferência de valor',fmt(c.liquidationReviews)]]);
+ if(c.originRecovery){
+  const o=c.originRecovery;
+  root.append(elem('p','helper','NEs ausentes são documentos de origem distintos. Uma NE pode estar referenciada por várias liquidações e pagamentos. A elegibilidade para recuperação considera também referências documentais e contratuais.'));
+  metricGrid(root,[['Pares de impacto com NE ausente',fmt(o.missingImpactPairs)],['NEs distintas elegíveis à recuperação',fmt(o.eligibleDistinct)],['Alvos adicionais de outras fontes',fmt(o.eligibleOutsideFinancialBaseline)],['NEs ausentes em impactos sem elegibilidade',fmt(o.financialNotEligible)]]);
+  root.append(elem('p','helper','Elegibilidade calculada sobre o acervo publicado, antes dos limites e intervalos operacionais. Não confirma que a API devolverá o documento nem que a despesa está conciliada.'));
+ }
+
+ metricGrid(root,[['Liquidações com impactos a consultar',fmt(c.pendingLiquidations)],['Pagamentos com impactos a consultar',fmt(c.pendingPayments)],['Itens de empenho / revisão v2',fmt(c.pendingItems)],['Históricos de itens conhecidos',fmt(c.pendingHistories)],['Documentos sem descrição publicada',fmt(c.missingDescriptions)],['Liquidações para conferência de valor',fmt(c.liquidationReviews)]]);
  root.append(elem('p','helper','Referências a NEs anteriores ao corte: '+fmt(c.originsBeforeCutoff)+'. Não entram na fila de origem. Sobreposições entre fases: '+fmt(c.phaseObservations)+'. Nenhum destes indicadores constitui saldo ou conclusão de irregularidade.'));
  if(x.budgetCrosswalk?.catalogYears?.length){
   const b=x.budgetCrosswalk,phaseLabels={1:'Empenhos',2:'Liquidações',3:'Pagamentos'};
