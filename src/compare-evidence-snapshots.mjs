@@ -9,6 +9,7 @@ import {documentNature,itemNatureCatalogStatus} from '../assets/budget-classific
 import {inScopeNe,inScopeMonth,closedCatalogCoverage} from './collection-scope.mjs';
 import {MODALITIES} from '../assets/pncp-modalities.js';
 import {validDay} from './operational-state.mjs';
+import {summarizePncpReferenceGaps} from './pncp-reference-coverage.mjs';
 
 const inc=(o,k)=>{o[k]=(o[k]||0)+1;};
 const setOf=x=>new Set(x);
@@ -165,6 +166,48 @@ function catalogCheckpointTransitions(before,after,kind){
   checkpointCounts(index(before.filter(r=>r.source===source)),index(after.filter(r=>r.source===source)))]));
  return out;
 }
+/** I12: acompanhar as mesmas referências ausentes entre duas revisões.
+ * A lacuna pode desaparecer sem que a identidade tenha sido recuperada.
+ * Os conjuntos são efêmeros e o resultado contém somente contagens.
+ */
+export function comparePncpReferenceGaps(before,after){
+ const required=['contracts','notices','atas','arpDetails'];
+ if(!required.every(key=>Array.isArray(before[key])&&Array.isArray(after[key])))return {available:false};
+ const index=snapshot=>{
+  const gaps={purchases:new Map(),atas:new Map(),instruments:new Map()};
+  const counts=summarizePncpReferenceGaps({contracts:snapshot.contracts,notices:snapshot.notices,
+   atas:snapshot.atas,details:snapshot.arpDetails},{onGap:g=>gaps[g.kind].set(g.id,g.status)});
+  return {gaps,counts,catalog:{
+   purchases:new Set(snapshot.notices.map(n=>n.pncpId)),
+   atas:new Set(snapshot.atas.map(a=>a.id)),
+   instruments:new Set(snapshot.contracts.map(c=>c.pncpId))}};
+ };
+ const a=index(before),b=index(after);
+ const groups=Object.fromEntries(Object.keys(a.gaps).map(kind=>{
+  const old=a.gaps[kind],fresh=b.gaps[kind],transitions={};
+  let cataloged=0,referenceNotObserved=0,newReferences=0,catalogIdentityLost=0,persistent=0;
+  for(const [id,status] of old){
+   if(fresh.has(id)){
+    persistent++;
+    if(status!==fresh.get(id))inc(transitions,status+'>'+fresh.get(id));
+   }else if(b.catalog[kind].has(id))cataloged++;
+   else referenceNotObserved++;
+  }
+  for(const id of fresh.keys())if(!old.has(id)){
+   if(a.catalog[kind].has(id))catalogIdentityLost++;
+   else newReferences++;
+  }
+  const out={before:old.size,after:fresh.size,persistent,cataloged,referenceNotObserved,
+   newReferences,catalogIdentityLost,statusTransitions:transitions};
+  if(old.size!==persistent+cataloged+referenceNotObserved||
+     fresh.size!==persistent+newReferences+catalogIdentityLost||
+     old.size!==a.counts[kind].total||fresh.size!==b.counts[kind].total)
+   throw Error('Conservacao de lacunas PNCP divergente');
+  return [kind,out];
+ }));
+ return {available:true,...groups,
+  caveat:'Cataloged indica identidade presente na nova revisao, nao causa da recuperacao nem execucao financeira. Referencia nao observada nao significa inexistencia. Transicoes de bloqueio nao provam disponibilidade da API.'};
+}
 export function compareEvidenceSnapshots(before,after,{now,eligibleBefore=new Set(),eligibleAfter=new Set()}={}){
  const a=coverage(before.months,now),b=coverage(after.months,now);
  const years=setOf([...a.completeDays,...b.completeDays].map(d=>d.slice(0,4)));
@@ -178,6 +221,7 @@ export function compareEvidenceSnapshots(before,after,{now,eligibleBefore=new Se
    notices:mapDelta(uniqueMap(before.notices,n=>n.pncpId),uniqueMap(after.notices,n=>n.pncpId)),
    atas:mapDelta(uniqueMap(before.atas,n=>n.id),uniqueMap(after.atas,n=>n.id)),
    items:resultTransitions(before.tender,after.tender),
+   referenceGaps:comparePncpReferenceGaps(before,after),
    monthlyCoverage:{contracts:catalogCheckpointTransitions(before.contractCoverage,after.contractCoverage,'source'),
     notices:catalogCheckpointTransitions(before.noticeCoverage,after.noticeCoverage,'modality')}}};
 }
