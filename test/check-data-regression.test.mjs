@@ -55,3 +55,35 @@ test('A8/B5: preserva multiplicidade por identidade, realocacao e ganho valido s
  const b2=change('data/months/2024-02.json',monthly(['a','b']),monthly(['a','b','b']));
  assert.deepEqual(compareChangedData([a2,b2]).blocked,['duplicateDocumentCopies']);
 });
+
+test('B6 protege referência documental direcional sem bloquear retificação financeira',()=>{
+ const m=(refs,relations=[])=>({documents:[{id:'a',relatedIds:refs},{id:'b'}],relations});
+ const r=compareChangedData([change('data/months/2024-01.json',m(['b'],[{from:'b',to:'a'}]),m(['c']))]);
+ assert.deepEqual(r.blocked,['cguRelatedRefs']);
+ assert.deepEqual(r.counts.cguRelatedRefs,{before:1,after:1,added:1,removed:1});
+ assert.equal(r.counts.financialPairs.removed,1);
+ const reversed=compareChangedData([change('data/months/2024-01.json',m(['b']),{documents:[{id:'a'},{id:'b',relatedIds:['a']}],relations:[]})]);
+ assert.deepEqual(reversed.blocked,['cguRelatedRefs']);
+ assert.ok(!JSON.stringify(r).includes('["a","b"]'));
+});
+test('B6 preserva referências positivas quando a origem é realocada com ganho de evidência',()=>{
+ const a=change('data/months/2024-01.json',{documents:[{id:'a',relatedIds:['b']}],relations:[]},monthly([]));
+ const b={path:'data/months/2024-02.json',status:'A',newData:{documents:[{id:'a',relatedIds:['b','c']}],relations:[]}};
+ const r=compareChangedData([a,b]);assert.equal(r.ok,true);
+ assert.deepEqual(r.counts.cguRelatedRefs,{before:1,after:2,added:1,removed:0});
+});
+test('B6 protege instrumentos arquivos e itens ARP por identidade, não por contagem',()=>{
+ const data=(instrument,file,supplier)=>({checks:[{ataId:'ata'}],details:[{ataId:'ata',
+  instruments:[{pncpId:instrument}],files:[{seq:file}],compras:{items:[{number:1,supplierCnpj:supplier}]}}]});
+ const r=compareChangedData([change('data/procurement/ata-participants.json',data('inst1',1,'11111111000111'),data('inst2',2,'22222222000122'))]);
+ assert.deepEqual(r.blocked,['arpInstrumentRefs','arpFileRefs','arpItemRefs']);
+ for(const k of r.blocked)assert.deepEqual(r.counts[k],{before:1,after:1,added:1,removed:1});
+ assert.ok(!JSON.stringify(r).includes('11111111000111'));
+});
+test('B6 admite novas evidências, mudanças de atributos e consulta anteriormente vazia',()=>{
+ const old={checks:[{ataId:'ata'}],details:[{ataId:'ata',instruments:[],files:[{seq:1,type:1}],compras:{items:[{number:1,supplierCpfMasked:'***.123.456-**',quantity:1}]}}]};
+ const fresh=structuredClone(old);fresh.details[0].instruments.push({pncpId:'inst'});
+ fresh.details[0].files[0].type=2;fresh.details[0].compras.items[0].quantity=2;
+ const r=compareChangedData([change('data/procurement/ata-participants.json',old,fresh)]);
+ assert.equal(r.ok,true);assert.equal(r.counts.arpInstrumentRefs.added,1);assert.equal(r.counts.arpFileRefs.removed,0);assert.equal(r.counts.arpItemRefs.removed,0);
+});
