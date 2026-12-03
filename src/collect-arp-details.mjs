@@ -17,7 +17,7 @@ async function main(){
  const details=new Map((data.details||[]).map(d=>[d.ataId,d]));
  const statePath=process.env.ARP_DETAIL_STATE_PATH,state=await readOperationalState(statePath);
  const now=new Date(),today=now.toISOString().slice(0,10);
- const report={compras:{},instruments:{},files:{},units:{},balanceProbe:[],paginationRemaining:{},referenced:{},comprasRoutes:{direct:{planned:0,attempted:0,success:0,failed:0,items:0},ordinary:{planned:0,attempted:0,success:0,failed:0,items:0}}};
+ const report={compras:{},instruments:{},files:{},units:{},balanceProbe:[],paginationRemaining:{},referenced:{},comprasRoutes:{direct:{planned:0,attempted:0,success:0,failed:0,items:0,reasons:{}},ordinary:{planned:0,attempted:0,success:0,failed:0,items:0,reasons:{}}}};
  const comprasFetcher=memoizedArpFetcher();
  const start=Date.now(),count=(kind,reason)=>{const r=report[kind];r[reason]=(r[reason]||0)+1};
  const countFailure=(kind,error)=>{
@@ -52,7 +52,7 @@ async function main(){
    try{
     const result=kind==='compras'?(direct?await scanComprasArpById(ata,byNotice.get(ata.procurementId),{fetcher:comprasFetcher}):await scanComprasArp(ata,byNotice.get(ata.procurementId),{fetcher:comprasFetcher,maxPages:12})):
      {ok:true,data:kind==='files'?await scanAtaFiles(ata):await scanAtaInstruments(ata,{onNormalizedEmpty:()=>count('instruments','normalized_explicit_empty')})};
-    if(!result.ok){if(route)route.failed++;count(kind,result.reason);state[arpFailureKey(ata,kind)]=today;continue}
+    if(!result.ok){if(route){route.failed++;route.reasons[result.reason]=(route.reasons[result.reason]||0)+1;}count(kind,result.reason);state[arpFailureKey(ata,kind)]=today;continue}
     const before=details.get(ata.id);
     const next=applyArpDetail(before,ata,kind,result.data);
     if(next!==before){details.set(ata.id,next);changed=true;count(kind,'changed')}
@@ -63,7 +63,7 @@ async function main(){
      if(process.env.ARP_BALANCE_PROBE==='1'&&probeCount<2){probeCount++;report.balanceProbe.push(await inspectArpBalances(ata,result.data))}
     }else if(kind==='instruments')report.instruments.links=(report.instruments.links||0)+result.data.length;
     else report.files.links=(report.files.links||0)+result.data.length;
-   }catch(e){if(route)route.failed++;countFailure(kind,e);state[arpFailureKey(ata,kind)]=today;if([401,403,429].includes(e.status))break}
+   }catch(e){if(route){route.failed++;const reason=arpFailureCategory(e);route.reasons[reason]=(route.reasons[reason]||0)+1;}countFailure(kind,e);state[arpFailureKey(ata,kind)]=today;if([401,403,429].includes(e.status))break}
   }
   if(kind==='compras')for(const r of Object.values(report.comprasRoutes)){
    r.deferred=r.planned-r.attempted;
