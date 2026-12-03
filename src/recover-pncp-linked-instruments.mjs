@@ -7,6 +7,7 @@ import {readProcurement,writeDirectInstrument} from './procurement-store.mjs';
 import {readAtas} from './pncp-atas-store.mjs';
 import {validateParticipantReferences} from './collect-pncp-ata-participants.mjs';
 import {inScopeMonth,brazilMonth} from './collection-scope.mjs';
+import {pncpDirectFailureReason} from './pncp-recovery-control.mjs';
 const ID=/^(10635424000186|10635424000348)-2-\d{6}\/(20\d{2})$/;
 export function planLinkedInstruments(catalog,details,{limit=8,slot=0}={}){
  if(!Number.isSafeInteger(limit)||limit<0||limit>12||!Number.isSafeInteger(slot)||slot<0)throw Error('Limite de recuperação inválido');
@@ -34,15 +35,26 @@ export async function fetchLinkedInstrument(id,{fetcher=requestPublicJSON,now=ne
 export async function recoverLinkedInstruments({root=process.cwd(),limit=8,slot=Math.floor(Date.now()/86400000),dryRun=false,now=new Date(),fetcher=requestPublicJSON,wait=ms=>new Promise(r=>setTimeout(r,ms))}={}){
  const catalog=await readProcurement(root),atas=await readAtas(root);
  let data;try{data=validateParticipantReferences(JSON.parse(await readFile(join(root,'data','procurement','ata-participants.json'),'utf8')),atas.atas)}
- catch(e){if(e.code==='ENOENT')return {planned:0,attempted:0,recovered:0,failures:{}};throw e}
+ catch(e){if(e.code==='ENOENT')return {planned:0,attempted:0,recovered:0,failures:{},failureReasons:{}};throw e}
  const selected=planLinkedInstruments(catalog,data.details,{limit,slot});
- const result={planned:selected.length,attempted:0,recovered:0,failures:{}};
+ const result={planned:selected.length,attempted:0,recovered:0,failures:{},failureReasons:{}};
  if(dryRun)return result;
  for(const id of selected){
   if(result.attempted)await wait(5500);
   result.attempted++;
-  try{const row=await fetchLinkedInstrument(id,{fetcher,now});const added=await writeDirectInstrument(root,row,now);if(added.changed)result.recovered++}
-  catch(e){const reason=Number.isInteger(e?.status)?'http_'+e.status:'invalid_or_unavailable';result.failures[reason]=(result.failures[reason]||0)+1;if([401,403,429].includes(e?.status))break;}
+  let stage='query';
+  try{
+   const row=await fetchLinkedInstrument(id,{fetcher,now});
+   stage='persistence';
+   const added=await writeDirectInstrument(root,row,now);
+   if(added.changed)result.recovered++;
+  }catch(e){
+   const reason=Number.isInteger(e?.status)?'http_'+e.status:'invalid_or_unavailable';
+   result.failures[reason]=(result.failures[reason]||0)+1;
+   const detail=pncpDirectFailureReason(e,{stage});
+   result.failureReasons[detail]=(result.failureReasons[detail]||0)+1;
+   if([401,403,429].includes(e?.status))break;
+  }
  }
  return result;
 }
