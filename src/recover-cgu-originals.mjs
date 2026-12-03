@@ -136,6 +136,47 @@ export function missingContractFinancialDocuments(months,cguContracts=[]){
  }
  return [...targets].sort();
 }
+/** R22: NE unívoca com referência documental explícita permite consultar
+ * destino NS/OB/DF ausente, independentemente de vínculo contratual.
+ * A seleção não valida o destino, data, impactos ou atribuição a contrato.
+ */
+export function planRelatedFinancialTargets(months,cguContracts=[],now=new Date()){
+ const docs=new Map(),missing=new Map();
+ for(const m of months)for(const d of m.documents){
+  if(!docs.has(d.id))docs.set(d.id,[]);
+  docs.get(d.id).push(d);
+ }
+ for(const [id,owners] of docs){
+  if(!inScopeNe(id))continue;
+  for(const doc of owners){
+   if(doc.phase!==1)continue;
+   for(const ref of doc.relatedIds||[]){
+    if(!validRelatedPair(id,ref)||!PARENT.test(ref)||docs.has(ref))continue;
+    const entry=missing.get(ref)||{sources:new Set(),unambiguous:false};
+    entry.sources.add(id);
+    if(owners.length===1)entry.unambiguous=true;
+    missing.set(ref,entry);
+   }
+  }
+ }
+ const contractTargets=new Set(missingContractFinancialDocuments(months,cguContracts));
+ const contractual=[],general=[];
+ const report={distinctMissing:missing.size,directedReferences:0,eligible:0,
+  blockedAmbiguousSource:0,blockedFutureExercise:0,contractual:0,general:0,eligibleByType:{NS:0,OB:0,DF:0}};
+ const year=dayBeforeToday(now).slice(0,4);
+ for(const [id,entry] of missing){
+  report.directedReferences+=entry.sources.size;
+  if(id.slice(11,15)>year){report.blockedFutureExercise++;continue;}
+  if(!entry.unambiguous){report.blockedAmbiguousSource++;continue;}
+  report.eligible++;report.eligibleByType[PARENT.exec(id)[2]]++;
+  if(contractTargets.has(id)){contractual.push(id);report.contractual++;}
+  else{general.push(id);report.general++;}
+ }
+ if(report.distinctMissing!==report.eligible+report.blockedAmbiguousSource+report.blockedFutureExercise||
+    report.eligible!==report.contractual+report.general)
+  throw Error('Conservacao de destinos documentais divergente');
+ return {contractual:contractual.sort(),general:general.sort(),report};
+}
 export function chooseNeBatch(targets,{limit=3,slot=0}={}){
  if(!Array.isArray(targets)||targets.some(id=>!inScopeNe(id))||
    new Set(targets).size!==targets.length||
@@ -311,12 +352,17 @@ export async function recoverReferencedNe({
  const today=now.toISOString().slice(0,10);
  const attemptKey=id=>stateKey(['cgu-original-retry-v1',id]);
  const due=id=>{const stamp=state[attemptKey(id)];return !validDay(stamp)||stamp>today||Date.parse(today)-Date.parse(stamp)>=2*86400000};
- const financial=scope==='all'&&year===null?missingContractFinancialDocuments(months,cguContracts).filter(id=>id.slice(11,15)<=today.slice(0,4)):[];
+ const financialPlan=scope==='all'&&year===null?planRelatedFinancialTargets(months,cguContracts,now):null;
+ const contractualFinancial=financialPlan?.contractual||[],generalFinancial=financialPlan?.general||[];
+ const financial=[...contractualFinancial,...generalFinancial];
  // Compartilhar as mesmas vagas e o mesmo orçamento de HTTP, sem ampliar lote.
  const dueNe=eligible.filter(due),dueFinancial=financial.filter(due);
  if(!Number.isSafeInteger(limit)||limit<1||limit>15||!Number.isSafeInteger(slot)||slot<0)throw Error('Plano NE invalido');
  const financialQuota=dueFinancial.length?Math.min(dueFinancial.length,dueNe.length?(limit===1?slot%2:Math.max(1,Math.floor(limit/3))):limit):0;
- const selectFinancial=financialQuota?dueFinancial.slice((slot*financialQuota)%dueFinancial.length).concat(dueFinancial.slice(0,(slot*financialQuota)%dueFinancial.length)).slice(0,financialQuota):[];
+ const rotate=(targets,count)=>count&&targets.length?targets.slice((slot*count)%targets.length)
+  .concat(targets.slice(0,(slot*count)%targets.length)).slice(0,count):[];
+ const selectedContractual=rotate(contractualFinancial.filter(due),financialQuota);
+ const selectFinancial=selectedContractual.concat(rotate(generalFinancial.filter(due),financialQuota-selectedContractual.length));
  const neSlots=limit-selectFinancial.length;
  const declared=new Set(cguContracts.flatMap(c=>c.refs||[]));
  const priority=dueNe.filter(id=>declared.has(id));
@@ -327,7 +373,8 @@ export async function recoverReferencedNe({
  const output={status:dryRun?'dry_run':'complete',scope,missing:missing.length,
    missingByYear:byYear(missing),eligible:eligible.length,
    selected:byYear(selected.filter(inScopeNe)),planned:selected.length,attempted:0,budgetDeferred:0,budgetInterrupted:0,
-   recovered:0,unchanged:0,failures:{},financialMissing:financial.length,financialSelected:selectFinancial.length,financialAttempted:0,financialRecovered:0,financialUnchanged:0,deferred:eligible.length-dueNe.length+financial.length-dueFinancial.length};
+   recovered:0,unchanged:0,failures:{},financialMissing:financial.length,financialSelected:selectFinancial.length,
+   financialTargetCoverage:financialPlan?.report||null,financialContractualSelected:selectedContractual.length,financialGeneralSelected:selectFinancial.length-selectedContractual.length,financialAttempted:0,financialRecovered:0,financialUnchanged:0,deferred:eligible.length-dueNe.length+financial.length-dueFinancial.length};
  if(!dryRun&&!selected.length&&(missing.length||financial.length))output.status='no_eligible';
  if(dryRun||!selected.length)return output;
  if(!token||typeof token!=='string')throw Error('CGU_API_KEY ausente');
