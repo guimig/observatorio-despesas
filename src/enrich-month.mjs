@@ -217,8 +217,12 @@ export function prioritizeRelatedImpacts(base,months,{slot=0,state={},now=new Da
    const recheck=doc.phase===2?doc.liquidationLinksChecked===true:doc.paymentLinksChecked===true;
    const last=state[detailKey(month,from,kind)];
    if(recent(last,7)||recentImpactAttempt(month,from,kind,state,now))continue;
-   if(!wanted.has(from))wanted.set(from,{kind,id:from,month:month.month,recheck,missing:new Set(),contract:false});
+   if(!wanted.has(from))wanted.set(from,{kind,id:from,month:month.month,recheck,missing:new Set(),contract:false,individual:false});
    const task=wanted.get(from);task.missing.add(ne);task.contract ||= contractNe.has(ne);
+   // R23: fase provisória com consulta individual e pista explícita de NE unívoca.
+   // O checkpoint é da fase/dia, não prova de proveniência individual de cada documento.
+   task.individual ||= !recheck&&docs.get(ne)?.length===1&&docs.get(ne)[0].doc.phase===1&&
+    (month.coverage||[]).some(c=>c.date===doc.date&&c.phase===doc.phase&&c.complete===false&&c.reason==='consulta_individual');
   }
  }
  const queue=base.filter(t=>{
@@ -239,7 +243,11 @@ export function prioritizeRelatedImpacts(base,months,{slot=0,state={},now=new Da
   // no rodizio geral. Offset usa a cota, nao o tamanho integral do grupo.
   const rotate=xs=>{if(!xs.length)return [];const offset=slot%xs.length;return xs.slice(offset).concat(xs.slice(0,offset));};
   const high=rotate(strong),general=rotate(other),first=high.slice(0,Math.ceil(quota*2/3));
-  const targets=[...first,...general,...high.slice(first.length)];
+  // Dentro da reserva relacional já existente, antecipar até três alvos
+  // desse subgrupo por fase, sem deslocar a reserva contratual ou ampliar quota.
+  const directed=general.filter(t=>t.individual).slice(0,Math.min(3,Math.max(0,quota-first.length)));
+  const directedIds=new Set(directed.map(t=>t.id));
+  const targets=[...first,...directed,...general.filter(t=>!directedIds.has(t.id)),...high.slice(first.length)];
   const chosen=targets.slice(0,quota);
   for(const t of chosen){
    let at=queue.findIndex(x=>x.kind===kind&&x.id===t.id);
@@ -250,12 +258,42 @@ export function prioritizeRelatedImpacts(base,months,{slot=0,state={},now=new Da
   }
  }
  // Mantem tipos intercalados; no maximo uma vaga ociosa por fase.
- return {tasks:roundRobin(['items','itemHistory','payment','liquidation'].map(k=>[...selected.map(({missing,contract,...t})=>t),...queue].filter(t=>t.kind===k)),queue.length+selected.length),selected:selected.length,contractPriority:selected.filter(t=>t.contract).length,paymentPriority:selected.filter(t=>t.kind==='payment').length,contractPendingDocuments:[...wanted.values()].filter(t=>t.contract).length,contractPendingPaymentPairs:[...wanted.values()].filter(t=>t.kind==='payment').reduce((n,t)=>n+[...t.missing].filter(ne=>contractNe.has(ne)).length,0),
- protectedIds:selected.map(t=>t.id)};
+ return {tasks:roundRobin(['items','itemHistory','payment','liquidation'].map(k=>[...selected.map(({missing,contract,individual,...t})=>t),...queue].filter(t=>t.kind===k)),queue.length+selected.length),selected:selected.length,contractPriority:selected.filter(t=>t.contract).length,paymentPriority:selected.filter(t=>t.kind==='payment').length,contractPendingDocuments:[...wanted.values()].filter(t=>t.contract).length,contractPendingPaymentPairs:[...wanted.values()].filter(t=>t.kind==='payment').reduce((n,t)=>n+[...t.missing].filter(ne=>contractNe.has(ne)).length,0),
+ protectedIds:selected.map(t=>t.id),individualCandidateIds:[...wanted.values()].filter(t=>t.individual).map(t=>t.id),
+ individualPriorityIds:selected.filter(t=>t.individual).map(t=>t.id)};
 }
 /** Reserva global para recuperar componentes de RAP, sem ampliar filas ou
  * substituir vínculos documentais explicitamente priorizados. Primeiro os
  * pares legados sem qualquer componente; os parciais seguem revisão normal. */
+/** R23: a mesma coorte elegível é confrontada com a fila final e o acervo
+ * relido. Consulta encerrada vazia não equivale a vínculo financeiro.
+ * Nenhuma identidade é devolvida ao log. O prefixo é de tarefas, não HTTP. */
+export function summarizeIndividualImpactProgress(plan,tasks,months){
+ const candidates=new Set(plan.individualCandidateIds||[]),priority=new Set(plan.individualPriorityIds||[]);
+ const final=new Set(tasks.filter(t=>['payment','liquidation'].includes(t.kind)).map(t=>t.id));
+ const prefix=new Set(tasks.slice(0,120).filter(t=>['payment','liquidation'].includes(t.kind)).map(t=>t.id));
+ const owners=new Map(),impacts=new Set();
+ for(const m of months){
+  for(const d of m.documents)if(candidates.has(d.id)){
+   const rows=owners.get(d.id)||[];rows.push(d);owners.set(d.id,rows);
+  }
+  for(const r of m.relations)if(candidates.has(r.from)&&Number.isSafeInteger(r.cents))impacts.add(r.from);
+ }
+ const state={pending:0,checkedWithImpacts:0,checkedEmpty:0,missing:0,ambiguous:0};
+ for(const id of candidates){
+  const rows=owners.get(id)||[];
+  if(!rows.length){state.missing++;continue;}
+  if(rows.length!==1||![2,3].includes(rows[0].phase)){state.ambiguous++;continue;}
+  const d=rows[0],checked=d.phase===2?d.liquidationLinksChecked===true:d.paymentLinksChecked===true;
+  state[!checked?'pending':impacts.has(id)?'checkedWithImpacts':'checkedEmpty']++;
+ }
+ return {eligible:candidates.size,prioritized:priority.size,
+  planned:[...candidates].filter(id=>final.has(id)).length,
+  inFirst120:[...candidates].filter(id=>prefix.has(id)).length,
+  priorityNotPreserved:[...priority].filter(id=>!final.has(id)).length,
+  states:state,accountingReconciled:false};
+}
+
 export function prioritizeRapComponentRecovery(base,months,{state={},now=new Date(),slot=0,protectedIds=[],totalMonths=months.length,rapTrajectories=null}={}){
  const owners=new Map(),candidates=[],pendingByDoc=new Map();
  const trajectories=rapTrajectories??buildRapTrajectories(months,{today:currentDateInBrazil(now),totalMonths});
@@ -750,6 +788,7 @@ async function main(){
     enabled:paymentRecoveryEnabled,maxLiquidations:args.maxLiquidations,protectedIds:impactPlan.protectedIds,allowExtremeShift:paymentRecoveryEnabled
   });
   console.log('Prioridade do passivo de pagamentos (somente contagens; prefixo de tarefas, nao previsao de chamadas): '+JSON.stringify(paymentPriority));
+   console.log('R23: plano de impactos de fases com consulta individual (somente contagens): '+JSON.stringify(summarizeIndividualImpactProgress(impactPlan,tasks,months)));
   console.log('Plano de conciliacao NE (somente contagens): '+JSON.stringify({
     identities:beforeChronology.identities,beforeCutoffIdentities:beforeChronology.beforeCutoffIdentities,reconciled:beforeChronology.reconciled,
     pending:beforeChronology.pending,pendingReasons:beforeChronology.pendingReasons,...chronologyPlan
@@ -903,6 +942,7 @@ async function main(){
   const validated=await validatePublishedData(root);
   const comparedMonths=selected?validated.months.filter(m=>m.month===selected):validated.months;
   const afterImpacts=summarizeImpactBacklog(comparedMonths);
+  console.log('R23: resultado de impactos da mesma coorte (somente contagens): '+JSON.stringify(summarizeIndividualImpactProgress(impactPlan,tasks,comparedMonths)));
   console.log('Resultado do passivo de impactos CGU (somente contagens): '+JSON.stringify({before:beforeImpacts,after:afterImpacts,
     pendingDelta:Object.fromEntries(Object.keys(beforeImpacts).map(k=>[k,afterImpacts[k].pending-beforeImpacts[k].pending])),
     phases:Object.fromEntries(['payment','liquidation'].map(k=>[k,phaseResults[k]||{}]))}));
