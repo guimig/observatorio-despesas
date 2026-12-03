@@ -150,6 +150,37 @@ export async function scanComprasArp(ata,notice,{fetcher=requestPublicJSON,maxPa
   return {ok:false,reason:'item_count_conflict',rows:matching.length};
  return {ok:true,data:{control:urls.id,number,manager:urls.manager,items},rows:matching.length};
 }
+/** R42: rota direta homologada por sondagem R41; mesmos criterios
+ * de identidade e completude, sem fallback na mesma vaga de coleta. */
+export async function scanComprasArpById(ata,notice,{fetcher=requestPublicJSON}={}){
+ const {id}=comprasAtaUrls(ata,notice);
+ const seen=new Set();
+ const adapter=async ordinaryUrl=>{
+  const p=new URL(ordinaryUrl).pathname;
+  const kind=p.endsWith('/1_consultarARP')?'header':p.endsWith('/2_consultarARPItem')?'items':null;
+  if(!kind||seen.has(kind))throw Error('Limite de consultas diretas ARP');
+  seen.add(kind);
+  const body=await fetcher(query(kind==='header'?'1.1_consultarARP_Id':'2.1_consultarARPItem_Id',{numeroControlePncpAta:id}));
+  const rows=body?.resultado??body?.data??body?.dados;
+  if(!Array.isArray(rows))throw paginationFailure('pagination_invalid_envelope');
+  if(rows.length>100)throw paginationFailure('page_limit');
+  if(rows.some(r=>r?.numeroControlePncpAta!==id))throw Error('Identidade de controle direto ARP divergente');
+  return body;
+ };
+ return scanComprasArp(ata,notice,{fetcher:adapter,maxPages:1});
+}
+/** A reserva utiliza somente tarefas do lote ordinario ainda sem itens.
+ * Uma tentativa direta por ata em 30 dias; demais vagas seguem a rota usual. */
+export const arpDirectAttemptKey=ata=>stateKey(['arp-compras-direct-v1',ata.id]);
+export function planArpDirectIds(plan,details,{priorityIds=new Set(),state={},now=new Date()}={}){
+ const known=new Set(details.filter(d=>Object.hasOwn(d,'compras')).map(d=>d.ataId));
+ const today=now.toISOString().slice(0,10),limit=Math.min(2,Math.floor(plan.length/3));
+ return new Set(plan.filter(a=>{
+  if(!priorityIds.has(a.id)||known.has(a.id))return false;
+  const last=state[arpDirectAttemptKey(a)];
+  return !(validDay(last)&&last<=today&&now.getTime()-Date.parse(last+'T00:00:00Z')<30*86400000);
+ }).slice(0,limit).map(a=>a.id));
+}
 /** Sondagem conservadora: os endpoints de saldo/unidade nao devolvem o controle PNCP.
  * Exigir numero de ata com exercicio. Nao persistir respostas nem afirmar saldo por nome.
  */
@@ -355,6 +386,7 @@ export function arpFailureCategory(e){
  const checks=[
   [/Paginacao divergente/,'pagination_conflict'],[/Pagina vazia|Contagem excedente|Lista incompleta|incompleta/,'incomplete_response'],
   [/Limite de paginas/,'page_limit'],[/identidade oficial/,'instrument_identity_conflict'],
+  [/Identidade de controle direto ARP/,'direct_identity_conflict'],
   [/Instrumento duplicado/,'duplicate_instrument'],[/Item sem identidade/,'item_supplier_missing'],
   [/Item sem dados/,'item_data_missing'],[/Itens duplicados/,'duplicate_item'],
   [/Faltam parametros/,'missing_query_parameters'],[/ausente/,'previous_evidence_conflict'],
