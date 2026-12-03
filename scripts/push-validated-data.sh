@@ -8,8 +8,15 @@ if ! git diff --quiet || ! git diff --cached --quiet || [[ -n "$(git ls-files --
   exit 1
 fi
 for attempt in 1 2 3; do
-  # Validar tambem a primeira tentativa e repetir depois de cada rebase.
+  # Validar o candidato efetivo, inclusive na primeira tentativa e apos rebase.
   node "$(dirname "${BASH_SOURCE[0]}")/../src/check-data-regression.mjs" HEAD^ HEAD
+  npm test
+  npm run check:data
+  # Testes e verificadores nao devem modificar o candidato validado.
+  if ! git diff --quiet || ! git diff --cached --quiet || [[ -n "$(git ls-files --others --exclude-standard -- data/)" ]]; then
+    echo 'Validacao modificou arquivos; push bloqueado.' >&2
+    exit 1
+  fi
   if git push origin HEAD:main; then exit 0; fi
   base=$(git rev-parse HEAD^)
   git fetch --depth=1 origin main
@@ -32,7 +39,5 @@ for attempt in 1 2 3; do
     git rebase --abort || true
     exit 1
   fi
-  npm test
-  npm run check:data
 done
 exit 1
