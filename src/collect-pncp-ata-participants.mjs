@@ -1,7 +1,7 @@
 /** Coleta limitada: somente evidencias institucionais de participacao em ARPs. */
 import {readFile,writeFile,rename,unlink} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
-import {scanParticipants} from './pncp-ata-participants.mjs';
+import {scanParticipants,CANDIDATE_RULE_VERSION} from './pncp-ata-participants.mjs';
 import {assertPublicSafe} from './privacy.mjs';
 import {validateArpDetails} from './arp-details.mjs';
 import {inScopePurchaseId} from './collection-scope.mjs';
@@ -20,7 +20,8 @@ export function validateParticipants(value){
     !/^20\d{2}-\d{2}-\d{2}$/.test(c.checkedAt)||
     !Array.isArray(c.campusRoles)||c.campusRoles.some(x=>![1,2,3].includes(x))||
     (c.candidateRoles!==undefined&&(!Array.isArray(c.candidateRoles)||c.candidateRoles.some(x=>![1,2,3].includes(x))||new Set(c.candidateRoles).size!==c.candidateRoles.length))||
-    Object.keys(c).some(k=>!['ataId','checkedAt','campusRoles','candidateRoles'].includes(k))||
+    (c.candidateRuleVersion!==undefined&&(c.candidateRuleVersion!==CANDIDATE_RULE_VERSION||!Array.isArray(c.candidateRoles)))||
+    Object.keys(c).some(k=>!['ataId','checkedAt','campusRoles','candidateRoles','candidateRuleVersion'].includes(k))||
     ids.has(c.ataId))throw Error('Evidencia ARP invalida');
   ids.add(c.ataId);
  }
@@ -35,8 +36,10 @@ export function validateParticipantReferences(value,atas){
  if(value.details!==undefined)validateArpDetails(value.details,atas);
  return value;
 }
-export const participationKey=check=>stateKey(['arp-participation-v1',check.ataId,[...check.campusRoles].sort((a,b)=>a-b),check.candidateRoles||null]);
-export function mergeParticipantCheck(old,ataId,roles,today,{operational=false,candidates}={}){
+export const participationKey=check=>stateKey(['arp-participation-v1',check.ataId,[...check.campusRoles].sort((a,b)=>a-b),check.candidateRoles||null,...(check.candidateRuleVersion===undefined?[]:[check.candidateRuleVersion])]);
+export function mergeParticipantCheck(old,ataId,roles,today,{operational=false,candidates,candidateRuleVersion}={}){
+ if(candidateRuleVersion!==undefined&&(candidateRuleVersion!==CANDIDATE_RULE_VERSION||!Array.isArray(candidates)))throw Error('Versao de candidatura invalida');
+ if(old?.candidateRuleVersion!==undefined&&candidateRuleVersion!==old.candidateRuleVersion)throw Error('Reconsulta sem criterio vigente');
  const campusRoles=[...new Set(roles)].sort((a,b)=>a-b);
  const candidateRoles=candidates===undefined?old?.candidateRoles:[...new Set(candidates)].sort((a,b)=>a-b);
  // Ausência em uma reconsulta não comprova alteração da participação.
@@ -45,8 +48,8 @@ export function mergeParticipantCheck(old,ataId,roles,today,{operational=false,c
  if(old?.campusRoles.some(role=>!campusRoles.includes(role))||
     old?.candidateRoles?.some(role=>!candidateRoles?.includes(role)&&!campusRoles.includes(role)))
   throw Object.assign(Error('Papel ARP previamente observado ausente'),{code:'ARP_ROLE_CONFLICT'});
- if(operational&&old&&JSON.stringify([...old.campusRoles].sort((a,b)=>a-b))===JSON.stringify(campusRoles)&&JSON.stringify(old.candidateRoles)===JSON.stringify(candidateRoles))return old;
- return {ataId,checkedAt:today,campusRoles,...(candidateRoles!==undefined?{candidateRoles}:{})};
+ if(operational&&old&&JSON.stringify([...old.campusRoles].sort((a,b)=>a-b))===JSON.stringify(campusRoles)&&JSON.stringify(old.candidateRoles)===JSON.stringify(candidateRoles)&&old.candidateRuleVersion===candidateRuleVersion)return old;
+ return {ataId,checkedAt:today,campusRoles,...(candidateRoles!==undefined?{candidateRoles}:{}),...(candidateRuleVersion!==undefined?{candidateRuleVersion}:{})};
 }
 /** Referencia integral e ata catalogada; nao presume papel do Campus. */
 export function referencedAtaIds(atas,contracts){
@@ -96,9 +99,13 @@ export function planParticipants(atas,checks,now=new Date(),limit=12,state={},op
  // R34: pequena reserva na porcao geral para completar a evidencia legada.
  // Nao antecipa revisao, nao reduz a reserva R31 e nao altera o limite total.
  const legacy=new Set(checks.filter(c=>!Array.isArray(c.candidateRoles)).map(c=>c.ataId));
- const upgrade=diverseParticipants(eligible.filter(a=>priorityIds.has(a.id)&&legacy.has(a.id)&&!reserved.has(a.id)),
-  last,Math.min(Math.floor(limit/6),limit-priority.length),slot);
+ const revisionLimit=Math.min(Math.floor(limit/6),limit-priority.length);
+ const upgrade=diverseParticipants(eligible.filter(a=>priorityIds.has(a.id)&&legacy.has(a.id)&&!reserved.has(a.id)),last,revisionLimit,slot);
  for(const a of upgrade)reserved.add(a.id);
+ // R37: vagas nao utilizadas da mesma reserva, sem mudar intervalo ou cota.
+ const outdated=new Set(checks.filter(c=>Array.isArray(c.candidateRoles)&&c.candidateRuleVersion!==CANDIDATE_RULE_VERSION).map(c=>c.ataId));
+ const revised=diverseParticipants(eligible.filter(a=>priorityIds.has(a.id)&&outdated.has(a.id)&&!reserved.has(a.id)),last,revisionLimit-upgrade.length,slot);
+ for(const a of revised){reserved.add(a.id);upgrade.push(a);}
  return [...priority,...upgrade,...diverseParticipants(eligible.filter(a=>!reserved.has(a.id)),last,limit-priority.length-upgrade.length)];
 }
 /** Contagens da mesma coorte canônica, antes/depois; sem IDs ou papéis inferidos. */
@@ -146,6 +153,27 @@ export function summarizeLegacyParticipation({atas,contracts,beforeChecks,afterC
  return report;
 }
 
+/** R37: coorte de consultas anteriores a regra atual; nao altera elegibilidade. */
+export function summarizeCandidateRuleCoverage({atas,contracts,beforeChecks,afterChecks=beforeChecks,plan=[],now=new Date(),state={}}){
+ const refs=referencedAtaIds(atas,contracts);
+ const old=beforeChecks.filter(c=>refs.has(c.ataId)&&c.candidateRuleVersion!==CANDIDATE_RULE_VERSION);
+ const oldIds=new Set(old.map(c=>c.ataId)),selected=new Set(plan.map(a=>a.id));
+ const {eligible}=participantEligible(atas,beforeChecks,now,state);
+ const due=new Set(eligible.map(a=>a.id)),after=new Map(afterChecks.map(c=>[c.ataId,c]));
+ const migrated=old.filter(c=>after.get(c.ataId)?.candidateRuleVersion===CANDIDATE_RULE_VERSION);
+ const beforeCurrent=beforeChecks.filter(c=>refs.has(c.ataId)&&c.candidateRuleVersion===CANDIDATE_RULE_VERSION).length;
+ const afterCurrent=afterChecks.filter(c=>refs.has(c.ataId)&&c.candidateRuleVersion===CANDIDATE_RULE_VERSION).length;
+ const newCurrent=afterChecks.filter(c=>refs.has(c.ataId)&&!oldIds.has(c.ataId)&&!beforeChecks.some(b=>b.ataId===c.ataId)&&c.candidateRuleVersion===CANDIDATE_RULE_VERSION).length;
+ const report={ruleVersion:CANDIDATE_RULE_VERSION,referenced:refs.size,previousRuleBefore:old.length,
+  eligiblePrevious:old.filter(c=>due.has(c.ataId)).length,selectedPrevious:old.filter(c=>selected.has(c.ataId)).length,
+  migratedPrevious:migrated.length,migratedSelected:migrated.filter(c=>selected.has(c.ataId)).length,
+  previousRuleAfter:old.length-migrated.length,currentBefore:beforeCurrent,currentAfter:afterCurrent,newCurrent};
+ if(report.selectedPrevious>report.eligiblePrevious||report.migratedSelected>report.selectedPrevious||
+  report.currentAfter!==report.currentBefore+report.migratedPrevious+report.newCurrent)
+  throw Error('Conservacao da coorte de criterio ARP divergente');
+ return report;
+}
+
 async function main(){
  const atas=JSON.parse(await readFile('data/procurement/atas.json','utf8')).atas;
  let data;try{data=validateParticipants(JSON.parse(await readFile(path,'utf8')))}
@@ -164,6 +192,7 @@ async function main(){
  console.log('Participacao ARP: '+JSON.stringify({atas:atas.length,checked:data.checks.length,planned:plan.length}));
  console.log('R31: plano de participacao em atas referenciadas (somente contagens): '+JSON.stringify(summarizeReferencedParticipation({atas,contracts,beforeChecks,plan,now:planNow,state:beforeState})));
  console.log('R34: plano de revisao da candidatura legada (somente contagens): '+JSON.stringify(summarizeLegacyParticipation({atas,contracts,beforeChecks,plan,now:planNow,state:beforeState})));
+ console.log('R37: plano de criterio candidato (somente contagens): '+JSON.stringify(summarizeCandidateRuleCoverage({atas,contracts,beforeChecks,plan,now:planNow,state:beforeState})));
  if(process.argv.includes('--dry-run'))return;
  let success=0,failed=0,confirmed=0,candidate=0,attempted=0,stopReason=null;
  const shapeTotals={},failureReasons={};
@@ -172,7 +201,7 @@ async function main(){
   attempted++;
   try{
    const result=await scanParticipants(ata);
-   const old=byId.get(ata.id),next=mergeParticipantCheck(old,ata.id,result.campusRoles,now,{operational:Boolean(statePath),candidates:result.candidateRoles});
+   const old=byId.get(ata.id),next=mergeParticipantCheck(old,ata.id,result.campusRoles,now,{operational:Boolean(statePath),candidates:result.candidateRoles,candidateRuleVersion:result.candidateRuleVersion});
    if(next!==old){
     data.checks=data.checks.filter(c=>c.ataId!==ata.id);data.checks.push(next);byId.set(ata.id,next);material++;
    }
@@ -201,6 +230,7 @@ async function main(){
  console.log('R31: execucao de participacao (somente contagens): '+JSON.stringify({planned:plan.length,attempted,failed,deferred:plan.length-attempted,stopReason,failureReasons}));
  console.log('R31: resultado de participacao em atas referenciadas (somente contagens): '+JSON.stringify(summarizeReferencedParticipation({atas,contracts,beforeChecks,afterChecks:data.checks,plan,now:planNow,state:beforeState})));
  console.log('R34: resultado de revisao da candidatura legada (somente contagens): '+JSON.stringify(summarizeLegacyParticipation({atas,contracts,beforeChecks,afterChecks:data.checks,plan,now:planNow,state:beforeState})));
+ console.log('R37: resultado de criterio candidato (somente contagens): '+JSON.stringify(summarizeCandidateRuleCoverage({atas,contracts,beforeChecks,afterChecks:data.checks,plan,now:planNow,state:beforeState})));
 }
 if(process.argv[1]===fileURLToPath(import.meta.url))
  main().catch(()=>{console.error('Coleta de participacao ARP interrompida; verificar dados e etapa.');process.exitCode=1});
