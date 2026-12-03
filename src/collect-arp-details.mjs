@@ -2,20 +2,22 @@
 import {readFile,writeFile,rename,unlink} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {readOperationalState,saveOperationalState} from './operational-state.mjs';
-import {validateParticipantReferences} from './collect-pncp-ata-participants.mjs';
-import {applyArpDetail,planArpDetails,arpKey,scanComprasArp,scanAtaInstruments,inspectArpBalances,planArpUnitProbes,scanArpUnit,applyArpUnit,scanAtaFiles,memoizedArpFetcher,arpFailureCategory,arpRemainingPattern,arpFailureKey} from './arp-details.mjs';
+import {validateParticipantReferences,referencedAtaIds} from './collect-pncp-ata-participants.mjs';
+import {applyArpDetail,planArpDetails,summarizeReferencedArpDetails,comprasAtaUrls,arpKey,scanComprasArp,scanAtaInstruments,inspectArpBalances,planArpUnitProbes,scanArpUnit,applyArpUnit,scanAtaFiles,memoizedArpFetcher,arpFailureCategory,arpRemainingPattern,arpFailureKey} from './arp-details.mjs';
 const path='data/procurement/ata-participants.json';
 async function main(){
  const {atas}=JSON.parse(await readFile('data/procurement/atas.json','utf8'));
  const {notices}=JSON.parse(await readFile('data/procurement/notices.json','utf8'));
  const byNotice=new Map(notices.map(n=>[n.pncpId,n]));
+ const {contracts}=JSON.parse(await readFile('data/procurement/contracts.json','utf8'));
+ const priorityIds=referencedAtaIds(atas,contracts);
  let data;
  try{data=JSON.parse(await readFile(path,'utf8'))}catch(e){if(e.code!=='ENOENT')throw e;data={schema_version:1,checks:[]}}
  validateParticipantReferences(data,atas);
  const details=new Map((data.details||[]).map(d=>[d.ataId,d]));
  const statePath=process.env.ARP_DETAIL_STATE_PATH,state=await readOperationalState(statePath);
  const now=new Date(),today=now.toISOString().slice(0,10);
- const report={compras:{},instruments:{},files:{},units:{},balanceProbe:[],paginationRemaining:{}};
+ const report={compras:{},instruments:{},files:{},units:{},balanceProbe:[],paginationRemaining:{},referenced:{}};
  const comprasFetcher=memoizedArpFetcher();
  const start=Date.now(),count=(kind,reason)=>{const r=report[kind];r[reason]=(r[reason]||0)+1};
  const countFailure=(kind,error)=>{
@@ -29,8 +31,12 @@ async function main(){
  let changed=false,probeCount=0;
  for(const kind of ['compras','instruments','files']){
   const started=Date.now(),budget=kind==='compras'?150000:kind==='instruments'?120000:90000;
-  const eligible=kind==='compras'?atas.filter(a=>a.starts&&byNotice.has(a.procurementId)):atas;
-  const plan=planArpDetails(eligible,[...details.values()],{kind,state,now,limit:kind==='files'?40:10});
+  // Validacao pura do adaptador: nao ocupar vagas com parametros ausentes.
+  const eligible=kind==='compras'?atas.filter(a=>{
+   try{comprasAtaUrls(a,byNotice.get(a.procurementId));return true;}catch{return false;}
+  }):atas;
+  const beforeDetails=[...details.values()],beforeState={...state};
+  const plan=planArpDetails(eligible,beforeDetails,{kind,state,now,limit:kind==='files'?40:10,priorityIds});
   report[kind].planned=plan.length;
   for(const ata of plan){
    if(Date.now()-started>budget){count(kind,'deferred');break}
@@ -49,6 +55,8 @@ async function main(){
     else report.files.links=(report.files.links||0)+result.data.length;
    }catch(e){countFailure(kind,e);state[arpFailureKey(ata,kind)]=today;if([401,403,429].includes(e.status))break}
   }
+  report.referenced[kind]=summarizeReferencedArpDetails({kind,priorityIds,eligibleAtas:eligible,
+   beforeDetails,afterDetails:[...details.values()],plan,state:beforeState,now});
  }
  // Sondagem independente: usa atas ja identificadas, mesmo sem novos itens.
  for(const task of planArpUnitProbes(atas,[...details.values()],{state,now})){

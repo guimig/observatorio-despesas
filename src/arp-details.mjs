@@ -398,24 +398,69 @@ export function applyArpDetail(previous,ata,kind,value){
 }
 export const arpKey=(ata,kind)=>stateKey(['arp-details',kind,ata]);
 export const arpFailureKey=(ata,kind)=>stateKey(['arp-failure',kind,ata.id]);
-export function planArpDetails(atas,details,{kind,state={},now=new Date(),limit=5,slot=Math.floor(now.getTime()/14400000)}={}){
- if(!['compras','instruments','files'].includes(kind)||!pos(limit)||limit>(kind==='files'?50:10))throw Error('Plano invalido');
- const by=new Map(details.map(d=>[d.ataId,d])),today=now.toISOString().slice(0,10),groups=new Map();
- for(const a of atas){
-  if(!inScopePurchaseId(a.procurementId))continue;
+/** R32: a elegibilidade operacional e a reserva usam o mesmo universo. */
+function arpDetailCandidates(atas,details,{kind,state,now}){
+ const by=new Map(details.map(d=>[d.ataId,d])),today=now.toISOString().slice(0,10);
+ const eligible=atas.filter(a=>{
+  if(!inScopePurchaseId(a.procurementId))return false;
   const stamp=state[arpKey(a,kind)],known=Object.hasOwn(by.get(a.id)||{},kind);
-  if(state[arpFailureKey(a,kind)]===today)continue;
-  if(validDay(stamp)&&stamp<=today&&now.getTime()-Date.parse(stamp+'T00:00:00Z')<(known?30:7)*86400000)continue;
+  if(state[arpFailureKey(a,kind)]===today)return false;
+  if(validDay(stamp)&&stamp<=today&&now.getTime()-Date.parse(stamp+'T00:00:00Z')<(known?30:7)*86400000)return false;
+  return true;
+ });
+ return {by,eligible};
+}
+function diverseArpDetails(rows,limit,offset){
+ const groups=new Map();
+ for(const a of rows){
   if(!groups.has(a.procurementId))groups.set(a.procurementId,[]);
   groups.get(a.procurementId).push(a);
  }
- const out=[];
- // Exhaust unqueried records across purchases before routine revalidation. Rotate each four-hour slot.
+ const lists=[...groups.entries()].sort(([a],[b])=>a.localeCompare(b))
+  .map(([,g])=>g.sort((a,b)=>a.sequence-b.sequence));
+ const start=offset%Math.max(1,lists.length),ordered=lists.slice(start).concat(lists.slice(0,start)),out=[];
+ while(out.length<limit&&ordered.some(g=>g.length))
+  for(const g of ordered){if(g.length)out.push(g.shift());if(out.length===limit)break}
+ return out;
+}
+export function planArpDetails(atas,details,{kind,state={},now=new Date(),limit=5,slot=Math.floor(now.getTime()/14400000),priorityIds=new Set()}={}){
+ if(!['compras','instruments','files'].includes(kind)||!pos(limit)||limit>(kind==='files'?50:10))throw Error('Plano invalido');
+ if(!Number.isSafeInteger(slot)||slot<0)throw Error('Rodizio invalido');
+ const {by,eligible}=arpDetailCandidates(atas,details,{kind,state,now});
+ const unknown=a=>!Object.hasOwn(by.get(a.id)||{},kind);
+ // Até um terço para referências integrais ainda sem evidência canônica.
+ // Vagas restantes mantêm a ordem de pendências antes das revisões.
+ const out=diverseArpDetails(eligible.filter(a=>unknown(a)&&priorityIds.has(a.id)),Math.floor(limit/3),slot);
+ const used=new Set(out.map(a=>a.id));
  for(const known of [false,true]){
-  const lists=[...groups.entries()].sort(([a],[b])=>a.localeCompare(b))
-   .map(([,g])=>g.filter(a=>Object.hasOwn(by.get(a.id)||{},kind)===known).sort((a,b)=>a.sequence-b.sequence)).filter(g=>g.length);
-  const offset=(slot*limit)%Math.max(1,lists.length),ordered=lists.slice(offset).concat(lists.slice(0,offset));
-  while(out.length<limit&&ordered.some(g=>g.length))for(const g of ordered){if(g.length)out.push(g.shift());if(out.length===limit)break}
+  const extra=diverseArpDetails(eligible.filter(a=>!used.has(a.id)&&unknown(a)!==known),
+   limit-out.length,slot*limit);
+  out.push(...extra);
+  for(const a of extra)used.add(a.id);
  }
  return out;
+}
+/** Cobertura da mesma coorte, sem IDs no relatório. Listas vazias
+ * são evidência de consulta, não existência positiva de vínculo. */
+export function summarizeReferencedArpDetails({kind,priorityIds,eligibleAtas,beforeDetails,afterDetails=beforeDetails,plan=[],state={},now=new Date()}){
+ const known=rows=>new Set(rows.filter(d=>Object.hasOwn(d,kind)).map(d=>d.ataId));
+ const before=known(beforeDetails),after=known(afterDetails);
+ const pending=new Set([...priorityIds].filter(id=>!before.has(id)));
+ const structural=new Set(eligibleAtas.filter(a=>inScopePurchaseId(a.procurementId)).map(a=>a.id));
+ const {eligible}=arpDetailCandidates(eligibleAtas,beforeDetails,{kind,state,now});
+ const due=new Set(eligible.map(a=>a.id)),selected=new Set(plan.map(a=>a.id));
+ const count=(ids,predicate)=>[...ids].filter(predicate).length;
+ const report={referenced:priorityIds.size,observedBefore:priorityIds.size-pending.size,pendingBefore:pending.size,
+  blockedPrerequisites:count(pending,id=>!structural.has(id)),
+  deferredOperational:count(pending,id=>structural.has(id)&&!due.has(id)),
+  eligiblePending:count(pending,id=>due.has(id)),
+  selectedPending:count(pending,id=>selected.has(id)),
+  newlyObserved:count(pending,id=>after.has(id)),
+  newlyObservedSelected:count(pending,id=>selected.has(id)&&after.has(id)),
+  observedAfter:count(priorityIds,id=>after.has(id)),pendingAfter:count(priorityIds,id=>!after.has(id))};
+ if(report.pendingBefore!==report.blockedPrerequisites+report.deferredOperational+report.eligiblePending||
+  report.selectedPending>report.eligiblePending||report.observedAfter!==report.observedBefore+report.newlyObserved||
+  report.pendingBefore!==report.pendingAfter+report.newlyObserved)
+  throw Error('Conservacao da coorte de detalhes ARP divergente');
+ return report;
 }

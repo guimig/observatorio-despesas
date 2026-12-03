@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {officialAtaId,comprasAtaUrls,scanComprasArp,scanAtaInstruments,inspectArpBalances,applyArpDetail,validateArpDetails,planArpDetails,arpKey,allPages,scanAtaFiles,memoizedArpFetcher,arpFailureCategory,arpRemainingPattern,arpFailureKey} from '../src/arp-details.mjs';
+import {officialAtaId,comprasAtaUrls,scanComprasArp,scanAtaInstruments,inspectArpBalances,applyArpDetail,validateArpDetails,planArpDetails,summarizeReferencedArpDetails,arpKey,allPages,scanAtaFiles,memoizedArpFetcher,arpFailureCategory,arpRemainingPattern,arpFailureKey} from '../src/arp-details.mjs';
 import {HttpFailure,CatalogScanFailure} from '../src/procurement.mjs';
 import {validateParticipantReferences} from '../src/collect-pncp-ata-participants.mjs';
 const purchase='10635424000186-1-000054/2026';
@@ -223,4 +223,38 @@ test('I6.3: normalização não apaga vínculo confirmado nem transforma falha d
  assert.throws(()=>applyArpDetail(previous,ata,'instruments',empty),/Instrumento confirmado ausente/);
  assert.deepEqual(previous.instruments,[{pncpId}]);
  await assert.rejects(scanAtaInstruments(ata,{fetcher:async()=>{throw new HttpFailure(503)}}));
+});
+
+
+test('R32: reserva de ate um terco respeita rodizio, cache, evidencias existentes e tamanho do lote',()=>{
+ const make=(n,seq=1)=>{const p='10635424000186-1-'+String(n).padStart(6,'0')+'/2026';return {id:p+':ata:'+seq,procurementId:p,sequence:seq,starts:'2026-05-21'}};
+ const rows=[...Array.from({length:12},(_,i)=>make(i+1)),make(10,2)];
+ const refs=rows.slice(8),priorityIds=new Set(refs.map(a=>a.id)),now=new Date('2026-12-03T12:00:00Z');
+ const details=[{ataId:refs[0].id,instruments:[]}];
+ const plan=planArpDetails(rows,details,{kind:'instruments',now,limit:6,priorityIds,slot:0});
+ assert.equal(plan.length,6);assert.equal(new Set(plan.map(a=>a.id)).size,6);
+ assert.ok(plan.slice(0,2).every(a=>priorityIds.has(a.id)&&a.id!==refs[0].id));
+ assert.equal(new Set(plan.slice(0,2).map(a=>a.procurementId)).size,2);
+ assert.equal(plan.filter(a=>priorityIds.has(a.id)).length,2);
+ const rotated=planArpDetails(rows,details,{kind:'instruments',now,limit:6,priorityIds,slot:1});
+ assert.notDeepEqual(rotated.slice(0,2),plan.slice(0,2));
+ const cooled=planArpDetails(rows,details,{kind:'instruments',now,limit:6,priorityIds,slot:0,
+  state:{[arpFailureKey(plan[0],'instruments')]:'2026-12-03'}});
+ assert.ok(!cooled.some(a=>a.id===plan[0].id));
+ assert.equal(cooled.length,6);
+ const noReserve=planArpDetails(rows,details,{kind:'instruments',now,limit:1,priorityIds,slot:0});
+ assert.deepEqual(noReserve,planArpDetails(rows,details,{kind:'instruments',now,limit:1,slot:0}));
+});
+test('R32: coorte distingue parametros ausentes, cache, listas vazias e novos detalhes',()=>{
+ const make=n=>{const p='10635424000186-1-'+String(n).padStart(6,'0')+'/2026';return {id:p+':ata:1',procurementId:p,sequence:1}};
+ const [a,b,c,d,e]=[1,2,3,4,5].map(make),priorityIds=new Set([a,b,c,d,e].map(x=>x.id));
+ const now=new Date('2026-12-03T12:00:00Z'),beforeDetails=[{ataId:a.id,files:[]}];
+ const eligibleAtas=[a,b,c,d],state={[arpFailureKey(c,'files')]:'2026-12-03'};
+ const plan=planArpDetails(eligibleAtas,beforeDetails,{kind:'files',now,state,limit:3,priorityIds,slot:0});
+ const afterDetails=[...beforeDetails,{ataId:b.id,files:[]}];
+ const r=summarizeReferencedArpDetails({kind:'files',priorityIds,eligibleAtas,beforeDetails,afterDetails,plan,state,now});
+ assert.deepEqual(r,{referenced:5,observedBefore:1,pendingBefore:4,blockedPrerequisites:1,deferredOperational:1,
+  eligiblePending:2,selectedPending:2,newlyObserved:1,newlyObservedSelected:1,observedAfter:2,pendingAfter:3});
+ assert.ok(!JSON.stringify(r).includes(b.id));
+ assert.throws(()=>summarizeReferencedArpDetails({kind:'files',priorityIds,eligibleAtas,beforeDetails,afterDetails:[],plan,state,now}),/Conservacao/);
 });
