@@ -253,3 +253,13 @@ test('R37: reserva compartilha vagas restantes sem antecipar revisoes nem retira
  assert.deepEqual(r,{ruleVersion:2,referenced:20,previousRuleBefore:3,eligiblePrevious:2,selectedPrevious:2,migratedPrevious:1,migratedSelected:1,previousRuleAfter:2,currentBefore:1,currentAfter:3,newCurrent:1});
  assert.ok(!JSON.stringify(r).includes(previous.id));
 });
+
+import {describeAtaParticipation} from '../assets/procurement-evidence-coverage.js';
+test('R37: interface distingue evidência candidata, critério anterior e ausência não demonstrada',()=>{
+ assert.match(describeAtaParticipation(undefined),/pendente/);
+ assert.match(describeAtaParticipation({campusRoles:[],candidateRoles:[]}),/critério anterior/);
+ assert.match(describeAtaParticipation({campusRoles:[],candidateRoles:[2]}),/CNPJ do campus localizado pelo critério anterior/);
+ assert.match(describeAtaParticipation({campusRoles:[],candidateRoles:[2],candidateRuleVersion:2}),/Correspondência cadastral candidata.*não confirmado/);
+ assert.match(describeAtaParticipation({campusRoles:[],candidateRoles:[],candidateRuleVersion:2}),/não prova ausência/);
+ assert.match(describeAtaParticipation({campusRoles:[2],candidateRoles:[],candidateRuleVersion:2}),/Papel confirmado na fonte/);
+});
