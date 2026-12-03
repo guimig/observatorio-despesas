@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {ataUrl,normalizeAta,scanAtas} from '../src/pncp-atas.mjs';
 import {mergeAtas,emptyAtas,validateAtas} from '../src/pncp-atas-store.mjs';
-import {planAtas,summarizeAtaCollection} from '../src/collect-pncp-atas.mjs';
+import {planAtas,summarizeAtaCollection,prioritizeMissingAtas,runAtaCollection,summarizeAtaRecoveryProgress} from '../src/collect-pncp-atas.mjs';
+import {HttpFailure} from '../src/procurement.mjs';
 const id='10635424000186-1-000001/2026';
 const notice={pncpId:id,srp:true,published:'2026-11-10'};
 test('ata vinculada ao ID oficial da compra, sem NE inferida',async()=>{
@@ -92,4 +93,56 @@ test('B2: armazenamento de atas não aceita desaparecimento nem substituição d
  const cancelled={...first,cancelled:true,cancelledAt:'2026-11-30'};
  const next=mergeAtas(original,[{procurementId:id,atas:[cancelled,second,third]}],new Date('2026-12-02'));
  assert.equal(next.atas.length,3);assert.equal(next.atas[0].cancelled,true);
+});
+
+
+test('R30: fila ordinaria e dirigida nao consultam atas fora do recorte ou do orgao autorizado',()=>{
+ const earlier={...notice,pncpId:id.replace('2026','2023')};
+ const external={...notice,pncpId:id.replace('10635424000186','12345678000190')};
+ const campus={...notice,pncpId:id.replace('10635424000186','10635424000348')};
+ const malformed={...notice,pncpId:'invalid/2026'};
+ const all=[notice,earlier,external,campus,malformed],now=new Date('2026-12-03T12:00:00Z');
+ const ordinary=planAtas(all,[],now,24);
+ assert.deepEqual(ordinary,[notice]);
+ const contracts=all.map(n=>({ataControl:n.pncpId+'-000001'}));
+ assert.deepEqual(prioritizeMissingAtas(all,all,[],contracts,24).plan,[notice]);
+});
+test('R30: restricao global conserva sucessos e distingue ata parcialmente recuperada de adiada',async()=>{
+ const make=n=>({...notice,pncpId:id.replace('000001',String(n).padStart(6,'0'))});
+ const a=make(1),b=make(2),c=make(3),plan=[a,b,c];
+ const missing=new Map([[a.pncpId,new Set([a.pncpId+':ata:1',a.pncpId+':ata:2'])],
+  [b.pncpId,new Set([b.pncpId+':ata:1'])],[c.pncpId,new Set([c.pncpId+':ata:1'])]]);
+ for(const status of [401,403,429]){
+  const calls=[];
+  const r=await runAtaCollection(plan,{previousAtas:[],missing,scan:async n=>{
+   calls.push(n.pncpId);
+   if(n===a)return [normalizeAta({sequencialAta:1},a.pncpId)];
+   throw new HttpFailure(status);
+  }});
+  assert.deepEqual(calls,[a.pncpId,b.pncpId]);assert.equal(r.attempted,2);
+  assert.equal(r.failed,1);assert.equal(r.deferred,1);assert.equal(r.stopReason,'http_'+status);
+  assert.deepEqual(r.failureReasons,{['http_'+status]:1});
+  const persisted=mergeAtas(emptyAtas(),r.results,new Date('2026-12-03'));
+  const report=summarizeAtaRecoveryProgress(plan,missing,r.attempted,persisted.atas);
+  assert.deepEqual(report,{targetedPurchases:3,targetedReferences:4,attemptedTargetedPurchases:2,attemptedReferences:3,
+   recoveredReferences:1,unresolvedAttemptedReferences:2,deferredTargetedPurchases:1,deferredReferences:1,
+   fullyRecoveredPurchases:0,partiallyRecoveredPurchases:1,unresolvedPurchases:1});
+  assert.ok(!JSON.stringify(report).includes(a.pncpId));
+ }
+});
+test('R30: rejeita omissao de ata anterior e retorno sem referencia esperada; timeout nao vira HTTP 0',async()=>{
+ const make=n=>({...notice,pncpId:id.replace('000001',String(n).padStart(6,'0'))});
+ const a=make(1),b=make(2),c=make(3),d=make(4);
+ const previous=normalizeAta({sequencialAta:1},a.pncpId);
+ const missing=new Map([[b.pncpId,new Set([b.pncpId+':ata:1'])],[d.pncpId,new Set([d.pncpId+':ata:1'])]]);
+ const r=await runAtaCollection([a,b,c,d],{previousAtas:[previous],missing,scan:async n=>{
+  if(n===a||n===b)return [normalizeAta({sequencialAta:2},n.pncpId)];
+  if(n===c)throw new HttpFailure(0,'timeout_or_abort');
+  return [normalizeAta({sequencialAta:1},d.pncpId)];
+ }});
+ assert.equal(r.attempted,4);assert.equal(r.failed,3);assert.equal(r.results.length,1);
+ assert.equal(r.stopReason,null);assert.deepEqual(r.failureReasons,{previous_ata_omitted:1,referenced_ata_not_returned:1,timeout_or_abort:1});
+ const report=summarizeAtaRecoveryProgress([a,b,c,d],missing,4,[previous,...r.results[0].atas]);
+ assert.equal(report.recoveredReferences,1);assert.equal(report.unresolvedAttemptedReferences,1);
+ assert.equal(report.fullyRecoveredPurchases,1);assert.equal(report.unresolvedPurchases,1);
 });
