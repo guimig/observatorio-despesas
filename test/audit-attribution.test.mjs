@@ -58,3 +58,35 @@ test('AUD-05: vinculo contrato-licitacao requer ID PNCP explicitamente informado
  assert.deepEqual(normalizeContractPurchaseLink({numeroControlePNCP:id},id),{status:'not_reported'});
  assert.throws(()=>normalizeContractPurchaseLink({numeroControlePNCP:id,numeroControlePncpCompra:'invalido'},id));
 });
+
+import {auditAttribution,formatAttributionSummary} from '../src/audit-attribution.mjs';
+test('R36: AUD-05 incorpora cobertura ARP sem inferir papel do campus',()=>{
+ const p='10635424000186-1-000001/2025';
+ const a={id:p+':ata:1',procurementId:p,sequence:1};
+ const b={id:p+':ata:2',procurementId:p,sequence:2};
+ const r=auditAttribution({contracts:[{ataControl:p+'-000001'}],notices:[],documents:[],atas:[a,b],
+  arpDetails:[{ataId:a.id,instruments:[],files:[{}]}],
+  arpChecks:[{ataId:a.id,campusRoles:[],candidateRoles:[2]},{ataId:b.id,campusRoles:[]}]});
+ assert.equal(r.arpCoverage.all.atas,2);
+ assert.equal(r.arpCoverage.referenced.atas,1);
+ assert.equal(r.arpCoverage.referenced.participation.confirmedRole,0);
+ assert.equal(r.arpCoverage.referenced.participation.candidateOnly,1);
+ assert.equal(r.arpCoverage.other.participation.candidateEvidenceUnavailable,1);
+ assert.equal(r.arpCoverage.referenced.instruments.observedEmpty,1);
+ assert.equal(r.arpCoverage.other.instruments.pending,1);
+ const markdown=formatAttributionSummary({...r,revision:'fixture',monthsExamined:['2025-01']});
+ assert.match(markdown,/Atas catalogadas: 2; referenciadas por instrumentos: 1/);
+ assert.match(markdown,/Referenciadas — participação/);
+ assert.match(markdown,/observedEmpty: 1/);
+ assert.ok(!markdown.includes(p));
+ assert.ok(!markdown.includes('ARPs ainda nao estao inventariadas'));
+});
+test('R36: resumo AUD-05 nao transforma entrada ARP indisponivel em zero',()=>{
+ const r=auditAttribution();
+ assert.equal(Object.hasOwn(r,'arpCoverage'),false);
+ const markdown=formatAttributionSummary({...r,revision:'fixture',monthsExamined:[]});
+ assert.match(markdown,/Cobertura das atas: indisponível/);
+ const unavailable=auditAttribution({atas:[],arpDetails:[]});
+ assert.equal(unavailable.arpCoverage.all.participation,null);
+ assert.match(formatAttributionSummary({...unavailable,revision:'fixture',monthsExamined:[]}),/Total — participação \| indisponível/);
+});
