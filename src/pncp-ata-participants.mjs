@@ -7,10 +7,14 @@ const validRole=new Set([1,2,3]);
 // PNCP identifica unidade administrativa; o codigo nao e necessariamente UG SIAFI.
 // Apenas pares documentados na fonte podem confirmar vinculo institucional.
 export const VERIFIED_CAMPUS_PNCP_UNITS=Object.freeze([]);
+// R35, run 47171888965 (03/12/2026): cadastro atual sob Reitoria,
+// unidade 158459, nome e municipio coincidentes na consulta pontual e lista.
+// Indicio contemporaneo; nao comprova vigencia historica nem autoriza confirmacao.
+export const CANDIDATE_RULE_VERSION=2;
 export function classifyCampusPart(cnpj,unit,role,verifiedUnits=VERIFIED_CAMPUS_PNCP_UNITS){
  if(!validRole.has(role))return 'unknown';
  if(cnpj===CAMPUS_CNPJ&&verifiedUnits.includes(unit))return 'confirmed';
- if(cnpj===CAMPUS_CNPJ)return 'candidate';
+ if(cnpj===CAMPUS_CNPJ||(cnpj===REITORIA_CNPJ&&unit===CAMPUS_UG))return 'candidate';
  return 'not_confirmed';
 }
 const cNPJUnknown=cnpj=>cnpj!==CAMPUS_CNPJ&&cnpj!==REITORIA_CNPJ;
@@ -40,7 +44,7 @@ export function normalizeParticipants(body){
  const candidates=new Set();
  const shape={rows:rows.length,roleObject:0,roleScalar:0,orgaoObject:0,cnpjTop:0,
   unidadeObject:0,unidadeCode:0,unitTop:0,matchedCnpj:0,matchedUnit:0,
-  matchedBoth:0,recognizedRole:0,nonemptyCnpj:0,nonemptyUnit:0,
+  matchedBoth:0,matchedRegistryPair:0,recognizedRole:0,nonemptyCnpj:0,nonemptyUnit:0,
   reitoriaCnpj:0,reitoriaUnit:0,otherCnpj:0,otherUnit:0};
  for(const row of rows){
   const role=Number(row?.tipoParteEnvolvida?.id??row?.tipoParteEnvolvidaId);
@@ -66,15 +70,16 @@ export function normalizeParticipants(body){
   if(cnpj===CAMPUS_CNPJ)shape.matchedCnpj++;
   if(unit===CAMPUS_UG)shape.matchedUnit++;
   if(cnpj===CAMPUS_CNPJ&&unit===CAMPUS_UG)shape.matchedBoth++;
+  if(cnpj===REITORIA_CNPJ&&unit===CAMPUS_UG)shape.matchedRegistryPair++;
   if(validRole.has(role))shape.recognizedRole++;
-  // Evidencia somente quando CNPJ do campus E codigo da unidade coincidem.
+  // Candidatura pelo CNPJ do campus ou par administrativo observado na R35.
   const attribution=classifyCampusPart(cnpj,unit,role);
   if(attribution==='confirmed')roles.add(role);
   if(attribution==='candidate')candidates.add(role);
  }
  return assertPublicSafe({campusRoles:[...roles].sort((a,b)=>a-b),
   candidateRoles:[...candidates].sort((a,b)=>a-b),
-  checkedComplete:true,shape});
+  candidateRuleVersion:CANDIDATE_RULE_VERSION,checkedComplete:true,shape});
 }
 export async function scanParticipants(ata,{fetcher=requestPublicJSON}={}){
  return normalizeParticipants(await fetcher(participantsUrl(ata)));
