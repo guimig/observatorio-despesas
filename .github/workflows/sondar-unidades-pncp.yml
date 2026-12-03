@@ -1,0 +1,29 @@
+name: Sondar cadastro de unidades PNCP - sem atribuir
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/probe-pncp-units.mjs'
+      - '.github/workflows/sondar-unidades-pncp.yml'
+permissions:
+  contents: read
+concurrency:
+  group: observatorio-coleta-pncp
+  queue: max
+jobs:
+  sondagem:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test test/pncp-units-probe.test.mjs
+      - name: Consultar cadastro oficial com limite de quatro GETs
+        run: |
+          set -o pipefail
+          node src/probe-pncp-units.mjs | tee -a "$GITHUB_STEP_SUMMARY"
