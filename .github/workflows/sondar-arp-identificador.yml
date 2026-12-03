@@ -1,0 +1,29 @@
+name: Sondar detalhes ARP por identificador - sem persistir
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/probe-arp-by-id.mjs'
+      - '.github/workflows/sondar-arp-identificador.yml'
+permissions:
+  contents: read
+concurrency:
+  group: observatorio-coleta-pncp
+  queue: max
+jobs:
+  sondagem:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test test/arp-id-probe.test.mjs
+      - name: Sondar identidade e completude sem gravar dados
+        run: |
+          set -o pipefail
+          node src/probe-arp-by-id.mjs | tee -a "$GITHUB_STEP_SUMMARY"
