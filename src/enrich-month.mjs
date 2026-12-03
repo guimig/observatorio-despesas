@@ -217,12 +217,14 @@ export function prioritizeRelatedImpacts(base,months,{slot=0,state={},now=new Da
    const recheck=doc.phase===2?doc.liquidationLinksChecked===true:doc.paymentLinksChecked===true;
    const last=state[detailKey(month,from,kind)];
    if(recent(last,7)||recentImpactAttempt(month,from,kind,state,now))continue;
-   if(!wanted.has(from))wanted.set(from,{kind,id:from,month:month.month,recheck,missing:new Set(),contract:false,individual:false});
+   if(!wanted.has(from))wanted.set(from,{kind,id:from,month:month.month,recheck,missing:new Set(),contract:false,individual:false,individualOrigins:new Set()});
    const task=wanted.get(from);task.missing.add(ne);task.contract ||= contractNe.has(ne);
    // R23: fase provisória com consulta individual e pista explícita de NE unívoca.
    // O checkpoint é da fase/dia, não prova de proveniência individual de cada documento.
-   task.individual ||= !recheck&&docs.get(ne)?.length===1&&docs.get(ne)[0].doc.phase===1&&
-    (month.coverage||[]).some(c=>c.date===doc.date&&c.phase===doc.phase&&c.complete===false&&c.reason==='consulta_individual');
+   if(!recheck&&docs.get(ne)?.length===1&&docs.get(ne)[0].doc.phase===1&&
+    (month.coverage||[]).some(c=>c.date===doc.date&&c.phase===doc.phase&&c.complete===false&&c.reason==='consulta_individual')){
+    task.individual=true;task.individualOrigins.add(ne);
+   }
   }
  }
  const queue=base.filter(t=>{
@@ -258,9 +260,10 @@ export function prioritizeRelatedImpacts(base,months,{slot=0,state={},now=new Da
   }
  }
  // Mantem tipos intercalados; no maximo uma vaga ociosa por fase.
- return {tasks:roundRobin(['items','itemHistory','payment','liquidation'].map(k=>[...selected.map(({missing,contract,individual,...t})=>t),...queue].filter(t=>t.kind===k)),queue.length+selected.length),selected:selected.length,contractPriority:selected.filter(t=>t.contract).length,paymentPriority:selected.filter(t=>t.kind==='payment').length,contractPendingDocuments:[...wanted.values()].filter(t=>t.contract).length,contractPendingPaymentPairs:[...wanted.values()].filter(t=>t.kind==='payment').reduce((n,t)=>n+[...t.missing].filter(ne=>contractNe.has(ne)).length,0),
+ return {tasks:roundRobin(['items','itemHistory','payment','liquidation'].map(k=>[...selected.map(({missing,contract,individual,individualOrigins,...t})=>t),...queue].filter(t=>t.kind===k)),queue.length+selected.length),selected:selected.length,contractPriority:selected.filter(t=>t.contract).length,paymentPriority:selected.filter(t=>t.kind==='payment').length,contractPendingDocuments:[...wanted.values()].filter(t=>t.contract).length,contractPendingPaymentPairs:[...wanted.values()].filter(t=>t.kind==='payment').reduce((n,t)=>n+[...t.missing].filter(ne=>contractNe.has(ne)).length,0),
  protectedIds:selected.map(t=>t.id),individualCandidateIds:[...wanted.values()].filter(t=>t.individual).map(t=>t.id),
- individualPriorityIds:selected.filter(t=>t.individual).map(t=>t.id)};
+ individualPriorityIds:selected.filter(t=>t.individual).map(t=>t.id),
+ individualExpectedPairs:new Map([...wanted.values()].filter(t=>t.individual).map(t=>[t.id,t.individualOrigins]))};
 }
 /** R23: a mesma coorte elegível é confrontada com a fila final e o acervo
  * relido. Consulta encerrada vazia não equivale a vínculo financeiro.
@@ -269,26 +272,32 @@ export function summarizeIndividualImpactProgress(plan,tasks,months){
  const candidates=new Set(plan.individualCandidateIds||[]),priority=new Set(plan.individualPriorityIds||[]);
  const final=new Set(tasks.filter(t=>['payment','liquidation'].includes(t.kind)).map(t=>t.id));
  const prefix=new Set(tasks.slice(0,120).filter(t=>['payment','liquidation'].includes(t.kind)).map(t=>t.id));
- const owners=new Map(),impacts=new Set();
+ const owners=new Map(),impacts=new Map();
  for(const m of months){
   for(const d of m.documents)if(candidates.has(d.id)){
    const rows=owners.get(d.id)||[];rows.push(d);owners.set(d.id,rows);
   }
-  for(const r of m.relations)if(candidates.has(r.from)&&Number.isSafeInteger(r.cents))impacts.add(r.from);
+  for(const r of m.relations)if(candidates.has(r.from)&&Number.isSafeInteger(r.cents)){
+   const origins=impacts.get(r.from)||new Set();origins.add(r.to);impacts.set(r.from,origins);
+  }
  }
  const state={pending:0,checkedWithImpacts:0,checkedEmpty:0,missing:0,ambiguous:0};
+ const hintPairs={expected:0,confirmed:0,unconfirmed:0};
  for(const id of candidates){
-  const rows=owners.get(id)||[];
+  const rows=owners.get(id)||[],expected=plan.individualExpectedPairs?.get(id)||new Set();
+  hintPairs.expected+=expected.size;
   if(!rows.length){state.missing++;continue;}
   if(rows.length!==1||![2,3].includes(rows[0].phase)){state.ambiguous++;continue;}
   const d=rows[0],checked=d.phase===2?d.liquidationLinksChecked===true:d.paymentLinksChecked===true;
   state[!checked?'pending':impacts.has(id)?'checkedWithImpacts':'checkedEmpty']++;
+  if(checked)for(const ne of expected)if(impacts.get(id)?.has(ne))hintPairs.confirmed++;
  }
+ hintPairs.unconfirmed=hintPairs.expected-hintPairs.confirmed;
  return {eligible:candidates.size,prioritized:priority.size,
   planned:[...candidates].filter(id=>final.has(id)).length,
   inFirst120:[...candidates].filter(id=>prefix.has(id)).length,
   priorityNotPreserved:[...priority].filter(id=>!final.has(id)).length,
-  states:state,accountingReconciled:false};
+  states:state,hintPairs,accountingReconciled:false};
 }
 
 /** Reserva global para recuperar componentes de RAP, sem ampliar filas ou
