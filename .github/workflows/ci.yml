@@ -2,6 +2,19 @@ name: Validar Observatório
 
 on:
   workflow_dispatch:
+    inputs:
+      compare_before:
+        description: 'SHA completo da revisão inicial (opcional)'
+        type: string
+        required: false
+      compare_after:
+        description: 'SHA completo da revisão final (opcional)'
+        type: string
+        required: false
+      compare_as_of:
+        description: 'Data de referência AAAA-MM-DD (obrigatória para comparação histórica)'
+        type: string
+        required: false
   pull_request:
   push:
     branches: [main]
@@ -67,6 +80,37 @@ jobs:
           node src/diagnose-coverage.mjs --audit-md | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Auditar cobertura integrada das quatro frentes sem API
         run: npm run audit:four-fronts
+
+      - name: Validar comparador de revisoes sobre acervo canonico
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          reference="$(TZ=America/Sao_Paulo date +%F)"
+          node src/compare-evidence-snapshots.mjs "$head" "$head" "$reference" | node --input-type=module -e '
+            import {verifyIdenticalComparison} from "./src/compare-evidence-snapshots.mjs";
+            import {readFileSync} from "node:fs";
+            const report=JSON.parse(readFileSync(0,"utf8"));
+            console.log(JSON.stringify(verifyIdenticalComparison(report)));
+          '
+      - name: Comparar revisoes historicas solicitadas sem consultar fontes
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          COMPARE_BEFORE: ${{ inputs.compare_before }}
+          COMPARE_AFTER: ${{ inputs.compare_after }}
+          COMPARE_AS_OF: ${{ inputs.compare_as_of }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$COMPARE_BEFORE$COMPARE_AFTER$COMPARE_AS_OF" ]]; then exit 0; fi
+          if [[ ! "$COMPARE_BEFORE" =~ ^[0-9a-f]{40}$ || ! "$COMPARE_AFTER" =~ ^[0-9a-f]{40}$ || ! "$COMPARE_AS_OF" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo 'Informe os dois SHAs completos e a data de referencia.' >&2
+            exit 1
+          fi
+          for revision in "$COMPARE_BEFORE" "$COMPARE_AFTER"; do
+            if ! git cat-file -e "$revision^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$revision"
+            fi
+          done
+          node src/compare-evidence-snapshots.mjs "$COMPARE_BEFORE" "$COMPARE_AFTER" "$COMPARE_AS_OF"
       - name: Validar planejamento relacional de itens PNCP sem API
         run: node src/collect-pncp-tender-items.mjs --dry-run
       - name: Validar planejamento de identidade contratual PNCP sem API
