@@ -349,6 +349,7 @@ function summary(r){
    rapGlobalGaps:r.rapLocalReadiness.withGlobalCoverageGap,
    itemRelations:r.itemRelationRecovery,contractRelations:r.contractRelationRecovery,
    ndCohorts:r.expenseNature.years.map(y=>({year:y.year,cohorts:y.ndd.monetaryPreflight.ndRecovery.cohorts})),
+   originRecovery:r.originRecovery,
    phaseRelations:Object.fromEntries([2,3].map(p=>[p,r.financialRelations.byPhase[p].relationStatus]))};
 }
 export function compareAuditedSnapshots(before,after,{now,beforeRevision,afterRevision}){

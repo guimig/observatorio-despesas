@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {auditFourFronts,auditPncpRecoveryPlan} from '../src/audit-four-fronts.mjs';
+import {auditFourFronts,auditPncpRecoveryPlan,auditCguOriginRecovery} from '../src/audit-four-fronts.mjs';
 test('baseline separa frentes e nao confunde catalogo vazio com cobertura completa',()=>{
  const r=auditFourFronts({months:[],contracts:[],notices:[],atas:[],arpDetails:[],
   tender:{procedures:[]},cguContracts:[],dictionaries:[{year:2024,rows:[{label:'private_marker'}]}],
@@ -123,4 +123,38 @@ test('I13: seleção saturada conserva pendências e checkpoints ausentes não v
  assert.equal(a.unselectedPurchases,18);assert.equal(a.unselectedAtaReferences,18);
  assert.equal(a.selectedOutsideOrdinaryPlan,12);assert.equal(a.selectedWithRecentCanonicalCheck,12);
  assert.equal(a.duplicateSelections,0);
+});
+
+
+test('R26: reconcilia impactos, referencias documentais e contratuais sem duplicar origens',()=>{
+ const id=(type,n,year=2024)=>'15845926422'+year+type+String(n).padStart(6,'0');
+ const a=id('NE',1),b=id('NE',2),c=id('NE',3),d=id('NE',4),e=id('NE',5),f=id('NE',6);
+ const ns=id('NS',1,2026),ob=id('OB',2,2026),unsupported=id('GP',3,2026);
+ const months=[{month:'2026-11',documents:[
+  {id:ns,phase:2,date:'2026-11-01',relatedIds:[a,c,e]},
+  {id:ob,phase:3,date:'2026-11-01'},
+  {id:unsupported,phase:3,date:'2026-11-01'}
+ ],relations:[{from:ns,to:a},{from:ob,to:a},{from:unsupported,to:b},{from:unsupported,to:e}]}];
+ const r=auditCguOriginRecovery({months,financialMissingIds:[a,b,e],
+  contracts:[{source:'pncp',number:a,commitmentRefs:[d]}],cguContracts:[{refs:[c,f]}]});
+ assert.equal(r.financialMissing,3);assert.equal(r.missingImpactPairs,4);
+ assert.equal(r.eligibleDistinct,5);assert.equal(r.financialEligibleByImpact,1);
+ assert.equal(r.financialEligibleByOtherEvidence,1);assert.equal(r.financialNotEligible,1);
+ assert.equal(r.eligibleOutsideFinancialBaseline,3);
+ assert.deepEqual(r.byEvidence,{impacts:1,relatedDocuments:3,pncp:2,cguContracts:2});
+ assert.deepEqual(r.evidenceCombinations,{'impacts+relatedDocuments+pncp':1,relatedDocuments:1,
+  'relatedDocuments+cguContracts':1,pncp:1,cguContracts:1});
+ assert.equal(r.byYear['2024'].eligibleDistinct,5);
+ assert.ok(!JSON.stringify(r).includes(a));assert.ok(!JSON.stringify(r).includes(ns));
+});
+test('R26: origem existente e nota fora do recorte nao sao lacunas novas; universo financeiro invalido falha fechado',()=>{
+ const ne='158459264222024NE000001',earlier='158459264222023NE000001',ns='158459264222026NS000001';
+ const months=[{month:'2026-11',documents:[{id:ne,phase:1,date:'2024-01-01'},
+  {id:ns,phase:2,date:'2026-11-01',relatedIds:[ne,earlier]}],
+  relations:[{from:ns,to:ne},{from:ns,to:earlier}]}];
+ const r=auditCguOriginRecovery({months,financialMissingIds:[],cguContracts:[{refs:[ne,earlier]}]});
+ assert.equal(r.eligibleDistinct,0);assert.equal(r.missingImpactPairs,0);
+ assert.deepEqual(r.evidenceCombinations,{});
+ assert.throws(()=>auditCguOriginRecovery({months,financialMissingIds:[earlier]}),/Universo/);
+ assert.throws(()=>auditCguOriginRecovery({months,financialMissingIds:[ne,ne]}),/Universo/);
 });
