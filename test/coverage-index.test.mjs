@@ -102,3 +102,37 @@ test('I7 sem evidência de consulta não presume retorno vazio e exclui detalhe 
  const empty=buildCoverageIndex({months:[],now}).procurement;
  assert.equal(empty.arpInstrumentUnchecked,0);assert.equal(empty.arpInstrumentChecks,0);
 });
+
+test('I8 separa participação, arquivos vazios e pré-requisitos de itens ARP sem perder evidência antiga',()=>{
+ const p='10635424000186-1-000001/2024',q='10635424000186-1-000002/2024',r='10635424000186-1-000003/2024',oldP=p.replace('2024','2023');
+ const make=(procurementId,sequence,starts)=>({id:procurementId+':ata:'+sequence,procurementId,sequence,...(starts?{starts}:{})});
+ const a=make(p,1,'2024-01-15'),b=make(p,2,'2024-01-15'),c=make(p,3),d=make(q,1,'2024-01-15'),e=make(q,2),f=make(r,1,'2024-01-15'),old=make(oldP,1,'2024-01-15');
+ const orphan=make(q,99,'2024-01-15');
+ const compras={items:[]},details=[{ataId:a.id,compras,files:[{seq:1}]},{ataId:b.id,files:[]},
+  {ataId:c.id,compras},{ataId:old.id,compras,files:[{seq:1}]},{ataId:orphan.id,compras,files:[]}];
+ const index=buildCoverageIndex({months:[],now,atas:{atas:[a,b,c,d,e,f,old]},participants:{checks:[{ataId:a.id},{ataId:old.id},{ataId:orphan.id}],details},
+  notices:{notices:[{pncpId:p,unitCode:'158125',number:'1'},{pncpId:r,unitCode:'999999',number:'2'}]}});
+ const data=index.procurement.arpDetailCoverage;
+ assert.equal(data.eligible,6);assert.equal(data.outsideScope,1);
+ assert.deepEqual(data.participation,{checked:1,pending:5,preservedOutsideScope:1});
+ assert.deepEqual(data.files,{checked:2,withFiles:1,empty:1,pending:4,preservedOutsideScope:1});
+ assert.deepEqual(data.items,{eligible:2,matched:1,pending:1,preservedOutsideEligible:2,
+  blocked:{missingStart:1,missingNotice:1,missingBoth:1,invalidParameters:1}});
+ assert.equal(data.eligible,data.items.eligible+Object.values(data.items.blocked).reduce((n,v)=>n+v,0));
+ assert.equal(data.items.eligible,data.items.matched+data.items.pending);
+ assert.equal(data.files.checked,data.files.withFiles+data.files.empty);
+ assert.equal(data.eligible,data.files.checked+data.files.pending);
+ assert.equal(data.eligible,data.participation.checked+data.participation.pending);
+ assert.equal(index.procurement.arpByYear[0].detailCoverage.outsideScope,1);
+ assert.equal(index.procurement.arpByYear[0].detailCoverage.items.eligible,0);
+ assert.equal(index.procurement.arpByYear[1].detailCoverage.items.eligible,2);
+ assert.ok(!JSON.stringify(data).includes(p));
+});
+test('I8 catálogo vazio ou ausência de detalhes não vira consulta concluída',()=>{
+ const empty=buildCoverageIndex({months:[],now}).procurement.arpDetailCoverage;
+ assert.equal(empty.eligible,0);assert.equal(empty.files.empty,0);assert.equal(empty.items.matched,0);
+ const p='10635424000186-1-000001/2024',a={id:p+':ata:1',procurementId:p,sequence:1,starts:'2024-01-15'};
+ const detail=buildCoverageIndex({months:[],now,atas:{atas:[a]},notices:{notices:[{pncpId:p,unitCode:'158125',number:'1'}]}}).procurement.arpDetailCoverage;
+ assert.equal(detail.participation.pending,1);assert.equal(detail.files.pending,1);
+ assert.equal(detail.files.empty,0);assert.equal(detail.items.pending,1);
+});
