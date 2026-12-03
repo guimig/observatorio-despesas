@@ -192,3 +192,12 @@ test('R33: auditoria integrada inclui cobertura ARP sem promover referencia de i
  assert.equal(r.contractual.arpCoverage.referenced.participation.confirmedRole,0);
  assert.equal(r.contractual.arpCoverage.referenced.instruments.pending,1);
 });
+
+test('R37: cobertura separa consulta com regra atual, anterior e nunca consultada',()=>{
+ const p='10635424000186-1-000001/2025',atas=[1,2,3].map(sequence=>({id:p+':ata:'+sequence,procurementId:p,sequence}));
+ const r=auditReferencedArpCoverage({atas,contracts:atas.map(a=>({ataControl:p+'-'+String(a.sequence).padStart(6,'0')})),arpDetails:[],
+  arpChecks:[{ataId:atas[0].id,campusRoles:[],candidateRoles:[],candidateRuleVersion:2},{ataId:atas[1].id,campusRoles:[],candidateRoles:[]}]});
+ assert.deepEqual(r.referenced.candidateCriterion,{version:2,current:1,previous:1,unchecked:1});
+ assert.equal(r.referenced.participation.noObservedRole,2);
+ assert.equal(auditReferencedArpCoverage({atas,contracts:[],arpDetails:[]}).all.candidateCriterion,null);
+});
