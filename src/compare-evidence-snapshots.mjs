@@ -84,13 +84,46 @@ function originState(index,id){
  if(rows.length!==1)return 'local_ambiguous';
  return rows[0].doc.phase===1?'local_unique':'local_incompatible';
 }
+/** R25: conta NEs distintas, independentemente da multiplicidade de pares.
+ * Origem ausente com referência nova não equivale à perda de uma NE catalogada.
+ * Apenas identidades NE válidas e dentro do recorte entram na fila de lacunas.
+ */
+function distinctOriginGaps(a,b,beforeIndex,afterIndex){
+ const referenced=map=>new Set([...map.values()].map(r=>r.to).filter(inScopeNe));
+ const old=referenced(a),fresh=referenced(b);
+ const missing=(refs,index)=>new Set([...refs].filter(id=>originState(index,id)==='local_missing'));
+ const oldMissing=missing(old,beforeIndex),newMissing=missing(fresh,afterIndex);
+ const out={...sets(oldMissing,newMissing),persistent:0,cataloged:0,referenceNotObserved:0,
+  changedToUnresolved:0,newReferences:0,catalogIdentityLost:0,previouslyUnresolved:0};
+ for(const id of oldMissing){
+  if(newMissing.has(id))out.persistent++;
+  else if(!fresh.has(id))out.referenceNotObserved++;
+  else if(originState(afterIndex,id)==='local_unique')out.cataloged++;
+  else out.changedToUnresolved++;
+ }
+ for(const id of newMissing)if(!oldMissing.has(id)){
+  // A existência da NE antes da primeira referência também importa.
+  const state=originState(beforeIndex,id);
+  if(state==='local_unique')out.catalogIdentityLost++;
+  else if(!old.has(id))out.newReferences++;
+  else out.previouslyUnresolved++;
+ }
+ if(out.before!==out.persistent+out.cataloged+out.referenceNotObserved+out.changedToUnresolved||
+    out.after!==out.persistent+out.newReferences+out.catalogIdentityLost+out.previouslyUnresolved||
+    out.removed!==out.cataloged+out.referenceNotObserved+out.changedToUnresolved||
+    out.added!==out.newReferences+out.catalogIdentityLost+out.previouslyUnresolved)
+  throw Error('Conservacao de lacunas de NE distinta divergente');
+ return {...out,distinctReferenced:sets(old,fresh),
+  caveat:'NEs distintas referenciadas por pares de impacto financeiro dentro do recorte. Nao inclui referencias apenas documentais ou contratuais; origem localizada nao prova conciliacao.'};
+}
 function pairTransitions(before,after,beforeIndex,afterIndex){
  const a=uniqueMap(before.flatMap(m=>m.relations),r=>r.from+'/'+r.to),b=uniqueMap(after.flatMap(m=>m.relations),r=>r.from+'/'+r.to);
  const byPhase=Object.fromEntries(['2','3','other_or_ambiguous'].map(p=>[p,
   {before:0,after:0,added:0,removed:0,addedWithKnownOrigin:0,reclassifiedIn:0,reclassifiedOut:0}]));
  const out={...mapDelta(a,b),changedCents:0,componentsFirstObserved:0,componentsLost:0,componentsChanged:0,
   commonPhaseReclassified:0,byPhase,
-  originPresence:{beforeStates:{},afterStates:{},addedStates:{},removedStates:{},addedByPhase:{},statusTransitions:{}}};
+  originPresence:{beforeStates:{},afterStates:{},addedStates:{},removedStates:{},addedByPhase:{},statusTransitions:{}},
+  distinctOriginGaps:distinctOriginGaps(a,b,beforeIndex,afterIndex)};
  const origins=out.originPresence;
  for(const [key,v] of a){
   const p=pairPhase(beforeIndex,v.from),state=originState(beforeIndex,v.to);byPhase[p].before++;
@@ -341,12 +374,12 @@ export function verifyIdenticalComparison(report){
     report.causalityEstablished!==false||report.accountingReconciled!==false)
   throw Error('Autocomparacao canonica invalida');
  const t=report.transitions;
- if(!t?.coverage?.days||!t.documents||!t.relations?.originPresence||!t.relatedDocuments?.directedReferences||
+ if(!t?.coverage?.days||!t.documents||!t.relations?.originPresence||!t.relations?.distinctOriginGaps||!t.relatedDocuments?.directedReferences||
     !t.ndEligible||t.pncp?.referenceGaps?.available!==true)
   throw Error('Autocomparacao sem diagnosticos obrigatorios');
  const zeroKeys=new Set(['added','removed','changedCents','componentsFirstObserved','componentsLost',
   'componentsChanged','commonPhaseReclassified','reclassifiedIn','reclassifiedOut','addedWithKnownOrigin',
-  'changedResults','countChanges','cataloged','referenceNotObserved','newReferences','catalogIdentityLost']);
+  'changedResults','countChanges','cataloged','referenceNotObserved','newReferences','catalogIdentityLost','changedToUnresolved','previouslyUnresolved']);
  const emptyKeys=new Set(['transitions','statusTransitions','ndByPhase','checkedByPhase','catalog','changes','addedStates','removedStates','addedByPhase']);
  const inspect=value=>{
   if(!value||typeof value!=='object')return;
@@ -362,6 +395,9 @@ export function verifyIdenticalComparison(report){
   }
  };
  inspect(t);
+ const financialGaps=t.relations.distinctOriginGaps;
+ if(financialGaps.persistent!==financialGaps.before)
+  throw Error('Autocomparacao nao conservou lacunas financeiras');
  const gaps=t.pncp.referenceGaps;
  for(const kind of ['purchases','atas','instruments']){
   if(!gaps[kind]||gaps[kind].persistent!==gaps[kind].before)

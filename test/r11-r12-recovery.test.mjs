@@ -228,3 +228,33 @@ test('R24: recuperacao de NE muda origem de par persistente, nao cria novo par',
  assert.deepEqual(back.originPresence.statusTransitions,{'local_unique>local_missing':1,'local_unique>local_ambiguous':1});
  assert.deepEqual(back.originPresence.addedByPhase,{'3':{local_unique:1}});
 });
+
+
+test('R25: duas fases com a mesma NE ausente constituem uma lacuna distinta',()=>{
+ const missing=id('NE',2),n=id('NS',1),earlier='158459264222023NE000001';
+ const a=snap({...old,documents:[doc(p,3),doc(n,2),doc(ne,1)],relations:[]});
+ const b=snap({...a.months[0],relations:[{from:p,to:missing,cents:100},{from:n,to:missing,cents:100},{from:p,to:earlier,cents:100}]});
+ const r=compareEvidenceSnapshots(a,b,{now}).relations;
+ assert.equal(r.originPresence.addedStates.local_missing,2);
+ const g=r.distinctOriginGaps;
+ assert.equal(g.after,1);assert.equal(g.newReferences,1);assert.equal(g.added,1);
+ assert.deepEqual(g.distinctReferenced,{before:0,after:1,added:1,removed:0});
+ assert.ok(!JSON.stringify(g).includes(missing));
+ const c=snap({...b.months[0],documents:[...b.months[0].documents,doc(missing,1)]});
+ const recovered=compareEvidenceSnapshots(b,c,{now}).relations.distinctOriginGaps;
+ assert.equal(recovered.cataloged,1);assert.equal(recovered.after,0);
+ assert.equal(compareEvidenceSnapshots(b,b,{now}).relations.distinctOriginGaps.persistent,1);
+});
+test('R25: desaparecimento de referencia ou perda de identidade nao equivale a recuperacao',()=>{
+ const missing=id('NE',2),amb=id('NE',3),lost=id('NE',4),lostNew=id('NE',5);
+ const row=to=>({from:p,to,cents:100});
+ const a=snap({...old,documents:[doc(p,3),doc(lost,1),doc(lostNew,1)],relations:[row(missing),row(amb),row(lost)]});
+ const b=snap({...old,documents:[doc(p,3),doc(amb,1),doc(amb,1)],relations:[row(amb),row(lost),row(lostNew)]});
+ const g=compareEvidenceSnapshots(a,b,{now}).relations.distinctOriginGaps;
+ assert.equal(g.before,2);assert.equal(g.after,2);assert.equal(g.referenceNotObserved,1);
+ assert.equal(g.changedToUnresolved,1);assert.equal(g.cataloged,0);assert.equal(g.catalogIdentityLost,2);
+ assert.equal(g.newReferences,0);
+ const c=snap({...b.months[0],documents:[doc(p,3)],relations:[row(amb),row(lost),row(lostNew)]});
+ const next=compareEvidenceSnapshots(b,c,{now}).relations.distinctOriginGaps;
+ assert.equal(next.previouslyUnresolved,1);assert.equal(next.persistent,2);
+});

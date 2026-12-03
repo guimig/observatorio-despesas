@@ -92,24 +92,6 @@ jobs:
             const report=JSON.parse(readFileSync(0,"utf8"));
             console.log(JSON.stringify(verifyIdenticalComparison(report)));
           '
-      - name: Homologacao retrospectiva pontual R24 (retirar antes do merge)
-        if: github.event_name == 'pull_request'
-        run: |
-          set -euo pipefail
-          revisions=(75183413bf851684f7f64cf31460dc22a5efe3b6 a76f91ea9fd8ed9fb6269c79e064b5f2f5182c15 5903a11a5ce573f7198ab28ccfdb6b8bcf251d15 d14de6dea757431a98615a4df69945253f0a8b56)
-          for revision in "${revisions[@]}"; do
-            if ! git cat-file -e "$revision^{commit}" 2>/dev/null; then
-              git fetch --no-tags --depth=1 origin "$revision"
-            fi
-          done
-          for i in 0 2; do
-            node src/compare-evidence-snapshots.mjs "${revisions[$i]}" "${revisions[$((i+1))]}" 2026-12-03 | node --input-type=module -e '
-              import {readFileSync} from "node:fs";
-              const r=JSON.parse(readFileSync(0,"utf8")),t=r.transitions;
-              if(!t.relations.originPresence||t.relations.removed!==0||t.documents.removed!==0)throw Error("Conservacao nao comprovada");
-              console.log(JSON.stringify({before:r.beforeRevision,after:r.afterRevision,documents:t.documents,coverage:t.coverage,financialPairs:t.relations,relatedReferences:t.relatedDocuments.directedReferences,pncp:t.pncp.referenceGaps,accountingReconciled:r.accountingReconciled}));
-            '
-          done
       - name: Comparar revisoes historicas solicitadas sem consultar fontes
         if: github.event_name == 'workflow_dispatch'
         env:
