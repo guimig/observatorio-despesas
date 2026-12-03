@@ -144,7 +144,7 @@ function render(root,x){
    ['NEs com consulta de relacionados',fmt(g.relatedNeChecked||0)],
    ['Pares declarados pela CGU (relacionados)',fmt(g.cguRelatedPairs||0)],
    ['Vínculos documentais adicionais sem valor por NE',fmt(g.cguRelatedOnlyPairs||0)],['NEs referenciadas por identidade ainda ausentes',fmt(g.relatedMissingNe||0)],
-   ['NEs somente com indícios',fmt(g.indicatedCommitments)],['Candidatos com evidência contextual forte',fmt(g.highConfidenceCandidates||0)],['Pagamentos com impacto recuperado',fraction(g.paymentDocumentsWithImpact||0,g.paymentDocuments||0)],['Liquidações com impacto recuperado',fraction(g.liquidationDocumentsWithImpact||0,g.liquidationDocuments||0)],['Contratações referenciadas ausentes',fmt(g.missingPurchases||0)],['Atas específicas ausentes',fmt(g.missingSpecificAtas||0)],['Itens de vínculos administrativos candidatos',fmt(g.candidateItemRefs||0)],['NEs com instrumentos concorrentes (sem alocação)',fmt(g.ambiguousCommitments)],
+   ['NEs somente com indícios',fmt(g.indicatedCommitments)],['Candidatos com evidência contextual forte',fmt(g.highConfidenceCandidates||0)],['Pagamentos com impacto recuperado',fraction(g.paymentDocumentsWithImpact||0,g.paymentDocuments||0)],['Liquidações com impacto recuperado',fraction(g.liquidationDocumentsWithImpact||0,g.liquidationDocuments||0)],...(!p.referenceRecovery?[['Contratações referenciadas ausentes',fmt(g.missingPurchases||0)],['Atas específicas ausentes',fmt(g.missingSpecificAtas||0)]]:[]),['Itens de vínculos administrativos candidatos',fmt(g.candidateItemRefs||0)],['NEs com instrumentos concorrentes (sem alocação)',fmt(g.ambiguousCommitments)],
    ['Liquidações com origem NE confirmada',fmt(g.liquidationsWithConfirmedOrigin)],['Pagamentos com origem NE confirmada',fmt(g.paymentsWithConfirmedOrigin)],
    ['Instrumentos com contratação presente',fmt(g.instrumentsWithLocalPurchase)],
    ['Instrumentos com ata específica presente',fmt(g.instrumentsWithLocalAta)],
@@ -152,6 +152,16 @@ function render(root,x){
    ['Itens NE com referência candidata de catálogo',fmt(g.neItemCandidates||0)],['Itens NE com ata e fornecedor coincidentes',fmt(g.neItemsWithAta||0)],
    ['Registros de item/fornecedor ARP com item licitado localizado',fmt(g.arpItemRowsWithTenderDescription||0)]]);
   root.append(elem('p','helper','Contagens únicas no acervo de '+fmt(g.loadedMonths)+' competências publicadas. Ausência de relação não prova inexistência de execução; não são saldos de contratos ou atas.'));
+ }
+ if(p.referenceRecovery){
+  const recovery=p.referenceRecovery;
+  root.append(elem('h3','','Referências PNCP ausentes · possibilidade de recuperação'));
+  table(root,['Referência','Ausentes no catálogo','Elegíveis para consulta','Aguardam contratação','SRP não confirmado','Antes de 2024','Órgão fora da rota'],[
+   ['Contratações de origem',recovery.purchases],
+   ['Atas específicas',recovery.atas],
+   ['Instrumentos referenciados por atas',recovery.instruments]
+  ].map(([label,row])=>[label,fmt(row.total),fmt(row.eligible),row.blockedNotice===undefined?'—':fmt(row.blockedNotice),row.blockedSrp===undefined?'—':fmt(row.blockedSrp),fmt(row.beforeCutoff),fmt(row.outsideOrg)]));
+  root.append(elem('p','helper','Contagens de identidades distintas ausentes: as contratações incluem tanto a origem direta do instrumento quanto a origem declarada da ata. O recorte de coleta começa em 2024; referências anteriores e de órgãos fora das rotas autorizadas são preservadas, mas não são passivo de consulta. As atas institucionais exigem contratação catalogada e SRP confirmado. As rotas de instrumentos incluem o IFC, não apenas a UG 158459. Elegibilidade estrutural não comprova disponibilidade da fonte, prioridade nesta rodada, vínculo financeiro ou existência de despesa.'));
  }
  root.append(elem('h3','','Atualidade e procedência'));
  const meta=elem('div','coverage-meta');

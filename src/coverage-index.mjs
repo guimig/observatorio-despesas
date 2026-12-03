@@ -11,6 +11,7 @@ import {buildCommitmentChronology,summarizeCommitmentValues} from '../assets/sia
 import {MODALITIES} from '../assets/pncp-modalities.js';
 import {buildRapTrajectories,summarizeRapReadiness} from '../assets/rap-trajectory.js';
 import {comprasAtaUrls} from './arp-details.mjs';
+import {summarizePncpReferenceGaps} from './pncp-reference-coverage.mjs';
 const ratio=(n,d)=>d?Number((100*n/d).toFixed(2)):null;
 const latest=values=>values.filter(Boolean).sort().at(-1)||null;
 const checked=(items,field)=>items.filter(x=>Boolean(x[field])).length;
@@ -176,6 +177,7 @@ export function buildCoverageIndex({months,manifest,procurement,notices,atas,ten
    arpFilesAvailable:(participants?.details||[]).filter(d=>d.files?.length).length,
    arpFileLinks:(participants?.details||[]).reduce((n,d)=>n+(d.files?.length||0),0),
    arpByYear,arpDetailCoverage:detailCoverage,
+   referenceRecovery:summarizePncpReferenceGaps({contracts,notices:publications,atas:allAtas,details:participants?.details||[]}),
    lastAtaCheck:latest((atas?.checks||[]).map(c=>c.checkedAt)),lastParticipationCheck:latest((participants?.checks||[]).map(c=>c.checkedAt)),
    atas:atas?.atas?.length||0,ataParticipationChecked:(atas?.atas||[]).filter(a=>participationIds.has(a.id)).length},
   integrated:summarizeIntegratedCoverage(integratedIndex),
