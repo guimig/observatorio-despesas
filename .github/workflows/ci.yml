@@ -111,6 +111,28 @@ jobs:
             fi
           done
           node src/compare-evidence-snapshots.mjs "$COMPARE_BEFORE" "$COMPARE_AFTER" "$COMPARE_AS_OF"
+      - name: Homologacao retrospectiva R21 (temporaria)
+        run: |
+          set -euo pipefail
+          before=d4b46b86a367077f45965587c1ffef2ba2221e98
+          after=b26c54e5d331fd0441c122fb8a1f73e673e09ecd
+          for revision in "$before" "$after"; do
+            if ! git cat-file -e "$revision^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$revision"
+            fi
+          done
+          node src/compare-evidence-snapshots.mjs "$before" "$after" 2026-12-03 | node --input-type=module -e '
+            import {readFileSync} from "node:fs";
+            import assert from "node:assert/strict";
+            const r=JSON.parse(readFileSync(0,"utf8")),t=r.transitions;
+            assert.equal(t.relatedDocuments.directedReferences.added,55);
+            assert.equal(t.relatedDocuments.directedReferences.removed,0);
+            assert.equal(t.documents.added,0);
+            assert.equal(t.documents.removed,0);
+            assert.equal(t.relations.added,0);
+            assert.equal(t.relations.removed,0);
+            console.log(JSON.stringify({before:r.beforeRevision,after:r.afterRevision,asOf:r.asOf,relatedDocuments:t.relatedDocuments,referenceGaps:t.pncp.referenceGaps,documents:t.documents,financialPairs:t.relations,accountingReconciled:r.accountingReconciled}));
+          '
       - name: Validar planejamento relacional de itens PNCP sem API
         run: node src/collect-pncp-tender-items.mjs --dry-run
       - name: Validar planejamento de identidade contratual PNCP sem API
