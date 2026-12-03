@@ -3,7 +3,7 @@ import {BUDGET_DIMENSIONS,SIOP_DIMENSIONS,budgetBucket,referenceFor,summarizeBud
 import {filterStructuredNotice,filterStructuredContract,filterStructuredAta,filterStructuredTenderItem,validRange,validityStatus,matchesCatalogSearch,compareCatalogDates,parseReaisFilter,isIfcAdhesion,isAraquariAdhesion} from './procurement-structured-filters.js';
 import { matchDocumentContract, assessContractAttribution, assessNoticeAttribution } from './procurement-links.js';
 import {procurementFinancialEvidence,procurementEvidenceDetails} from './procurement-financial-evidence.js';
-import {summarizeProcurementEvidence} from './procurement-evidence-coverage.js';
+import {summarizeProcurementEvidence,describeAtaParticipation} from './procurement-evidence-coverage.js';
 import {auditProcurementReferences} from './procurement-evidence-audit.js';
 import {filterAuditFindings,auditFindingsCsv} from './procurement-audit-report.js';
 import { MODALITIES } from './pncp-modalities.js';
@@ -924,14 +924,7 @@ function externalNoticeLink(id,label){
  if(!url)return element('span','small-muted',label);
  const a=element('a','inline-link',label);a.href=url;a.target='_blank';a.rel='noopener noreferrer';return a;
 }
-function ataParticipationLabel(id){
- const check=arpParticipationById?.get(id);
- if(!check)return 'Consulta pendente';
- const roles={1:'gerenciador',2:'participante',3:'não participante'};
- if(check.campusRoles?.length)return 'Papel confirmado na fonte: '+check.campusRoles.map(r=>roles[r]).join(', ');
- if(check.candidateRoles?.length)return 'CNPJ do campus localizado; papel candidato: '+check.candidateRoles.map(r=>roles[r]).join(', ')+' (unidade não homologada)';
- return 'Nenhum papel confirmado na consulta; não prova ausência de participação';
-}
+function ataParticipationLabel(id){return describeAtaParticipation(arpParticipationById?.get(id));}
 function renderOriginButtons(host,index,instrumentId){
  for(const p of index.noticeEdges.get(instrumentId)||[]){
   const name='Licitação / contratação '+(p.notice?.number||p.purchaseId);
