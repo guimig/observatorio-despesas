@@ -199,3 +199,32 @@ test('R21: autocomparação exige ausência de deltas e conserva lacunas por ide
   assert.throws(()=>verifyIdenticalComparison(broken),/Autocomparacao/);
  }
 });
+
+
+test('R24: distingue novos pares por origem anterior ao recorte, ausente, ambigua, incompativel e unica',()=>{
+ const beforeCutoff='158459264222023NE000001',missing=id('NE',2),amb=id('NE',3),wrong=id('NE',4),bad='invalid';
+ const a=snap({...old,documents:[doc(ne,1),doc(p,3),doc(amb,1),doc(amb,1),doc(wrong,2)],relations:[]});
+ const b=snap({...a.months[0],relations:[ne,beforeCutoff,missing,amb,wrong,bad].map(to=>({from:p,to,cents:100}))});
+ const r=compareEvidenceSnapshots(a,b,{now}).relations;
+ const states={local_unique:1,before_cutoff:1,local_missing:1,local_ambiguous:1,local_incompatible:1,invalid_identity:1};
+ assert.deepEqual(r.originPresence.addedStates,states);
+ assert.deepEqual(r.originPresence.addedByPhase,{'3':states});
+ assert.equal(r.byPhase['3'].addedWithKnownOrigin,1);
+ assert.equal(r.added,6);
+ assert.ok(!JSON.stringify(r).includes(beforeCutoff));assert.ok(!JSON.stringify(r).includes(ne));
+});
+test('R24: recuperacao de NE muda origem de par persistente, nao cria novo par',()=>{
+ const missing=id('NE',2),amb=id('NE',3);
+ const rel=[{from:p,to:missing,cents:100},{from:p,to:amb,cents:100},{from:p,to:ne,cents:100}];
+ const a=snap({...old,documents:[doc(ne,1),doc(p,3),doc(amb,1),doc(amb,1)],relations:rel});
+ const b=snap({...a.months[0],documents:[doc(ne,1),doc(p,3),doc(missing,1),doc(amb,1)],relations:rel.slice(0,2)});
+ const r=compareEvidenceSnapshots(a,b,{now}).relations;
+ assert.equal(r.added,0);assert.equal(r.removed,1);
+ assert.deepEqual(r.originPresence.beforeStates,{local_missing:1,local_ambiguous:1,local_unique:1});
+ assert.deepEqual(r.originPresence.afterStates,{local_unique:2});
+ assert.deepEqual(r.originPresence.statusTransitions,{'local_missing>local_unique':1,'local_ambiguous>local_unique':1});
+ assert.deepEqual(r.originPresence.removedStates,{local_unique:1});
+ const back=compareEvidenceSnapshots(b,a,{now}).relations;
+ assert.deepEqual(back.originPresence.statusTransitions,{'local_unique>local_missing':1,'local_unique>local_ambiguous':1});
+ assert.deepEqual(back.originPresence.addedByPhase,{'3':{local_unique:1}});
+});
