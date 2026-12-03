@@ -302,6 +302,49 @@ export function compareAuditedSnapshots(before,after,{now,beforeRevision,afterRe
   causalityEstablished:false,accountingReconciled:false};
 }
 const SHA=/^[a-f0-9]{40}$/;
+/** R21: a mesma revisão, sob a mesma régua, não pode produzir transições.
+ * Valida o relatório completo e devolve somente um resumo operacional mínimo.
+ */
+export function verifyIdenticalComparison(report){
+ if(!report||report.schemaVersion!==1||!SHA.test(report.beforeRevision||'')||
+    report.beforeRevision!==report.afterRevision||!validDay(report.asOf)||
+    !report.before||!report.after||!equal(report.before,report.after)||
+    report.causalityEstablished!==false||report.accountingReconciled!==false)
+  throw Error('Autocomparacao canonica invalida');
+ const t=report.transitions;
+ if(!t?.coverage?.days||!t.documents||!t.relations||!t.relatedDocuments?.directedReferences||
+    !t.ndEligible||t.pncp?.referenceGaps?.available!==true)
+  throw Error('Autocomparacao sem diagnosticos obrigatorios');
+ const zeroKeys=new Set(['added','removed','changedCents','componentsFirstObserved','componentsLost',
+  'componentsChanged','commonPhaseReclassified','reclassifiedIn','reclassifiedOut','addedWithKnownOrigin',
+  'changedResults','countChanges','cataloged','referenceNotObserved','newReferences','catalogIdentityLost']);
+ const emptyKeys=new Set(['transitions','statusTransitions','ndByPhase','checkedByPhase','catalog','changes']);
+ const inspect=value=>{
+  if(!value||typeof value!=='object')return;
+  if(Object.hasOwn(value,'before')&&Object.hasOwn(value,'after')&&!equal(value.before,value.after))
+   throw Error('Autocomparacao alterou contagem');
+  if(Object.hasOwn(value,'beforeStates')&&!equal(value.beforeStates,value.afterStates))
+   throw Error('Autocomparacao alterou estados');
+  for(const [key,entry] of Object.entries(value)){
+   if(zeroKeys.has(key)&&entry!==0)throw Error('Autocomparacao produziu delta');
+   if(emptyKeys.has(key)&&(!entry||typeof entry!=='object'||Object.keys(entry).length))
+    throw Error('Autocomparacao produziu transicao');
+   inspect(entry);
+  }
+ };
+ inspect(t);
+ const gaps=t.pncp.referenceGaps;
+ for(const kind of ['purchases','atas','instruments']){
+  if(!gaps[kind]||gaps[kind].persistent!==gaps[kind].before)
+   throw Error('Autocomparacao nao conservou lacunas');
+ }
+ return {ok:true,revision:report.beforeRevision,asOf:report.asOf,
+  documents:t.documents.before,financialPairs:t.relations.before,
+  relatedReferences:t.relatedDocuments.directedReferences.before,
+  pncpGaps:Object.fromEntries(['purchases','atas','instruments'].map(kind=>[kind,gaps[kind].before])),
+  accountingReconciled:false};
+}
+
 export async function readRevisionInputs(root,revision,now){
  if(!SHA.test(revision))throw Error('Revisao deve ser SHA completo');
  const git=args=>execFileSync('git',['--no-pager',...args],{cwd:root,encoding:'utf8',maxBuffer:32*1024*1024,stdio:['ignore','pipe','pipe']});
