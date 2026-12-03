@@ -153,13 +153,36 @@ export async function requestPublicJSON(url,{fetcher=fetch,wait=async ms=>new Pr
   }
   throw new HttpFailure(0);
 }
-export function normalizePncp(row){
-  if(!row||typeof row!=='object'||Array.isArray(row))return null;
+/** R28: classes exclusivas da primeira barreira que rejeita o registro.
+ * Compartilhadas pela normalização e pelo diagnóstico, sem alterar aceitação.
+ */
+export const PNCP_SKIPPED_REASONS=Object.freeze([
+  'invalid_record_shape','invalid_pncp_identity','outside_institutional_org','invalid_publication_date',
+  'publication_month_mismatch','queried_org_mismatch','identity_org_mismatch',
+  'identity_not_instrument','identity_before_cutoff','unclassified'
+]);
+function pncpRequiredFields(row){
+  if(!row||typeof row!=='object'||Array.isArray(row))return {reason:'invalid_record_shape'};
   const id=text(row.numeroControlePNCP,60);
   const org=cnpj(row.orgaoEntidade?.cnpj);
   const published=iso(row.dataPublicacaoPncp);
-  if(!PNCP_ID.test(id??'') || ![CAMPUS_CNPJ,REITORIA_CNPJ].includes(org) || !published)
-    return null;
+  if(!PNCP_ID.test(id??''))return {reason:'invalid_pncp_identity'};
+  if(![CAMPUS_CNPJ,REITORIA_CNPJ].includes(org))return {reason:'outside_institutional_org'};
+  if(!published)return {reason:'invalid_publication_date'};
+  return {id,org,published};
+}
+function pncpScopeRejection(value,month,org,requireOrgMatch){
+  if(value.publishedMonth!==month)return 'publication_month_mismatch';
+  if(!requireOrgMatch)return null;
+  if(value.orgCnpj!==org)return 'queried_org_mismatch';
+  if(!value.pncpId.startsWith(org+'-'))return 'identity_org_mismatch';
+  if(!value.pncpId.startsWith(org+'-2-'))return 'identity_not_instrument';
+  if(Number(value.pncpId.slice(-4))<2024)return 'identity_before_cutoff';
+  return null;
+}
+export function normalizePncp(row){
+  const {id,org,published,reason}=pncpRequiredFields(row);
+  if(reason)return null;
   const unit=code(row.unidadeOrgao?.codigoUnidade,25);
   // scope identifica o cadastro publicador, NÃO o campus beneficiário.
   // Contratação centralizada pelo IFC (UASG 158125) pode atender qualquer campus.
@@ -287,16 +310,15 @@ export async function paginate(makeUrl,{fetcher=requestPublicJSON,maxPages=15,ve
   throw failure('page_limit','Paginação incompleta: limite excedido');
 }
 /** Um CNPJ por lote integral; usado também pelo modo mensal parcial. */
-export async function scanPncpScope(month,org,{fetcher=requestPublicJSON,maxPages=15,requireOrgMatch=false}={}){
+export async function scanPncpScope(month,org,{fetcher=requestPublicJSON,maxPages=15,requireOrgMatch=false,onSkipped=()=>{}}={}){
   if(![CAMPUS_CNPJ,REITORIA_CNPJ].includes(org))throw Error('CNPJ institucional não autorizado');
   try{
     const batch=await paginate(page=>pncpUrl(month,org,page),{fetcher,maxPages,verifyRecordTotal:true});
     const records=new Map();let skipped=0;
     for(const row of batch){
       const value=normalizePncp(row);
-      if(!value||value.publishedMonth!==month||
-        (requireOrgMatch&&(value.orgCnpj!==org||!value.pncpId.startsWith(org+'-2-')||
-          Number(value.pncpId.slice(-4))<2024))){skipped++;continue;}
+      const reason=value?pncpScopeRejection(value,month,org,requireOrgMatch):pncpRequiredFields(row).reason||'unclassified';
+      if(reason){skipped++;onSkipped(reason);continue;}
       if(records.has(value.id)&&JSON.stringify(records.get(value.id))!==JSON.stringify(value))
         throw failure('conflicting_identity','Contrato PNCP duplicado com divergência');
       records.set(value.id,value);
