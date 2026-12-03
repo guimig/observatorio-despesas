@@ -205,24 +205,71 @@ export async function scanArpUnit(ata,compras,number,{fetcher=requestPublicJSON,
  return {ok:true,data:{number,units:out.sort((a,b)=>a.unitCode.localeCompare(b.unitCode))}};
 }
 export const unitProbeKey=(ata,compras,number)=>stateKey(['arp-unit-v2',ata.id,compras.control,compras.number,compras.manager,number]);
-export function planArpUnitProbes(atas,details,{state={},now=new Date(),limit=6}={}){
+/** R39: universo estrutural e elegibilidade operacional, sem inferir ausencia. */
+function arpUnitProbeCandidates(atas,details,{state={},now=new Date()}={}){
  const byId=new Map(atas.map(a=>[a.id,a])),today=now.toISOString().slice(0,10),tasks=[];
  for(const d of details){
   const ata=byId.get(d.ataId),c=d.compras;
-  if(!ata||!c||!/^\d{1,10}\/20\d{2}$/.test(c.number)||Number(c.number.slice(-4))<2024)continue;
+  if(!ata||!c||!Array.isArray(c.items))continue;
+  const observed=new Set((d.unitItems||[]).filter(x=>x.units?.length>0).map(x=>x.number));
   for(const number of [...new Set(c.items.map(i=>i.number))]){
-   const key=unitProbeKey(ata,c,number),last=state[key];
-   const known=d.unitItems?.some(x=>x.number===number);
-   if(validDay(last)&&last<=today&&now.getTime()-Date.parse(last+'T00:00:00Z')<(known?30:7)*86400000)continue;
-   tasks.push({ata,compras:c,number,key,last:last||'',known:Boolean(known)});
+   try{unitProbeUrl(ata,c,number);}catch{continue;}
+   const key=unitProbeKey(ata,c,number),raw=state[key];
+   const last=validDay(raw)&&raw<=today?raw:'',known=observed.has(number);
+   const eligible=!last||now.getTime()-Date.parse(last+'T00:00:00Z')>=(known?30:7)*86400000;
+   tasks.push({ata,compras:c,number,key,last,known,eligible});
   }
  }
- // Uma ata por volta; priorizar itens nunca sondados.
- tasks.sort((a,b)=>Number(a.known)-Number(b.known)||a.last.localeCompare(b.last)||a.ata.id.localeCompare(b.ata.id)||a.number-b.number);
- const out=[],used=new Set();
- for(const t of tasks){if(out.length>=limit)break;if(used.has(t.ata.id))continue;out.push(t);used.add(t.ata.id)}
- for(const t of tasks){if(out.length>=limit)break;if(!out.includes(t))out.push(t)}
+ return tasks.sort((a,b)=>Number(a.known)-Number(b.known)||a.last.localeCompare(b.last)||a.ata.id.localeCompare(b.ata.id)||a.number-b.number);
+}
+function chooseArpUnitTasks(tasks,limit,out=[]){
+ const used=new Set(out.map(t=>t.ata.id)),keys=new Set(out.map(t=>t.key));
+ for(const t of tasks){
+  if(out.length>=limit)break;
+  if(used.has(t.ata.id)||keys.has(t.key))continue;
+  out.push(t);used.add(t.ata.id);keys.add(t.key);
+ }
+ for(const t of tasks){
+  if(out.length>=limit)break;
+  if(keys.has(t.key))continue;
+  out.push(t);keys.add(t.key);
+ }
  return out;
+}
+export function planArpUnitProbes(atas,details,{state={},now=new Date(),limit=6,priorityIds=new Set()}={}){
+ if(!pos(limit)||limit>6)throw Error('Limite de sondagem de unidades invalido');
+ const tasks=arpUnitProbeCandidates(atas,details,{state,now}).filter(t=>t.eligible);
+ // Até um terço das vagas existentes para atas referenciadas sem registro
+ // positivo por item. Não significa participação comprovada.
+ const out=chooseArpUnitTasks(tasks.filter(t=>priorityIds.has(t.ata.id)&&!t.known),Math.floor(limit/3));
+ return chooseArpUnitTasks(tasks,limit,out);
+}
+/** Fotografia do mesmo universo de itens, antes/depois da sondagem. */
+export function summarizeArpUnitCoverage({atas,priorityIds=new Set(),beforeDetails,afterDetails=beforeDetails,plan=[],state={},now=new Date()}){
+ const tasks=arpUnitProbeCandidates(atas,beforeDetails,{state,now});
+ const after=arpUnitProbeCandidates(atas,afterDetails,{state,now});
+ const afterKeys=new Set(after.map(t=>t.key)),positiveAfter=new Set(after.filter(t=>t.known).map(t=>t.key));
+ const selected=new Set(plan.map(t=>t.key)),eligible=new Set(tasks.filter(t=>t.eligible).map(t=>t.key));
+ if(selected.size!==plan.length||[...selected].some(k=>!eligible.has(k))||
+    afterKeys.size!==tasks.length||tasks.some(t=>!afterKeys.has(t.key)))
+  throw Error('Universo da sondagem de unidades divergente');
+ const summarize=rows=>{
+  const missing=rows.filter(t=>!t.known),positive=rows.length-missing.length;
+  const gained=missing.filter(t=>positiveAfter.has(t.key));
+  const result={qualifiedAtas:new Set(rows.map(t=>t.ata.id)).size,qualifiedItems:rows.length,
+   positiveBefore:positive,noPositiveBefore:missing.length,eligibleWithoutPositive:missing.filter(t=>t.eligible).length,
+   deferredWithoutPositive:missing.filter(t=>!t.eligible).length,
+   selected:rows.filter(t=>selected.has(t.key)).length,selectedWithoutPositive:missing.filter(t=>selected.has(t.key)).length,
+   newlyPositive:gained.length,newlyPositiveSelected:gained.filter(t=>selected.has(t.key)).length,
+   positiveAfter:rows.filter(t=>positiveAfter.has(t.key)).length,noPositiveAfter:rows.filter(t=>!positiveAfter.has(t.key)).length};
+  if(result.noPositiveBefore!==result.eligibleWithoutPositive+result.deferredWithoutPositive||
+   result.positiveAfter!==result.positiveBefore+result.newlyPositive||
+   result.selectedWithoutPositive>result.eligibleWithoutPositive||result.newlyPositive!==result.newlyPositiveSelected)
+   throw Error('Conservacao da sondagem de unidades divergente');
+  return result;
+ };
+ return {all:summarize(tasks),referenced:summarize(tasks.filter(t=>priorityIds.has(t.ata.id))),
+  caveat:'Sem registro positivo pode significar consulta vazia, inconclusiva, adiada ou nao realizada; nao e saldo zero.'};
 }
 export function applyArpUnit(detail,ata,entry){
  const old=detail.unitItems||[],previous=old.find(x=>x.number===entry.number);
