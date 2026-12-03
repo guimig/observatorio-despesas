@@ -10,6 +10,7 @@ import {inScopeNe,inScopeMonth,closedCatalogCoverage} from './collection-scope.m
 import {MODALITIES} from '../assets/pncp-modalities.js';
 import {validDay} from './operational-state.mjs';
 import {summarizePncpReferenceGaps} from './pncp-reference-coverage.mjs';
+import {inScopeRelatedDocument,validRelatedPair} from '../assets/trajectory.js';
 
 const inc=(o,k)=>{o[k]=(o[k]||0)+1;};
 const setOf=x=>new Set(x);
@@ -108,6 +109,60 @@ function pairTransitions(before,after,beforeIndex,afterIndex){
    throw Error('Conservacao de pares por fase divergente');
  }
  return out;
+}
+/** R20: evidência de identidade documental CGU, distinta dos impactos monetários.
+ * Preserva a direção das referências e separa ausência de consulta, vazio explícito
+ * e identidade ambígua. Nenhum identificador é devolvido.
+ */
+function indexRelatedEvidence(index){
+ const states=new Map(),directed=new Set();
+ const phase=id=>id.slice(15,17)==='NE'?1:id.slice(15,17)==='NS'?2:3;
+ for(const [id,rows] of index){
+  if(!inScopeRelatedDocument(id))continue;
+  const expected=phase(id);
+  const compatible=rows.filter(({doc})=>doc.phase===expected);
+  if(!compatible.length)continue;
+  const state=rows.length!==1?'ambiguous_identity':compatible[0].doc.relatedIds===undefined?'not_checked':
+   Array.isArray(compatible[0].doc.relatedIds)&&compatible[0].doc.relatedIds.length?'checked_with_refs':'checked_empty';
+  states.set(id,state);
+  for(const {doc} of compatible){
+   if(doc.relatedIds===undefined)continue;
+   if(!Array.isArray(doc.relatedIds)||doc.relatedIds.some(ref=>!validRelatedPair(id,ref)))throw Error('Referencia documental invalida');
+   for(const ref of doc.relatedIds)directed.add(id+'>'+ref);
+  }
+ }
+ const reciprocal=new Set(),ambiguousSources=new Set(),missingTargets=new Set(),ambiguousTargets=new Set(),uniqueTargets=new Set();
+ const direction=Object.fromEntries(['ne_to_liquidation','ne_to_payment','liquidation_to_ne','payment_to_ne'].map(k=>[k,new Set()]));
+ for(const key of directed){
+  const [from,to]=key.split('>');
+  const p=phase(from),q=phase(to);
+  direction[p===1?(q===2?'ne_to_liquidation':'ne_to_payment'):(p===2?'liquidation_to_ne':'payment_to_ne')].add(key);
+  if(directed.has(to+'>'+from))reciprocal.add([from,to].sort().join('>'));
+  if(states.get(from)==='ambiguous_identity')ambiguousSources.add(key);
+  const target=index.get(to);
+  if(!target)missingTargets.add(key);
+  else if(target.length!==1||target[0].doc.phase!==q)ambiguousTargets.add(key);
+  else uniqueTargets.add(key);
+ }
+ if(missingTargets.size+ambiguousTargets.size+uniqueTargets.size!==directed.size||
+    Object.values(direction).reduce((n,s)=>n+s.size,0)!==directed.size)
+  throw Error('Conservacao das referencias documentais divergente');
+ return {states,directed,reciprocal,ambiguousSources,missingTargets,ambiguousTargets,uniqueTargets,direction};
+}
+function relatedEvidenceTransitions(beforeIndex,afterIndex){
+ const a=indexRelatedEvidence(beforeIndex),b=indexRelatedEvidence(afterIndex);
+ const totals=states=>{const out={not_checked:0,checked_empty:0,checked_with_refs:0,ambiguous_identity:0};for(const s of states.values())inc(out,s);return out;};
+ const transitions={};
+ for(const id of setOf([...a.states.keys(),...b.states.keys()])){
+  const old=a.states.get(id)||'not_observed',fresh=b.states.get(id)||'not_observed';
+  if(old!==fresh)inc(transitions,old+'>'+fresh);
+ }
+ return {documents:{...mapDelta(a.states,b.states),beforeStates:totals(a.states),afterStates:totals(b.states),transitions},
+  directedReferences:sets(a.directed,b.directed),reciprocalIdentities:sets(a.reciprocal,b.reciprocal),
+  ambiguousSourceReferences:sets(a.ambiguousSources,b.ambiguousSources),
+  targetPresence:{unique:sets(a.uniqueTargets,b.uniqueTargets),ambiguous:sets(a.ambiguousTargets,b.ambiguousTargets),missing:sets(a.missingTargets,b.missingTargets)},
+  byDirection:Object.fromEntries(Object.keys(a.direction).map(k=>[k,sets(a.direction[k],b.direction[k])])),
+  caveat:'Referencias identificadoras, nao impactos financeiros. Reciprocidade nao comprova liquidacao, pagamento ou valor. Ausencia de consulta nao equivale a ausencia de vinculo.'};
 }
 function resultTransitions(before,after){
  const index=t=>uniqueMap(t.procedures.flatMap(p=>p.items.map(i=>({key:p.pncpId+'/'+i.number,item:i}))),r=>r.key);
@@ -216,7 +271,8 @@ export function compareEvidenceSnapshots(before,after,{now,eligibleBefore=new Se
   phases:sets(a.completePhases,b.completePhases),byYear:Object.fromEntries([...years].sort().map(y=>[y,
     sets(setOf([...a.completeDays].filter(d=>d.startsWith(y))),setOf([...b.completeDays].filter(d=>d.startsWith(y))))]))},
   documents:documentTransitions(beforeIndex,afterIndex),
-  relations:pairTransitions(before.months,after.months,beforeIndex,afterIndex),ndEligible:sets(eligibleBefore,eligibleAfter),
+  relations:pairTransitions(before.months,after.months,beforeIndex,afterIndex),
+  relatedDocuments:relatedEvidenceTransitions(beforeIndex,afterIndex),ndEligible:sets(eligibleBefore,eligibleAfter),
   pncp:{contracts:contractTransitions(before.contracts,after.contracts),
    notices:mapDelta(uniqueMap(before.notices,n=>n.pncpId),uniqueMap(after.notices,n=>n.pncpId)),
    atas:mapDelta(uniqueMap(before.atas,n=>n.id),uniqueMap(after.atas,n=>n.id)),
