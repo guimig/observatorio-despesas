@@ -85,11 +85,14 @@ test('R23 reserva consultas individuais na quota relacional sem deslocar contrat
  for(const id of [...individual,strong])assert.ok(plan.protectedIds.includes(id));
  assert.deepEqual(summarizeIndividualImpactProgress(plan,plan.tasks,[m]),{
   eligible:3,prioritized:3,planned:3,inFirst120:3,priorityNotPreserved:0,
-  states:{pending:3,checkedWithImpacts:0,checkedEmpty:0,missing:0,ambiguous:0},accountingReconciled:false});
+  states:{pending:3,checkedWithImpacts:0,checkedEmpty:0,missing:0,ambiguous:0},hintPairs:{expected:3,confirmed:0,unconfirmed:3},accountingReconciled:false});
  const after={...m,documents:m.documents.map(d=>individual.slice(0,2).includes(d.id)?{...d,liquidationLinksChecked:true}:d),
   relations:[{from:individual[0],to:ne,cents:100}]};
  const report=summarizeIndividualImpactProgress(plan,plan.tasks,[after]);
  assert.deepEqual(report.states,{pending:1,checkedWithImpacts:1,checkedEmpty:1,missing:0,ambiguous:0});
+ assert.deepEqual(report.hintPairs,{expected:3,confirmed:1,unconfirmed:2});
+ const wrong={...after,relations:[{from:individual[0],to:regular,cents:100}]};
+ assert.equal(summarizeIndividualImpactProgress(plan,plan.tasks,[wrong]).hintPairs.confirmed,0);
  assert.ok(!JSON.stringify(report).includes(ne));
  const cooling={[impactAttemptKey(m,individual[0],'liquidation')]:'2026-11-30'};
  const retry=prioritizeRelatedImpacts(base,[m],{now,state:cooling,cguContracts:[{refs:[contract]}]});
