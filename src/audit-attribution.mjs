@@ -95,6 +95,7 @@ export function formatAttributionSummary(r){
   for(const [label,g] of [['Total',c.all],['Referenciadas',c.referenced],['Demais',c.other]]){
    if(g.participation)lines.push(row(label+' — participação',g.participation));
    else lines.push('| '+label+' — participação | indisponível |');
+   if(g.candidateCriterion)lines.push(row(label+' — critério de candidatura',g.candidateCriterion));
    for(const [title,key] of [['itens','compras'],['instrumentos','instruments'],['arquivos','files']])lines.push(row(label+' — '+title,g[key]));
    lines.push(row(label+' — registros positivos por unidade',{observados:g.unitItemsObserved}));
   }
