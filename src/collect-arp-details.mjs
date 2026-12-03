@@ -3,7 +3,7 @@ import {readFile,writeFile,rename,unlink} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {readOperationalState,saveOperationalState} from './operational-state.mjs';
 import {validateParticipantReferences,referencedAtaIds} from './collect-pncp-ata-participants.mjs';
-import {applyArpDetail,planArpDetails,summarizeReferencedArpDetails,comprasAtaUrls,arpKey,scanComprasArp,scanAtaInstruments,inspectArpBalances,planArpUnitProbes,scanArpUnit,applyArpUnit,scanAtaFiles,memoizedArpFetcher,arpFailureCategory,arpRemainingPattern,arpFailureKey} from './arp-details.mjs';
+import {applyArpDetail,planArpDetails,summarizeReferencedArpDetails,comprasAtaUrls,arpKey,scanComprasArp,scanAtaInstruments,inspectArpBalances,planArpUnitProbes,summarizeArpUnitCoverage,scanArpUnit,applyArpUnit,scanAtaFiles,memoizedArpFetcher,arpFailureCategory,arpRemainingPattern,arpFailureKey} from './arp-details.mjs';
 const path='data/procurement/ata-participants.json';
 async function main(){
  const {atas}=JSON.parse(await readFile('data/procurement/atas.json','utf8'));
@@ -59,8 +59,14 @@ async function main(){
    beforeDetails,afterDetails:[...details.values()],plan,state:beforeState,now});
  }
  // Sondagem independente: usa atas ja identificadas, mesmo sem novos itens.
- for(const task of planArpUnitProbes(atas,[...details.values()],{state,now})){
-  if(Date.now()-start>420000)break;
+ const beforeUnitDetails=[...details.values()],beforeUnitState={...state};
+ const unitPlan=planArpUnitProbes(atas,beforeUnitDetails,{state,now,priorityIds});
+ report.units.planned=unitPlan.length;
+ report.units.attempted=0;
+ report.units.stopReason=null;
+ for(const task of unitPlan){
+  if(Date.now()-start>420000){report.units.stopReason='time_budget';break;}
+  report.units.attempted++;
   try{
    const result=await scanArpUnit(task.ata,task.compras,task.number);
    if(!result.ok){count('units',result.reason);state[task.key]=today;continue}
@@ -68,8 +74,17 @@ async function main(){
    if(next!==before){details.set(task.ata.id,next);changed=true;count('units','changed')}
    state[task.key]=today;count('units','success');
    for(const u of result.data.units)count('units',u.unitCode==='158459'?'campusRows':'reitoriaRows');
-  }catch(e){countFailure('units',e);if([401,403,429].includes(e.status))break}
+  }catch(e){
+   countFailure('units',e);
+   if([401,403,429].includes(e.status)){report.units.stopReason='http_'+e.status;break}
+   // Falha ordinaria nao deve consumir a mesma vaga a cada rodada.
+   // Cache descartavel: nao cria evidencia de consulta ou quantidade.
+   state[task.key]=today;
+  }
  }
+ report.units.deferred=unitPlan.length-report.units.attempted;
+ report.unitCoverage=summarizeArpUnitCoverage({atas,priorityIds,beforeDetails:beforeUnitDetails,
+  afterDetails:[...details.values()],plan:unitPlan,state:beforeUnitState,now});
  if(changed){
   data.details=[...details.values()].sort((a,b)=>a.ataId.localeCompare(b.ataId));
   validateParticipantReferences(data,atas);
