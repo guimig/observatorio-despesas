@@ -5,6 +5,8 @@ import {scanParticipants} from './pncp-ata-participants.mjs';
 import {assertPublicSafe} from './privacy.mjs';
 import {validateArpDetails} from './arp-details.mjs';
 import {inScopePurchaseId} from './collection-scope.mjs';
+import {parseAtaControl} from '../assets/integrated-trajectory.js';
+import {pncpAttemptKey,pncpAttemptCooling,recordPncpFailure,pncpRestricted,pncpDirectFailureReason} from './pncp-recovery-control.mjs';
 import {readOperationalState,saveOperationalState,effectiveDay,stateKey} from './operational-state.mjs';
 const path='data/procurement/ata-participants.json';
 const empty=()=>({schema_version:1,checks:[]});
@@ -46,23 +48,31 @@ export function mergeParticipantCheck(old,ataId,roles,today,{operational=false,c
  if(operational&&old&&JSON.stringify([...old.campusRoles].sort((a,b)=>a-b))===JSON.stringify(campusRoles)&&JSON.stringify(old.candidateRoles)===JSON.stringify(candidateRoles))return old;
  return {ataId,checkedAt:today,campusRoles,...(candidateRoles!==undefined?{candidateRoles}:{})};
 }
-export function planParticipants(atas,checks,now=new Date(),limit=12,state={}){
- if(!Number.isSafeInteger(limit)||limit<1||limit>50)throw Error('Limite invalido');
+/** Referencia integral e ata catalogada; nao presume papel do Campus. */
+export function referencedAtaIds(atas,contracts){
+ const known=new Set(atas.filter(a=>inScopePurchaseId(a.procurementId)).map(a=>a.id));
+ return new Set(contracts.map(c=>parseAtaControl(c.ataControl)?.id).filter(id=>known.has(id)));
+}
+export const participationFailureKey=ata=>pncpAttemptKey('arp-participation',ata.id);
+function participantEligible(atas,checks,now,state){
  const last=new Map(checks.map(c=>[c.ataId,effectiveDay(c.checkedAt,state[participationKey(c)],now)]));
- const eligible=atas.filter(a=>inScopePurchaseId(a.procurementId)&&(!last.has(a.id)||
+ const eligible=atas.filter(a=>inScopePurchaseId(a.procurementId)&&
+  !pncpAttemptCooling(state,participationFailureKey(a),now)&&(!last.has(a.id)||
   now.getTime()-Date.parse(last.get(a.id)+'T00:00:00Z')>=30*86400000));
+ return {last,eligible};
+}
+function diverseParticipants(eligible,last,limit,slot=0){
  // Cobrir compras distintas antes de selecionar a segunda ata da mesma compra.
- // Sem isso, um pregão com centenas de atas monopoliza as execuções.
  const groups=new Map();
  for(const ata of eligible){
   if(!groups.has(ata.procurementId))groups.set(ata.procurementId,[]);
   groups.get(ata.procurementId).push(ata);
  }
  for(const group of groups.values())
-  group.sort((a,b)=>Number(last.has(a.id))-Number(last.has(b.id))||
-   a.sequence-b.sequence);
- const order=[...groups.keys()].sort((a,b)=>a.localeCompare(b));
- const result=[];
+  group.sort((a,b)=>Number(last.has(a.id))-Number(last.has(b.id))||a.sequence-b.sequence);
+ const keys=[...groups.keys()].sort((a,b)=>a.localeCompare(b));
+ const start=keys.length?slot%keys.length:0;
+ const order=keys.slice(start).concat(keys.slice(0,start)),result=[];
  while(result.length<limit&&order.length){
   for(let i=0;i<order.length&&result.length<limit;){
    const key=order[i],group=groups.get(key);
@@ -73,6 +83,38 @@ export function planParticipants(atas,checks,now=new Date(),limit=12,state={}){
  }
  return result;
 }
+export function planParticipants(atas,checks,now=new Date(),limit=12,state={},options={}){
+ if(!Number.isSafeInteger(limit)||limit<1||limit>50)throw Error('Limite invalido');
+ const {priorityIds=new Set(),slot=0}=options;
+ if(!Number.isSafeInteger(slot)||slot<0)throw Error('Rodizio invalido');
+ const {last,eligible}=participantEligible(atas,checks,now,state);
+ // R31: no máximo um terço do lote para atas explicitamente referenciadas
+ // ainda sem consulta canônica; demais vagas conservam o rodízio ordinário.
+ const priority=diverseParticipants(eligible.filter(a=>priorityIds.has(a.id)&&!last.has(a.id)),
+  last,Math.floor(limit/3),slot);
+ const reserved=new Set(priority.map(a=>a.id));
+ return [...priority,...diverseParticipants(eligible.filter(a=>!reserved.has(a.id)),last,limit-priority.length)];
+}
+/** Contagens da mesma coorte canônica, antes/depois; sem IDs ou papéis inferidos. */
+export function summarizeReferencedParticipation({atas,contracts,beforeChecks,afterChecks=beforeChecks,plan=[],now=new Date(),state={}}){
+ const refs=referencedAtaIds(atas,contracts);
+ const before=new Set(beforeChecks.map(c=>c.ataId)),after=new Set(afterChecks.map(c=>c.ataId));
+ const pending=new Set([...refs].filter(id=>!before.has(id)));
+ const {eligible}=participantEligible(atas,beforeChecks,now,state);
+ const selected=new Set(plan.map(a=>a.id));
+ const eligiblePending=eligible.filter(a=>pending.has(a.id)).length;
+ const selectedPending=[...pending].filter(id=>selected.has(id));
+ const newlyChecked=[...pending].filter(id=>after.has(id));
+ const report={referenced:refs.size,checkedBefore:refs.size-pending.size,pendingBefore:pending.size,
+  eligiblePending,blockedByCooldown:pending.size-eligiblePending,selectedPending:selectedPending.length,
+  newlyChecked:newlyChecked.length,newlyCheckedSelected:selectedPending.filter(id=>after.has(id)).length,
+  checkedAfter:[...refs].filter(id=>after.has(id)).length,pendingAfter:[...refs].filter(id=>!after.has(id)).length};
+ if(report.checkedAfter!==report.checkedBefore+report.newlyChecked||
+  report.pendingBefore!==report.pendingAfter+report.newlyChecked||
+  report.selectedPending>report.eligiblePending)
+  throw Error('Conservacao da coorte de participacao divergente');
+ return report;
+}
 async function main(){
  const atas=JSON.parse(await readFile('data/procurement/atas.json','utf8')).atas;
  let data;try{data=validateParticipants(JSON.parse(await readFile(path,'utf8')))}
@@ -81,15 +123,21 @@ async function main(){
  const limit=Number(process.env.PNCP_PARTICIPANTS_LIMIT||12);
  const statePath=process.env.PNCP_PARTICIPANT_STATE_PATH;
  const state=await readOperationalState(statePath);
- const plan=planParticipants(atas,data.checks,new Date(),limit,state);
+ const contracts=JSON.parse(await readFile('data/procurement/contracts.json','utf8')).contracts;
+ const planNow=new Date(),beforeChecks=data.checks.slice(),beforeState={...state};
+ const priorityIds=referencedAtaIds(atas,contracts);
+ const slot=Math.floor(planNow.getTime()/86400000);
+ const plan=planParticipants(atas,beforeChecks,planNow,limit,state,{priorityIds,slot});
  const byId=new Map(data.checks.map(c=>[c.ataId,c]));let material=0;
  console.log('Compras distintas no lote: '+new Set(plan.map(a=>a.procurementId)).size);
- console.log('Participacao ARP: '+JSON.stringify({atas:atas.length,checked:data.checks.length,pending:plan.length}));
+ console.log('Participacao ARP: '+JSON.stringify({atas:atas.length,checked:data.checks.length,planned:plan.length}));
+ console.log('R31: plano de participacao em atas referenciadas (somente contagens): '+JSON.stringify(summarizeReferencedParticipation({atas,contracts,beforeChecks,plan,now:planNow,state:beforeState})));
  if(process.argv.includes('--dry-run'))return;
- let success=0,failed=0,confirmed=0,candidate=0;
- const shapeTotals={};
+ let success=0,failed=0,confirmed=0,candidate=0,attempted=0,stopReason=null;
+ const shapeTotals={},failureReasons={};
  const now=new Date().toISOString().slice(0,10);
  for(const ata of plan){
+  attempted++;
   try{
    const result=await scanParticipants(ata);
    const old=byId.get(ata.id),next=mergeParticipantCheck(old,ata.id,result.campusRoles,now,{operational:Boolean(statePath),candidates:result.candidateRoles});
@@ -97,11 +145,17 @@ async function main(){
     data.checks=data.checks.filter(c=>c.ataId!==ata.id);data.checks.push(next);byId.set(ata.id,next);material++;
    }
    state[participationKey(next)]=now;
+   delete state[participationFailureKey(ata)];
    success++;if(result.campusRoles.length)confirmed++;
    if(result.candidateRoles.length)candidate++;
    for(const [key,value] of Object.entries(result.shape))shapeTotals[key]=(shapeTotals[key]||0)+value;
-  }catch(e){failed++;console.warn('Consulta de participantes não incorporada ('+
-   (e.code==='ARP_ROLE_CONFLICT'?'previous_evidence_conflict':Number.isInteger(e.status)?'HTTP '+e.status:'formato')+'); sem inferência de participação.')}
+  }catch(e){
+   failed++;
+   const reason=e.code==='ARP_ROLE_CONFLICT'?'previous_evidence_conflict':pncpDirectFailureReason(e);
+   failureReasons[reason]=(failureReasons[reason]||0)+1;
+   recordPncpFailure(state,participationFailureKey(ata),e,new Date());
+   if(pncpRestricted(e)){stopReason='http_'+e.status;break;}
+  }
  }
  if(material){
   data.checks.sort((a,b)=>a.ataId.localeCompare(b.ataId));
@@ -112,6 +166,8 @@ async function main(){
  await saveOperationalState(statePath,state);
  console.log('Formato PNCP (contagens agregadas, sem registros): '+JSON.stringify(shapeTotals));
  console.log('Participacao ARP: '+JSON.stringify({success,failed,confirmed,candidate,canonicalChanges:material,checked:data.checks.length}));
+ console.log('R31: execucao de participacao (somente contagens): '+JSON.stringify({planned:plan.length,attempted,failed,deferred:plan.length-attempted,stopReason,failureReasons}));
+ console.log('R31: resultado de participacao em atas referenciadas (somente contagens): '+JSON.stringify(summarizeReferencedParticipation({atas,contracts,beforeChecks,afterChecks:data.checks,plan,now:planNow,state:beforeState})));
 }
 if(process.argv[1]===fileURLToPath(import.meta.url))
- main().catch(e=>{console.error(e.message);process.exitCode=1});
+ main().catch(()=>{console.error('Coleta de participacao ARP interrompida; verificar dados e etapa.');process.exitCode=1});
