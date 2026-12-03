@@ -262,9 +262,6 @@ export function prioritizeRelatedImpacts(base,months,{slot=0,state={},now=new Da
  protectedIds:selected.map(t=>t.id),individualCandidateIds:[...wanted.values()].filter(t=>t.individual).map(t=>t.id),
  individualPriorityIds:selected.filter(t=>t.individual).map(t=>t.id)};
 }
-/** Reserva global para recuperar componentes de RAP, sem ampliar filas ou
- * substituir vínculos documentais explicitamente priorizados. Primeiro os
- * pares legados sem qualquer componente; os parciais seguem revisão normal. */
 /** R23: a mesma coorte elegível é confrontada com a fila final e o acervo
  * relido. Consulta encerrada vazia não equivale a vínculo financeiro.
  * Nenhuma identidade é devolvida ao log. O prefixo é de tarefas, não HTTP. */
@@ -294,6 +291,9 @@ export function summarizeIndividualImpactProgress(plan,tasks,months){
   states:state,accountingReconciled:false};
 }
 
+/** Reserva global para recuperar componentes de RAP, sem ampliar filas ou
+ * substituir vínculos documentais explicitamente priorizados. Primeiro os
+ * pares legados sem qualquer componente; os parciais seguem revisão normal. */
 export function prioritizeRapComponentRecovery(base,months,{state={},now=new Date(),slot=0,protectedIds=[],totalMonths=months.length,rapTrajectories=null}={}){
  const owners=new Map(),candidates=[],pendingByDoc=new Map();
  const trajectories=rapTrajectories??buildRapTrajectories(months,{today:currentDateInBrazil(now),totalMonths});
