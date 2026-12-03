@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {adaptPaymentRecovery,impactAttemptKey,summarizePaymentRelationRecovery} from '../src/enrich-month.mjs';
+import {adaptPaymentRecovery,impactAttemptKey,summarizePaymentRelationRecovery,prioritizeRelatedImpacts,summarizeIndividualImpactProgress} from '../src/enrich-month.mjs';
 const now=new Date('2026-12-01T16:00:00Z');
 const pid=(year,n)=>'15845926422'+year+'OB'+String(n).padStart(6,'0');
 const nid=(year,n)=>'15845926422'+year+'NE'+String(n).padStart(6,'0');
@@ -66,4 +66,36 @@ test('R1 aceita espécies documentais de fase 3 reconhecidas pelo coletor canôn
  assert.equal(r.summary.eligible,2);assert.ok(r.tasks.some(t=>t.id===p));
  const after=[month('2026-01',[doc(p,3,{paymentLinksChecked:true}),doc(q,3),doc(a,1)],[{from:p,to:a,cents:100}])];
  assert.equal(summarizePaymentRelationRecovery(rows,after,{requests:1}).newPairsWithKnownOrigin,1);
+});
+
+test('R23 reserva consultas individuais na quota relacional sem deslocar contratos ou aumentar lote',()=>{
+ const ns=n=>'158459264222026NS'+String(n).padStart(6,'0');
+ const ne=nid(2026,1),contract=nid(2026,2),regular=nid(2026,3);
+ const individual=[ns(1),ns(2),ns(3)],strong=ns(4),general=ns(5);
+ const docs=[doc(ne,1,{relatedIds:individual}),doc(contract,1,{relatedIds:[strong]}),
+  doc(regular,1,{relatedIds:[general]}),...individual.map(id=>doc(id,2,{date:'2026-01-11'})),
+  doc(strong,2),doc(general,2),...Array.from({length:10},(_,i)=>doc(ns(i+10),2))];
+ const m={...month('2026-01',docs),coverage:[{date:'2026-01-11',phase:2,complete:false,reason:'consulta_individual'}]};
+ const base=Array.from({length:10},(_,i)=>({kind:'liquidation',id:ns(i+10),month:m.month}));
+ const plan=prioritizeRelatedImpacts(base,[m],{now,slot:0,cguContracts:[{refs:[contract]}]});
+ assert.equal(plan.tasks.length,base.length);
+ assert.equal(plan.selected,4);
+ assert.equal(plan.contractPriority,1);
+ assert.equal(new Set(plan.tasks.map(t=>t.id)).size,base.length);
+ for(const id of [...individual,strong])assert.ok(plan.protectedIds.includes(id));
+ assert.deepEqual(summarizeIndividualImpactProgress(plan,plan.tasks,[m]),{
+  eligible:3,prioritized:3,planned:3,inFirst120:3,priorityNotPreserved:0,
+  states:{pending:3,checkedWithImpacts:0,checkedEmpty:0,missing:0,ambiguous:0},hintPairs:{expected:3,confirmed:0,unconfirmed:3},accountingReconciled:false});
+ const after={...m,documents:m.documents.map(d=>individual.slice(0,2).includes(d.id)?{...d,liquidationLinksChecked:true}:d),
+  relations:[{from:individual[0],to:ne,cents:100}]};
+ const report=summarizeIndividualImpactProgress(plan,plan.tasks,[after]);
+ assert.deepEqual(report.states,{pending:1,checkedWithImpacts:1,checkedEmpty:1,missing:0,ambiguous:0});
+ assert.deepEqual(report.hintPairs,{expected:3,confirmed:1,unconfirmed:2});
+ const wrong={...after,relations:[{from:individual[0],to:regular,cents:100}]};
+ assert.equal(summarizeIndividualImpactProgress(plan,plan.tasks,[wrong]).hintPairs.confirmed,0);
+ assert.ok(!JSON.stringify(report).includes(ne));
+ const cooling={[impactAttemptKey(m,individual[0],'liquidation')]:'2026-11-30'};
+ const retry=prioritizeRelatedImpacts(base,[m],{now,state:cooling,cguContracts:[{refs:[contract]}]});
+ assert.ok(!retry.individualCandidateIds.includes(individual[0]));
+ assert.ok(!retry.tasks.some(t=>t.id===individual[0]));
 });
