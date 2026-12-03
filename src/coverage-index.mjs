@@ -12,6 +12,7 @@ import {MODALITIES} from '../assets/pncp-modalities.js';
 import {buildRapTrajectories,summarizeRapReadiness} from '../assets/rap-trajectory.js';
 import {comprasAtaUrls} from './arp-details.mjs';
 import {summarizePncpReferenceGaps} from './pncp-reference-coverage.mjs';
+import {auditCguOriginRecovery} from './cgu-origin-recovery-audit.mjs';
 const ratio=(n,d)=>d?Number((100*n/d).toFixed(2)):null;
 const latest=values=>values.filter(Boolean).sort().at(-1)||null;
 const checked=(items,field)=>items.filter(x=>Boolean(x[field])).length;
@@ -90,6 +91,7 @@ export function buildCoverageIndex({months,manifest,procurement,notices,atas,ten
  for(const m of months)for(const r of m.relations)refs.add(r.to);
  const missing=[...refs].filter(id=>!origin.has(id));
  const contracts=procurement?.contracts||[],publications=notices?.notices||[];
+ const originRecovery=auditCguOriginRecovery({months,financialMissingIds:missing.filter(inScopeNe),contracts,cguContracts});
  const srp=publications.filter(n=>n.srp===true);
  const tenderItems=(tender?.procedures||[]).flatMap(p=>p.items);
  const ataIds=new Set((atas?.checks||[]).map(c=>c.procurementId));
@@ -146,7 +148,7 @@ export function buildCoverageIndex({months,manifest,procurement,notices,atas,ten
   revision:process.env.GITHUB_SHA||null,
   cgu:{months:rows.length,monthsWithFile:rows.filter(r=>known.has(r.month)).length,days:sum('days'),completeDays:sum('completeDays'),partialDays:sum('partialDays'),missingDays:sum('missingDays'),
    completePercent:ratio(sum('completeDays'),sum('days')),documents:sum('documents'),completePhases:[0,1,2].map(i=>rows.reduce((n,r)=>n+r.completePhases[i],0)),
-   missingOrigins:missing.filter(inScopeNe).length,originsBeforeCutoff:missing.filter(id=>!inScopeNe(id)).length,
+   missingOrigins:originRecovery.financialMissing,originsBeforeCutoff:missing.filter(id=>!inScopeNe(id)).length,originRecovery,
    pendingLiquidations:sum('pendingLiquidations'),pendingPayments:sum('pendingPayments'),pendingItems:sum('pendingItems'),
    pendingHistories:sum('itemHistories')-sum('checkedHistories'),missingDescriptions:sum('missingDescriptions'),phaseObservations:sum('phaseObservations'),liquidationReviews:sum('liquidationReviews'),
    lastCoveredDate:latest(checkpoints.filter(c=>c.date<today&&c.complete&&c.invalid===0).map(c=>c.date)),
