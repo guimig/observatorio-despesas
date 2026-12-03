@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {
  missingReferencedNe,chooseNeBatch,normalizeOriginalDetail,
  fetchCguOriginal,recoverReferencedNe,summarizeOriginalIssueFields,
- diagnoseOldestIssueDate,missingContractFinancialDocuments,normalizeRelatedFinancialDetail
+ diagnoseOldestIssueDate,missingContractFinancialDocuments,missingRelatedFinancialDocuments,normalizeRelatedFinancialDetail
 } from '../src/recover-cgu-originals.mjs';
 import {createCguBudget} from '../src/cgu-budget.mjs';
 import {applyTargetedOriginal,applyTargetedDocument,persistTargetedOriginal,emptyMonth,mergeMonth,validateMonth}
@@ -427,5 +427,51 @@ test('I1 alcançar teto após a última tarefa concluída não marca adiamento',
   const budget=createCguBudget({requests:1,spacingMs:0});
   const out=await recoverReferencedNe({root,now,token:'SECRET',limit:1,budget,fetchFn:async()=>json(detail(note24)),wait:async()=>{}});
   assert.equal(out.status,'complete');assert.equal(out.planned,1);assert.equal(out.recovered,1);assert.equal(out.budgetDeferred,0);assert.equal(out.telemetry.stopReason,'request_budget');
+ });
+});
+
+
+test('I10 recupera relacionados gerais apenas de NE única e no mesmo recorte, sem duplicar alvo',()=>{
+ const a=prefix+'2024NS000009',b=prefix+'2025OB000010',c=prefix+'2026DF000011';
+ const past=prefix+'2023OB000010',beforeOrigin=prefix+'2024OB000011',external='158125264222026OB000001';
+ const m=[listing([
+  {id:note24,phase:1,relatedIds:[a,b,ns,past,external,a]},
+  {id:note25,phase:1,relatedIds:[b,c,beforeOrigin]},
+  {id:note24b,phase:1,relatedIds:[c]},
+  {id:ns,phase:2}
+ ]),listing([{id:note24b,phase:1,relatedIds:[c]}])];
+ assert.deepEqual(missingRelatedFinancialDocuments(m),[a,b,c].sort());
+ assert.deepEqual(missingContractFinancialDocuments(m,[]),[]);
+ assert.deepEqual(missingContractFinancialDocuments(m,[{refs:[note24]}]),[a,b].sort());
+ assert.deepEqual(missingRelatedFinancialDocuments([listing([{id:note24b,phase:1,relatedIds:[a]}]),listing([{id:note24b,phase:1,relatedIds:[a]}])]),[]);
+ assert.deepEqual(missingRelatedFinancialDocuments([listing([{id:note25,phase:1,relatedIds:[beforeOrigin]}])]),[]);
+});
+test('I10 usa a mesma reserva, prioriza contrato e só incorpora documento sem inventar impacto',async()=>{
+ await temporary(async root=>{
+  const general=prefix+'2024NS000009',contract=prefix+'2026OB000009';
+  await persistTargetedOriginal(root,{...normalizeOriginalDetail(note24,detail(),{now}),relatedIds:[general]},now);
+  await persistTargetedOriginal(root,{...normalizeOriginalDetail(note25,detail(note25,{data:'2025-08-07'}),{now}),relatedIds:[contract]},now);
+  await mkdir(join(root,'data','procurement'),{recursive:true});
+  await writeFile(join(root,'data','procurement','cgu-contract-links.json'),JSON.stringify({schema_version:1,unit:'158459',contracts:[{id:42,reference:'2025-08-07',unitCode:'158459',refs:[note25]}]}));
+  const plan=await recoverReferencedNe({root,now,scope:'all',limit:1,slot:0,dryRun:true});
+  assert.equal(plan.missing,0);assert.equal(plan.financialMissing,2);assert.equal(plan.financialContractMissing,1);assert.equal(plan.financialRelatedMissing,1);
+  assert.equal(plan.planned,1);assert.equal(plan.financialContractSelected,1);assert.equal(plan.financialRelatedSelected,0);
+  const narrow=await recoverReferencedNe({root,now,scope:'all',year:'2024',limit:1,dryRun:true});
+  assert.equal(narrow.financialMissing,0);
+  const seen=[];
+  const fetchFn=async url=>{
+   const id=url.split('/').pop();seen.push(id);
+   return id===contract?json(detail(id,{fase:'Pagamento',data:'2026-11-20'})):json(detail(id,{fase:'Liquidacao',data:'2024-06-04'}));
+  };
+  const first=await recoverReferencedNe({root,now,scope:'all',limit:1,slot:0,token:'SECRET',wait:async()=>{},fetchFn});
+  assert.equal(first.financialRecovered,1);assert.deepEqual(seen,[contract]);
+  const second=await recoverReferencedNe({root,now,scope:'all',limit:1,slot:0,token:'SECRET',wait:async()=>{},fetchFn});
+  assert.equal(second.financialRelatedSelected,1);assert.equal(second.financialRecovered,1);assert.deepEqual(seen,[contract,general]);
+  const m=JSON.parse(await readFile(join(root,'data','months','2024-06.json'),'utf8'));
+  assert.equal(m.documents.find(d=>d.id===general)?.phase,2);
+  assert.equal(m.documents.find(d=>d.id===general)?.liquidationLinksChecked,undefined);
+  assert.equal(m.relations.some(r=>r.from===general),false);
+  assert.equal(m.coverage.find(c=>c.date==='2024-06-04'&&c.phase===2)?.complete,false);
+  assert.equal((await recoverReferencedNe({root,now,scope:'all',limit:1,dryRun:true})).financialMissing,0);
  });
 });

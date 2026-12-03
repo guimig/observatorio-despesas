@@ -119,23 +119,34 @@ export function missingReferencedNe(sources,{scope='interannual',contracts=[],cg
  return [...targets].sort((a,b)=>a.slice(11,15).localeCompare(b.slice(11,15))||
    a.localeCompare(b));
 }
-/** Identidade de origem financeira ausente, declarada pela NE de contrato CGU
- * inequivoco. Nunca usar valor documental ou presumir relacao NS -> OB. */
-export function missingContractFinancialDocuments(months,cguContracts=[]){
- const refs=new Map(),docs=new Map(),targets=new Set();
- for(const c of cguContracts)for(const ne of new Set(c.refs||[]))if(inScopeNe(ne))refs.set(ne,(refs.get(ne)||0)+1);
+/** Identidade financeira ausente declarada por NE canônica única.
+ * Não usa valor nem presume relação NS -> OB. */
+function missingFinancialByOrigin(months,originEligible,targetEligible=()=>true){
+ const docs=new Map(),targets=new Set();
  for(const m of months)for(const d of m.documents){
   if(!docs.has(d.id))docs.set(d.id,[]);
   docs.get(d.id).push(d);
  }
- for(const [id,count] of refs){
-  const found=docs.get(id);
-  if(count!==1||found?.length!==1||found[0].phase!==1)continue;
+ for(const [id,found] of docs){
+  if(!inScopeNe(id)||found.length!==1||found[0].phase!==1||!originEligible(id))continue;
   for(const other of found[0].relatedIds||[])
-   if(validRelatedPair(id,other)&&PARENT.test(other)&&!docs.has(other))targets.add(other);
+   if(validRelatedPair(id,other)&&PARENT.test(other)&&!docs.has(other)&&targetEligible(id,other))targets.add(other);
  }
  return [...targets].sort();
 }
+/** Preserva a prioridade de NE de contrato CGU inequívoco. */
+export function missingContractFinancialDocuments(months,cguContracts=[]){
+ const refs=new Map();
+ for(const c of cguContracts)for(const ne of new Set(c.refs||[]))if(inScopeNe(ne))refs.set(ne,(refs.get(ne)||0)+1);
+ return missingFinancialByOrigin(months,id=>refs.get(id)===1);
+}
+/** I10: recuperar identidade documental também sem contrato identificado,
+ * na mesma UG e recorte, sem inferir vínculo financeiro ou contratual.
+ * Uma referência anterior ao exercício da própria NE não entra nessa fila. */
+export function missingRelatedFinancialDocuments(months){
+ return missingFinancialByOrigin(months,()=>true,(ne,target)=>target.slice(11,15)>=ne.slice(11,15));
+}
+
 export function chooseNeBatch(targets,{limit=3,slot=0}={}){
  if(!Array.isArray(targets)||targets.some(id=>!inScopeNe(id))||
    new Set(targets).size!==targets.length||
@@ -311,12 +322,26 @@ export async function recoverReferencedNe({
  const today=now.toISOString().slice(0,10);
  const attemptKey=id=>stateKey(['cgu-original-retry-v1',id]);
  const due=id=>{const stamp=state[attemptKey(id)];return !validDay(stamp)||stamp>today||Date.parse(today)-Date.parse(stamp)>=2*86400000};
- const financial=scope==='all'&&year===null?missingContractFinancialDocuments(months,cguContracts).filter(id=>id.slice(11,15)<=today.slice(0,4)):[];
+ const financialEnabled=scope==='all'&&year===null;
+ const notFuture=id=>id.slice(11,15)<=today.slice(0,4);
+ const contractFinancial=financialEnabled?missingContractFinancialDocuments(months,cguContracts).filter(notFuture):[];
+ const contractTargets=new Set(contractFinancial);
+ const relatedFinancial=financialEnabled?missingRelatedFinancialDocuments(months).filter(id=>notFuture(id)&&!contractTargets.has(id)):[];
+ const financial=contractFinancial.concat(relatedFinancial);
  // Compartilhar as mesmas vagas e o mesmo orçamento de HTTP, sem ampliar lote.
+ // As identidades contratuais continuam prioritárias; só vagas restantes
+ // da reserva financeira são usadas por relacionados gerais.
  const dueNe=eligible.filter(due),dueFinancial=financial.filter(due);
  if(!Number.isSafeInteger(limit)||limit<1||limit>15||!Number.isSafeInteger(slot)||slot<0)throw Error('Plano NE invalido');
  const financialQuota=dueFinancial.length?Math.min(dueFinancial.length,dueNe.length?(limit===1?slot%2:Math.max(1,Math.floor(limit/3))):limit):0;
- const selectFinancial=financialQuota?dueFinancial.slice((slot*financialQuota)%dueFinancial.length).concat(dueFinancial.slice(0,(slot*financialQuota)%dueFinancial.length)).slice(0,financialQuota):[];
+ const pick=(rows,count)=>{
+  if(!rows.length||!count)return [];
+  const offset=(slot*count)%rows.length;
+  return rows.slice(offset).concat(rows.slice(0,offset)).slice(0,count);
+ };
+ const selectContract=pick(contractFinancial.filter(due),financialQuota);
+ const selectRelated=pick(relatedFinancial.filter(due),financialQuota-selectContract.length);
+ const selectFinancial=selectContract.concat(selectRelated);
  const neSlots=limit-selectFinancial.length;
  const declared=new Set(cguContracts.flatMap(c=>c.refs||[]));
  const priority=dueNe.filter(id=>declared.has(id));
@@ -327,7 +352,10 @@ export async function recoverReferencedNe({
  const output={status:dryRun?'dry_run':'complete',scope,missing:missing.length,
    missingByYear:byYear(missing),eligible:eligible.length,
    selected:byYear(selected.filter(inScopeNe)),planned:selected.length,attempted:0,budgetDeferred:0,budgetInterrupted:0,
-   recovered:0,unchanged:0,failures:{},financialMissing:financial.length,financialSelected:selectFinancial.length,financialAttempted:0,financialRecovered:0,financialUnchanged:0,deferred:eligible.length-dueNe.length+financial.length-dueFinancial.length};
+   recovered:0,unchanged:0,failures:{},financialMissing:financial.length,financialSelected:selectFinancial.length,
+   financialContractMissing:contractFinancial.length,financialRelatedMissing:relatedFinancial.length,
+   financialContractSelected:selectContract.length,financialRelatedSelected:selectRelated.length,
+   financialAttempted:0,financialRecovered:0,financialUnchanged:0,deferred:eligible.length-dueNe.length+financial.length-dueFinancial.length};
  if(!dryRun&&!selected.length&&(missing.length||financial.length))output.status='no_eligible';
  if(dryRun||!selected.length)return output;
  if(!token||typeof token!=='string')throw Error('CGU_API_KEY ausente');
