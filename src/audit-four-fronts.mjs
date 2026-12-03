@@ -20,12 +20,40 @@ import {createJointEvidenceAudit} from './joint-evidence-audit.mjs';
 import {summarizePncpReferenceGaps} from './pncp-reference-coverage.mjs';
 import {planMissingNotices} from './pncp-notices-detail.mjs';
 import {planLinkedInstruments} from './recover-pncp-linked-instruments.mjs';
+import {planAtas,prioritizeMissingAtas} from './collect-pncp-atas.mjs';
 import {buildRapTrajectories,summarizeRapLocalReadiness,summarizeRapReadiness} from '../assets/rap-trajectory.js';
+/** I13: simula a seleção das compras SRP para consulta de atas.
+ * Usa checkpoints canônicos, sem cache de execução. A quota do workflow
+ * regular é 24 compras; várias atas podem depender de uma só compra.
+ */
+function auditAtaRecoveryPlan({contracts,notices,atas,ataChecks,eligibleParents,now}){
+ if(!Array.isArray(ataChecks))return {available:false};
+ const limit=24,day=Math.floor(now.getTime()/86400000);
+ const ordinary=planAtas(notices,ataChecks,now,limit,day*limit);
+ const {plan,missing}=prioritizeMissingAtas(ordinary,notices,atas,contracts,limit,day);
+ const ordinaryIds=new Set(ordinary.map(n=>n.pncpId)),selected=new Set(plan.map(n=>n.pncpId));
+ const targeted=[...eligibleParents].filter(([id])=>selected.has(id));
+ const refs=entries=>entries.reduce((n,[,count])=>n+count,0);
+ const totalReferences=refs([...eligibleParents]),selectedReferences=refs(targeted);
+ const recent=new Map(ataChecks.map(c=>[c.procurementId,c.checkedAt]));
+ const recentTargeted=targeted.filter(([id])=>recent.has(id)&&
+  now.getTime()-Date.parse(recent.get(id)+'T00:00:00Z')<30*86400000).length;
+ const unexpected=[...selected].filter(id=>missing.has(id)&&!eligibleParents.has(id)).length;
+ return {available:true,scope:'canonical_simulation_without_operational_cache',limit,
+  reservedPriorityLimit:Math.floor(limit/2),ordinaryPlanned:ordinary.length,planned:plan.length,
+  eligiblePurchases:eligibleParents.size,eligibleAtaReferences:totalReferences,
+  selectedPurchases:targeted.length,selectedAtaReferences:selectedReferences,
+  unselectedPurchases:eligibleParents.size-targeted.length,unselectedAtaReferences:totalReferences-selectedReferences,
+  selectedOutsideOrdinaryPlan:targeted.filter(([id])=>!ordinaryIds.has(id)).length,
+  selectedWithRecentCanonicalCheck:recentTargeted,
+  unexpectedTargetedPurchases:unexpected,duplicateSelections:plan.length-selected.size,
+  caveat:'Simulacao de selecao, nao consulta ou recuperacao. O cache operacional pode alterar o plano ordinario; a prioridade por ata ausente pode selecionar compra recentemente consultada.'};
+}
 /** I10/I11: confronta lacunas com planejamento padrão, sem HTTP.
  * Identidades são usadas apenas em memória; o relatório contém contagens.
  * Um sublote saturado não significa seleção de toda a fila.
  */
-export function auditPncpRecoveryPlan({contracts,notices,atas,arpDetails,relationTargets=new Map(),now=new Date()}){
+export function auditPncpRecoveryPlan({contracts,notices,atas,arpDetails,ataChecks,relationTargets=new Map(),now=new Date()}){
  const eligible={purchases:new Set(),instruments:new Set()},ataDependencies=new Map();
  const gaps=summarizePncpReferenceGaps({contracts,notices,atas,details:arpDetails},{onGap:gap=>{
   if(gap.status==='eligible'&&eligible[gap.kind])eligible[gap.kind].add(gap.id);
@@ -58,9 +86,10 @@ export function auditPncpRecoveryPlan({contracts,notices,atas,arpDetails,relatio
   purchases:compare(eligible.purchases,noticeLimit,purchases),
   instruments:compare(eligible.instruments,reverseLimit,reverse)},
   ataDependencies:dependencies,
+  ataPlanning:auditAtaRecoveryPlan({contracts,notices,atas,ataChecks,eligibleParents:ataDependencies.get('eligible')||new Map(),now}),
   caveat:'Simulacao sem API; paridade verifica identidades selecionadas, nao disponibilidade remota ou recuperacao. Atas dependem da contratacao SRP catalogada; selecionar a compra nao comprova sua recuperacao.'};
 }
-export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,budgetHistory={},now=new Date(),onNdEligible=()=>{}}){
+export function auditFourFronts({months,contracts,notices,atas,arpDetails,ataChecks,tender,cguContracts,dictionaries,budgetHistory={},now=new Date(),onNdEligible=()=>{}}){
  const financial=diagnoseCoverage(months,{now});
  const index=buildIntegratedIndex({months,contracts,notices,atas,arpDetails,tender,cguContracts,totalMonths:months.length});
  const integration=summarizeIntegratedCoverage(index);
@@ -99,7 +128,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
    tenderItems:items.length,tenderItemsWithResults:items.filter(i=>Array.isArray(i.results)&&i.results.length>0).length,
    arpWithCompras:arpDetails.filter(a=>a.compras).length,
    arpWithUnitItems:arpDetails.filter(a=>a.unitItems?.length).length,
-   referenceRecovery:auditPncpRecoveryPlan({contracts,notices,atas,arpDetails,relationTargets:itemRelationRecovery.priorityNotices,now})},
+   referenceRecovery:auditPncpRecoveryPlan({contracts,notices,atas,arpDetails,ataChecks,relationTargets:itemRelationRecovery.priorityNotices,now})},
   budget:{uo:'26422',dictionaryYears:dictionaries.map(d=>({year:d.year,rows:d.rows.length})),
    monetaryCatalogIntegrated:!!(budgetHistory.annual?.years?.length&&budgetHistory.indices&&budgetHistory.legacy),
    annualYears:budgetHistory.annual?.years?.length||0,
@@ -130,7 +159,7 @@ export async function readFourFrontsInputs(root=process.cwd(),now=new Date(),{
   read('siop/dictionaries.json'),budget()]);
  return {months,contracts:contracts.contracts,notices:notices.notices,
   contractCoverage:contracts.coverage,noticeCoverage:notices.coverage,
-  atas:atas.atas,arpDetails:arp.details,tender,cguContracts:cgu.contracts,dictionaries:siop.dictionaries,budgetHistory,now};
+  atas:atas.atas,ataChecks:atas.checks,arpDetails:arp.details,tender,cguContracts:cgu.contracts,dictionaries:siop.dictionaries,budgetHistory,now};
 }
 export async function readFourFrontsAudit(root=process.cwd(),now=new Date()){
  return auditFourFronts(await readFourFrontsInputs(root,now));
