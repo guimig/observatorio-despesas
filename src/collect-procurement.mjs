@@ -3,7 +3,7 @@ import {readCguContractEvidence} from './cgu-contract-evidence.mjs';
 /** Coleta independente de PNCP e Compras.gov, sem chave ou documentos brutos. */
 import {fileURLToPath} from 'node:url';
 import {appendFile} from 'node:fs/promises';
-import {CAMPUS_UG,CAMPUS_CNPJ,REITORIA_CNPJ,monthBounds,scanPncpScope,scanCompras,describeCatalogFailure} from './procurement.mjs';
+import {CAMPUS_UG,CAMPUS_CNPJ,REITORIA_CNPJ,monthBounds,scanPncpScope,scanCompras,describeCatalogFailure,PNCP_SKIPPED_REASONS} from './procurement.mjs';
 import {pncpRestricted} from './pncp-recovery-control.mjs';
 import {writeProcurement,readProcurement} from './procurement-store.mjs';
 
@@ -38,9 +38,18 @@ export async function scanPncpMonthly(month,{maxPages=15,scanScope=scanPncpScope
  for(const [org,scope] of scopes){
   if(stop){scopeResults.push({scope,status:'deferred'});continue;}
   try{
-   const result=await scanScope(month,org,{maxPages,requireOrgMatch:true,...(fetcher?{fetcher}:{})});
+   const skippedReasons={};
+   const onSkipped=reason=>{
+    const key=PNCP_SKIPPED_REASONS.includes(reason)?reason:'unclassified';
+    skippedReasons[key]=(skippedReasons[key]||0)+1;
+   };
+   const result=await scanScope(month,org,{maxPages,requireOrgMatch:true,onSkipped,...(fetcher?{fetcher}:{})});
+   const classified=Object.values(skippedReasons).reduce((n,x)=>n+x,0);
+   if(!Number.isSafeInteger(result.skipped)||result.skipped<classified)throw Error('Contagem de rejeicoes PNCP invalida');
+   if(result.skipped>classified)skippedReasons.unclassified=(skippedReasons.unclassified||0)+result.skipped-classified;
    scopeEvidence.push(org);records.push(...result.records);skipped+=result.skipped;
-   scopeResults.push({scope,status:result.skipped?'partial':'complete',count:result.records.length,skipped:result.skipped});
+   scopeResults.push({scope,status:result.skipped?'partial':'complete',count:result.records.length,skipped:result.skipped,
+    ...(result.skipped?{skippedReasons}:{})});
   }catch(error){
    scopeResults.push({scope,status:'unavailable',...describeCatalogFailure(error)});
    stop=pncpRestricted(error);

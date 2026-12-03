@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
  CAMPUS_CNPJ,REITORIA_CNPJ,pncpUrl,comprasUrl,uasgUrl,monthBounds,
- normalizePncp,normalizeCompras,scanPncp,scanCompras,matchDocumentContract,
+ normalizePncp,normalizeCompras,scanPncp,scanPncpScope,scanCompras,matchDocumentContract,
  paginate,requestPublicJSON,describeCatalogFailure,HttpFailure
 } from '../src/procurement.mjs';
 import {blankProcurement,mergeProcurement,validateProcurement} from '../src/procurement-store.mjs';
@@ -340,4 +340,53 @@ test('B3: presença de total de registros tem de ser consistente em todas as pá
 test('B3: recuperação integral não trata resposta de outro CNPJ como evidência do escopo',async()=>{
  const result=await scanPncp('2026-11',{fetcher:async()=>({data:[fixture()],totalPaginas:1,totalRegistros:1})});
  assert.equal(result.records.length,1);assert.equal(result.skipped,1);
+});
+
+
+test('R28: classificacao exclusiva das rejeicoes PNCP preserva limites e cobertura parcial',async()=>{
+ const reitoria=(n,year=2026,type=2)=>fixture(REITORIA_CNPJ+'-'+type+'-'+String(n).padStart(6,'0')+'/'+year);
+ const other='12345678000199';
+ const rows=[
+  reitoria(1),
+  null,
+  {...reitoria(2),numeroControlePNCP:'private_marker'},
+  fixture(other+'-2-000003/2026'),
+  {...reitoria(4),dataPublicacaoPncp:'2026-11-31'},
+  {...reitoria(5),dataPublicacaoPncp:'2026-10-01'},
+  fixture(CAMPUS_CNPJ+'-2-000006/2026'),
+  {...fixture(CAMPUS_CNPJ+'-2-000007/2026'),orgaoEntidade:{cnpj:REITORIA_CNPJ}},
+  reitoria(8,2026,1),
+  reitoria(9,2023)
+ ];
+ const fetcher=async url=>new URL(url).searchParams.get('cnpjOrgao')===CAMPUS_CNPJ?
+  {data:[],totalPaginas:0,totalRegistros:0}:{data:rows,totalPaginas:1,totalRegistros:rows.length};
+ const result=await scanPncpMonthly('2026-11',{fetcher});
+ assert.equal(result.status,'partial');assert.equal(result.skipped,9);assert.equal(result.records.length,1);
+ assert.equal(result.scopeResults[0].status,'complete');assert.equal(result.scopeResults[0].skippedReasons,undefined);
+ assert.deepEqual(result.scopeResults[1].skippedReasons,{
+  invalid_record_shape:1,invalid_pncp_identity:1,outside_institutional_org:1,invalid_publication_date:1,
+  publication_month_mismatch:1,queried_org_mismatch:1,identity_org_mismatch:1,identity_not_instrument:1,identity_before_cutoff:1
+ });
+ const scan={source:'pncp',month:'2026-11',...result};
+ const report=summarizeContractScans([scan]);
+ assert.equal(report.status,'partial');
+ assert.equal(report.sources[0].scopeResults[1].skipped,9);
+ assert.ok(!JSON.stringify(report).includes('private_marker'));assert.ok(!JSON.stringify(report).includes(idCampus));
+ const data=mergeProcurement(null,[scan]).data;
+ assert.equal(data.coverage[0].status,'partial');assert.equal(data.coverage[0].skipped,9);
+ assert.ok(!JSON.stringify(data.coverage).includes('skippedReasons'));
+});
+test('R28: observador opcional nao altera contrato da funcao e classes arbitrarias nao entram no log',async()=>{
+ const reasons=[];
+ const r=await scanPncpScope('2026-11',CAMPUS_CNPJ,{requireOrgMatch:true,onSkipped:x=>reasons.push(x),
+  fetcher:async()=>({data:[fixture()],totalPaginas:1,totalRegistros:1})});
+ assert.deepEqual(r,{records:[],skipped:1});assert.deepEqual(reasons,['queried_org_mismatch']);
+ const compatible=await scanPncpScope('2026-11',CAMPUS_CNPJ,{fetcher:async()=>({data:[fixture()],totalPaginas:1,totalRegistros:1})});
+ assert.equal(compatible.records.length,1);assert.equal(compatible.skipped,0);
+ const result=await scanPncpMonthly('2026-11',{scanScope:async(month,org,{onSkipped})=>{
+  if(org===CAMPUS_CNPJ)return {records:[],skipped:0};
+  onSkipped('private_marker');return {records:[],skipped:2};
+ }});
+ assert.deepEqual(result.scopeResults[1].skippedReasons,{unclassified:2});
+ assert.equal(result.status,'partial');assert.ok(!JSON.stringify(result).includes('private_marker'));
 });
