@@ -47,3 +47,55 @@ test('R41: rejeita identidade divergente, pagina incompleta e restricao de acess
  const oversized=await runArpIdProbe(input,{fetchFn:async()=>new Response('x'.repeat(257*1024))});
  assert.ok(oversized.results.every(r=>r.stages[0].status==='response_too_large'));
 });
+
+import {scanComprasArpById,planArpDirectIds,arpDirectAttemptKey,arpFailureCategory,applyArpDetail} from '../src/arp-details.mjs';
+test('R42: rota direta usa duas chamadas e os mesmos criterios canonicos sem fallback',async()=>{
+ const s=samples[0],calls=[];
+ const r=await scanComprasArpById(s.ata,s.notice,{fetcher:async raw=>{
+  const url=new URL(raw);calls.push(url.pathname);
+  assert.equal(url.origin,'https://dadosabertos.compras.gov.br');
+  assert.equal(url.searchParams.get('numeroControlePncpAta'),s.contract.ataControl);
+  assert.deepEqual([...url.searchParams.keys()],['numeroControlePncpAta']);
+  return env([url.pathname.includes('Item_Id')?s.row:s.header]);
+ }});
+ assert.deepEqual(calls,['/modulo-arp/1.1_consultarARP_Id','/modulo-arp/2.1_consultarARPItem_Id']);
+ assert.equal(r.ok,true);assert.equal(r.data.items.length,1);
+ const d=applyArpDetail(null,s.ata,'compras',r.data);
+ assert.equal(d.compras.items[0].supplierCnpj,s.row.niFornecedor);
+});
+test('R42: rejeita fornecedor ausente, controle divergente e paginacao incompleta sem novas consultas',async()=>{
+ const s=samples[0];let calls=0;
+ await assert.rejects(scanComprasArpById(s.ata,s.notice,{fetcher:async url=>{
+  calls++;return env([url.includes('Item_Id')?{...s.row,niFornecedor:null}:s.header]);
+ }}),e=>arpFailureCategory(e)==='item_supplier_missing');
+ assert.equal(calls,2);
+ calls=0;
+ await assert.rejects(scanComprasArpById(s.ata,s.notice,{fetcher:async()=>{
+  calls++;return env([s.header,{...s.header,numeroControlePncpAta:'other'}]);
+ }}),e=>arpFailureCategory(e)==='direct_identity_conflict');
+ assert.equal(calls,1);
+ calls=0;
+ await assert.rejects(scanComprasArpById(s.ata,s.notice,{fetcher:async()=>{
+  calls++;return {...env([s.header]),totalRegistros:2,totalPaginas:2,paginasRestantes:1};
+ }}),e=>arpFailureCategory(e)==='page_limit');
+ assert.equal(calls,1);
+ calls=0;
+ await assert.rejects(scanComprasArpById(s.ata,s.notice,{fetcher:async()=>{
+  calls++;throw Object.assign(Error('restricted'),{status:429});
+ }}),e=>e.status===429);
+ assert.equal(calls,1);
+});
+test('R42: substitui ate duas vagas ordinarias apenas em atas prioritarias pendentes',()=>{
+ const rows=Array.from({length:10},(_,i)=>make(i+10,2026));
+ const plan=rows.map(s=>s.ata),priorityIds=new Set(plan.slice(0,6).map(a=>a.id));
+ const now=new Date('2026-12-03T12:00:00Z');
+ const details=[{ataId:plan[0].id,compras:{}}];
+ const state={[arpDirectAttemptKey(plan[1])]:'2026-12-02'};
+ const direct=planArpDirectIds(plan,details,{priorityIds,state,now});
+ assert.deepEqual([...direct],[plan[2].id,plan[3].id]);
+ assert.equal(plan.length,10);assert.equal(plan.filter(a=>!direct.has(a.id)).length,8);
+ assert.equal(planArpDirectIds(plan.slice(0,2),[],{priorityIds,now}).size,0);
+ assert.deepEqual([...planArpDirectIds(plan.slice(0,3),[],{priorityIds,now})],[plan[0].id]);
+ assert.deepEqual([...planArpDirectIds(plan,details,{priorityIds,state,now:new Date('2027-01-02T00:00:00Z')})],[plan[1].id,plan[2].id]);
+ assert.equal(planArpDirectIds(plan,[],{now}).size,0);
+});
