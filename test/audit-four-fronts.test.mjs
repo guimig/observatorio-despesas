@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {auditFourFronts} from '../src/audit-four-fronts.mjs';
+import {auditFourFronts,auditPncpRecoveryPlan} from '../src/audit-four-fronts.mjs';
 test('baseline separa frentes e nao confunde catalogo vazio com cobertura completa',()=>{
  const r=auditFourFronts({months:[],contracts:[],notices:[],atas:[],arpDetails:[],
   tender:{procedures:[]},cguContracts:[],dictionaries:[{year:2024,rows:[{label:'private_marker'}]}],
@@ -36,4 +36,28 @@ test('auditoria das frentes inclui C4 sem API e sem autorizar montantes',()=>{
  assert.equal(r.budgetCrosswalk.years.length,3);
  assert.equal(r.budgetCrosswalk.years[0].coverage.closedDays,366);
  assert.equal(r.budgetCrosswalk.years[0].coverage.missingDays,366);
+});
+
+test('I10: planejamento padrão confronta lacunas elegíveis sem contar referências externas ou anteriores',()=>{
+ const p='10635424000186-1-000001/2025',i='10635424000186-2-000001/2025';
+ const a=p+':ata:1';
+ const r=auditPncpRecoveryPlan({contracts:[
+  {procurementId:p,ataControl:p+'-000001'},
+  {procurementId:'10635424000186-1-000001/2023'},
+  {procurementId:'12345678000199-1-000001/2025'}
+ ],notices:[],atas:[{id:a}],arpDetails:[{ataId:a,instruments:[{pncpId:i},{pncpId:i}]}],
+ now:new Date('2026-12-03T12:00:00Z')});
+ assert.deepEqual(r.gaps.purchases,{total:3,eligible:1,beforeCutoff:1,outsideOrg:1});
+ assert.equal(r.planning.instruments.planned,1);
+ assert.equal(r.planning.instruments.countMatches,true);
+ assert.equal(r.planning.purchases.limit,29);
+ assert.equal(r.planning.purchases.countMatches,true);
+ assert.ok(!JSON.stringify(r).includes(p));
+ assert.ok(!JSON.stringify(r).includes(i));
+});
+test('I10: lote saturado não representa recuperação integral',()=>{
+ const contracts=Array.from({length:40},(_,n)=>({procurementId:'10635424000186-1-'+String(n+1).padStart(6,'0')+'/2025'}));
+ const r=auditPncpRecoveryPlan({contracts,notices:[],atas:[],arpDetails:[],now:new Date('2026-12-03T12:00:00Z')});
+ assert.deepEqual(r.planning.purchases,{eligible:40,limit:30,planned:30,expectedWithinLimit:30,countMatches:true,limited:true});
+ assert.equal(r.planning.instruments.planned,0);
 });

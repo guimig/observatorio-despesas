@@ -17,11 +17,33 @@ import {auditFinancialRelations} from './financial-relation-audit.mjs';
 import {buildItemRelationRecovery} from './item-relation-recovery.mjs';
 import {buildContractRelationRecovery} from './contract-relation-recovery.mjs';
 import {createJointEvidenceAudit} from './joint-evidence-audit.mjs';
+import {summarizePncpReferenceGaps} from './pncp-reference-coverage.mjs';
+import {planMissingNotices} from './pncp-notices-detail.mjs';
+import {planLinkedInstruments} from './recover-pncp-linked-instruments.mjs';
 import {buildRapTrajectories,summarizeRapLocalReadiness,summarizeRapReadiness} from '../assets/rap-trajectory.js';
+/** I10: confronta o índice de lacunas com o planejamento padrão, sem HTTP.
+ * Paridade de contagens no lote não prova igualdade de todas as identidades,
+ * principalmente quando o limite está saturado. A divergência é diagnóstica.
+ */
+export function auditPncpRecoveryPlan({contracts,notices,atas,arpDetails,relationTargets=new Map(),now=new Date()}){
+ const gaps=summarizePncpReferenceGaps({contracts,notices,atas,details:arpDetails});
+ const slot=Math.floor(now.getTime()/86400000),batch=30,reverseLimit=Math.floor(batch/4);
+ const reverse=planLinkedInstruments({contracts},arpDetails,{limit:reverseLimit,slot});
+ const noticeLimit=Math.max(1,batch-reverse.length);
+ const purchases=planMissingNotices({contracts},{notices},{count:noticeLimit,slot,relationTargets});
+ const compare=(eligible,limit,planned)=>({eligible,limit,planned,
+  expectedWithinLimit:Math.min(eligible,limit),countMatches:planned===Math.min(eligible,limit),
+  limited:eligible>limit});
+ return {gaps,planning:{scope:'default_dry_run_count_comparison',batch,
+  purchases:compare(gaps.purchases.eligible,noticeLimit,purchases.length),
+  instruments:compare(gaps.instruments.eligible,reverseLimit,reverse.length)},
+  caveat:'Simulacao por contagem, sem API; nao prova identidade integral do conjunto, disponibilidade remota ou recuperacao. Atas dependem da contratacao SRP catalogada.'};
+}
 export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender,cguContracts,dictionaries,budgetHistory={},now=new Date(),onNdEligible=()=>{}}){
  const financial=diagnoseCoverage(months,{now});
  const index=buildIntegratedIndex({months,contracts,notices,atas,arpDetails,tender,cguContracts,totalMonths:months.length});
  const integration=summarizeIntegratedCoverage(index);
+ const itemRelationRecovery=buildItemRelationRecovery(index);
  const coverageByYear={};
  for(const m of auditBaseline(financial).months){
   const year=m.month.slice(0,4),c=coverageByYear[year]??={closedDays:0,completeDays:0,partialDays:0,missingDays:0};
@@ -55,7 +77,8 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
    commitmentQueriesUnavailable:contracts.filter(c=>c.commitmentStatus==='unavailable').length,
    tenderItems:items.length,tenderItemsWithResults:items.filter(i=>Array.isArray(i.results)&&i.results.length>0).length,
    arpWithCompras:arpDetails.filter(a=>a.compras).length,
-   arpWithUnitItems:arpDetails.filter(a=>a.unitItems?.length).length},
+   arpWithUnitItems:arpDetails.filter(a=>a.unitItems?.length).length,
+   referenceRecovery:auditPncpRecoveryPlan({contracts,notices,atas,arpDetails,relationTargets:itemRelationRecovery.priorityNotices,now})},
   budget:{uo:'26422',dictionaryYears:dictionaries.map(d=>({year:d.year,rows:d.rows.length})),
    monetaryCatalogIntegrated:!!(budgetHistory.annual?.years?.length&&budgetHistory.indices&&budgetHistory.legacy),
    annualYears:budgetHistory.annual?.years?.length||0,
@@ -65,7 +88,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,tender
    annualYearsUnderReview:budgetHistory.annual?.years?.filter(r=>r.status==='review_zero').length||0,
    legacyMonths:budgetHistory.legacy?.months?.length||0,
    indexReference:commonReference(budgetHistory.indices?.series),accountingReconciled:false},
-  integration,financialRelations:auditFinancialRelations(months,index),itemRelationRecovery:buildItemRelationRecovery(index).report,contractRelationRecovery:buildContractRelationRecovery(index,contracts).report,
+  integration,financialRelations:auditFinancialRelations(months,index),itemRelationRecovery:itemRelationRecovery.report,contractRelationRecovery:buildContractRelationRecovery(index,contracts).report,
   rapReadiness:summarizeRapReadiness(rapTrajectories),rapLocalReadiness:summarizeRapLocalReadiness(rapTrajectories),budgetCrosswalk,expenseNature,ndPilot,jointEvidence,classificationRecoveryPlan,
   caveat:'Contagens do acervo examinado; nao representam cobertura total, atribuicao de campus ou saldos homologados.'};
 }
