@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {participantsUrl,normalizeParticipants,scanParticipants,classifyCampusPart} from '../src/pncp-ata-participants.mjs';
-import {planParticipants,validateParticipants,validateParticipantReferences,mergeParticipantCheck,participationKey,referencedAtaIds,participationFailureKey,summarizeReferencedParticipation} from '../src/collect-pncp-ata-participants.mjs';
+import {planParticipants,validateParticipants,validateParticipantReferences,mergeParticipantCheck,participationKey,referencedAtaIds,participationFailureKey,summarizeReferencedParticipation,summarizeLegacyParticipation} from '../src/collect-pncp-ata-participants.mjs';
 const ata={id:'10635424000186-1-000001/2026:ata:1',procurementId:'10635424000186-1-000001/2026',sequence:1};
 test('consulta lista de partes PNCP sem inferir contratacao',async()=>{
  assert.match(participantsUrl(ata),/\/atas\/1\/partesenvolvidas$/);
@@ -135,7 +135,7 @@ test('R31: reserva apenas um terco para atas referenciadas sem consulta, sem dup
  const priorityIds=referencedAtaIds(atas,contracts);
  assert.equal(priorityIds.size,5);
  const now=new Date('2026-12-03T12:00:00Z');
- const checks=[{ataId:refs[0].id,checkedAt:'2026-10-01',campusRoles:[]}];
+ const checks=[{ataId:refs[0].id,checkedAt:'2026-10-01',campusRoles:[],candidateRoles:[]}];
  const plan=planParticipants(atas,checks,now,6,{}, {priorityIds,slot:0});
  assert.equal(plan.length,6);assert.equal(new Set(plan.map(a=>a.id)).size,6);
  assert.ok(plan.slice(0,2).every(a=>priorityIds.has(a.id)&&a.id!==refs[0].id));
@@ -159,4 +159,45 @@ test('R31: cooldown de falha evita repeticao sem declarar consulta concluida',()
  assert.equal(report.blockedByCooldown,1);assert.equal(report.eligiblePending,0);
  assert.equal(planParticipants([ata],[],new Date('2026-12-04T12:00:00Z'),30,state,{priorityIds}).length,1);
  assert.equal(planParticipants([ata],[],now,30,{[participationFailureKey(ata)]:'2099-01-01'},{priorityIds}).length,1);
+});
+
+test('R34: reserva geral para revisao legada elegivel preserva a reserva R31 e o tamanho do lote',()=>{
+ const make=n=>{const p='10635424000186-1-'+String(n).padStart(6,'0')+'/2026';return {id:p+':ata:1',procurementId:p,sequence:1}};
+ const atas=Array.from({length:24},(_,i)=>make(i+1)),refs=atas.slice(12);
+ const contracts=refs.map(a=>({ataControl:a.procurementId+'-000001'})),priorityIds=referencedAtaIds(atas,contracts);
+ const [legacy,waiting,cooling,modern]=refs;
+ const checks=[
+  {ataId:legacy.id,checkedAt:'2026-10-01',campusRoles:[]},
+  {ataId:waiting.id,checkedAt:'2026-11-21',campusRoles:[]},
+  {ataId:cooling.id,checkedAt:'2026-10-01',campusRoles:[]},
+  {ataId:modern.id,checkedAt:'2026-10-01',campusRoles:[],candidateRoles:[]}
+ ];
+ const now=new Date('2026-12-03T12:00:00Z'),state={[participationFailureKey(cooling)]:'2026-12-03'};
+ const plan=planParticipants(atas,checks,now,6,state,{priorityIds,slot:0});
+ assert.equal(plan.length,6);assert.equal(new Set(plan.map(a=>a.id)).size,6);
+ assert.ok(plan.slice(0,2).every(a=>priorityIds.has(a.id)&&!checks.some(c=>c.ataId===a.id)));
+ assert.equal(plan[2].id,legacy.id);
+ assert.ok(!plan.some(a=>[waiting.id,cooling.id].includes(a.id)));
+ const upgraded=mergeParticipantCheck(checks[0],legacy.id,[],'2026-12-03',{operational:true,candidates:[]});
+ assert.deepEqual(upgraded.candidateRoles,[]);assert.notEqual(upgraded,checks[0]);
+ const r=summarizeLegacyParticipation({atas,contracts,beforeChecks:checks,afterChecks:[upgraded,...checks.slice(1)],plan,now,state});
+ assert.deepEqual(r,{legacyBefore:3,canonicalEarliestDue:'2026-10-31',waitingInterval:1,blockedByCooldown:1,eligible:1,selected:1,upgraded:1,upgradedSelected:1,upgradedCandidate:0,upgradedConfirmed:0,legacyAfter:2});
+ assert.ok(!JSON.stringify(r).includes(legacy.id));
+});
+test('R34: consulta antiga ainda nao elegivel nao consome reserva, e cache adia elegibilidade',()=>{
+ const contracts=[{ataControl:ata.procurementId+'-000001'}],priorityIds=referencedAtaIds([ata],contracts);
+ const checks=[{ataId:ata.id,checkedAt:'2026-11-21',campusRoles:[]}];
+ const early=new Date('2026-12-03T12:00:00Z');
+ const next=new Date('2026-12-21T00:00:00Z');
+ const args={atas:[ata],contracts,beforeChecks:checks};
+ assert.deepEqual(planParticipants([ata],checks,early,30,{}, {priorityIds}),[]);
+ assert.equal(summarizeLegacyParticipation({...args,now:early}).canonicalEarliestDue,'2026-12-21');
+ const plan=planParticipants([ata],checks,next,30,{}, {priorityIds});
+ assert.equal(plan.length,1);
+ const state={[participationKey(checks[0])]:'2026-12-01'};
+ assert.equal(planParticipants([ata],checks,next,30,state,{priorityIds}).length,0);
+ assert.equal(summarizeLegacyParticipation({...args,now:next,state}).waitingInterval,1);
+ const candidate=mergeParticipantCheck(checks[0],ata.id,[],'2026-12-21',{operational:true,candidates:[2]});
+ const r=summarizeLegacyParticipation({...args,now:next,plan,afterChecks:[candidate]});
+ assert.equal(r.upgradedCandidate,1);assert.equal(r.upgradedConfirmed,0);assert.equal(r.legacyAfter,0);
 });
