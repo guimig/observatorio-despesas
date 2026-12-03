@@ -3,7 +3,7 @@ import {readFile,writeFile,rename,unlink} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {readOperationalState,saveOperationalState} from './operational-state.mjs';
 import {validateParticipantReferences,referencedAtaIds} from './collect-pncp-ata-participants.mjs';
-import {applyArpDetail,planArpDetails,summarizeReferencedArpDetails,comprasAtaUrls,arpKey,scanComprasArp,scanAtaInstruments,inspectArpBalances,planArpUnitProbes,summarizeArpUnitCoverage,scanArpUnit,applyArpUnit,scanAtaFiles,memoizedArpFetcher,arpFailureCategory,arpRemainingPattern,arpFailureKey} from './arp-details.mjs';
+import {applyArpDetail,planArpDetails,summarizeReferencedArpDetails,comprasAtaUrls,arpKey,scanComprasArp,scanComprasArpById,planArpDirectIds,arpDirectAttemptKey,scanAtaInstruments,inspectArpBalances,planArpUnitProbes,summarizeArpUnitCoverage,scanArpUnit,applyArpUnit,scanAtaFiles,memoizedArpFetcher,arpFailureCategory,arpRemainingPattern,arpFailureKey} from './arp-details.mjs';
 const path='data/procurement/ata-participants.json';
 async function main(){
  const {atas}=JSON.parse(await readFile('data/procurement/atas.json','utf8'));
@@ -17,7 +17,7 @@ async function main(){
  const details=new Map((data.details||[]).map(d=>[d.ataId,d]));
  const statePath=process.env.ARP_DETAIL_STATE_PATH,state=await readOperationalState(statePath);
  const now=new Date(),today=now.toISOString().slice(0,10);
- const report={compras:{},instruments:{},files:{},units:{},balanceProbe:[],paginationRemaining:{},referenced:{}};
+ const report={compras:{},instruments:{},files:{},units:{},balanceProbe:[],paginationRemaining:{},referenced:{},comprasRoutes:{direct:{planned:0,attempted:0,success:0,failed:0,items:0},ordinary:{planned:0,attempted:0,success:0,failed:0,items:0}}};
  const comprasFetcher=memoizedArpFetcher();
  const start=Date.now(),count=(kind,reason)=>{const r=report[kind];r[reason]=(r[reason]||0)+1};
  const countFailure=(kind,error)=>{
@@ -38,22 +38,36 @@ async function main(){
   const beforeDetails=[...details.values()],beforeState={...state};
   const plan=planArpDetails(eligible,beforeDetails,{kind,state,now,limit:kind==='files'?40:10,priorityIds});
   report[kind].planned=plan.length;
+  const directIds=kind==='compras'?planArpDirectIds(plan,beforeDetails,{priorityIds,state,now}):new Set();
+  if(kind==='compras'){
+   report.comprasRoutes.direct.planned=directIds.size;
+   report.comprasRoutes.ordinary.planned=plan.length-directIds.size;
+  }
   for(const ata of plan){
    if(Date.now()-started>budget){count(kind,'deferred');break}
+   const direct=kind==='compras'&&directIds.has(ata.id);
+   const route=kind==='compras'?report.comprasRoutes[direct?'direct':'ordinary']:null;
+   if(route)route.attempted++;
+   if(direct)state[arpDirectAttemptKey(ata)]=today;
    try{
-    const result=kind==='compras'?await scanComprasArp(ata,byNotice.get(ata.procurementId),{fetcher:comprasFetcher,maxPages:12}):
+    const result=kind==='compras'?(direct?await scanComprasArpById(ata,byNotice.get(ata.procurementId),{fetcher:comprasFetcher}):await scanComprasArp(ata,byNotice.get(ata.procurementId),{fetcher:comprasFetcher,maxPages:12})):
      {ok:true,data:kind==='files'?await scanAtaFiles(ata):await scanAtaInstruments(ata,{onNormalizedEmpty:()=>count('instruments','normalized_explicit_empty')})};
-    if(!result.ok){count(kind,result.reason);state[arpFailureKey(ata,kind)]=today;continue}
+    if(!result.ok){if(route)route.failed++;count(kind,result.reason);state[arpFailureKey(ata,kind)]=today;continue}
     const before=details.get(ata.id);
     const next=applyArpDetail(before,ata,kind,result.data);
     if(next!==before){details.set(ata.id,next);changed=true;count(kind,'changed')}
     state[arpKey(ata,kind)]=today;count(kind,'success');
     if(kind==='compras'){
+     route.success++;route.items+=result.data.items.length;
      report.compras.items=(report.compras.items||0)+result.data.items.length;
      if(process.env.ARP_BALANCE_PROBE==='1'&&probeCount<2){probeCount++;report.balanceProbe.push(await inspectArpBalances(ata,result.data))}
     }else if(kind==='instruments')report.instruments.links=(report.instruments.links||0)+result.data.length;
     else report.files.links=(report.files.links||0)+result.data.length;
-   }catch(e){countFailure(kind,e);state[arpFailureKey(ata,kind)]=today;if([401,403,429].includes(e.status))break}
+   }catch(e){if(route)route.failed++;countFailure(kind,e);state[arpFailureKey(ata,kind)]=today;if([401,403,429].includes(e.status))break}
+  }
+  if(kind==='compras')for(const r of Object.values(report.comprasRoutes)){
+   r.deferred=r.planned-r.attempted;
+   if(r.deferred<0||r.attempted!==r.success+r.failed)throw Error('Conservacao das rotas ARP divergente');
   }
   report.referenced[kind]=summarizeReferencedArpDetails({kind,priorityIds,eligibleAtas:eligible,
    beforeDetails,afterDetails:[...details.values()],plan,state:beforeState,now});
