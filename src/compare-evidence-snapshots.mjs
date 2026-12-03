@@ -6,7 +6,7 @@ import {readFourFrontsInputs,auditFourFronts} from './audit-four-fronts.mjs';
 import {validateBudgetHistory} from './budget-history-store.mjs';
 import {closedDaysInMonth} from '../assets/quality.js';
 import {documentNature,itemNatureCatalogStatus} from '../assets/budget-classification.js';
-import {inScopeNe,inScopeMonth,closedCatalogCoverage} from './collection-scope.mjs';
+import {inScopeNe,inScopeMonth,closedCatalogCoverage,FIRST_YEAR} from './collection-scope.mjs';
 import {MODALITIES} from '../assets/pncp-modalities.js';
 import {validDay} from './operational-state.mjs';
 import {summarizePncpReferenceGaps} from './pncp-reference-coverage.mjs';
@@ -75,30 +75,42 @@ function pairPhase(index,id){
  const rows=index.get(id);
  return rows?.length===1&&[2,3].includes(rows[0].doc.phase)?String(rows[0].doc.phase):'other_or_ambiguous';
 }
-function knownOrigin(index,id){
- const rows=index.get(id);
- return inScopeNe(id)&&rows?.length===1&&rows[0].doc.phase===1;
+/** R24: classifica a origem do par, não o valor ou a regularidade da despesa. */
+function originState(index,id){
+ if(typeof id!=='string'||!/^158459\d{5}20\d{2}NE\d{6}$/.test(id))return 'invalid_identity';
+ if(Number(id.slice(11,15))<FIRST_YEAR)return 'before_cutoff';
+ const rows=index.get(id)||[];
+ if(!rows.length)return 'local_missing';
+ if(rows.length!==1)return 'local_ambiguous';
+ return rows[0].doc.phase===1?'local_unique':'local_incompatible';
 }
 function pairTransitions(before,after,beforeIndex,afterIndex){
  const a=uniqueMap(before.flatMap(m=>m.relations),r=>r.from+'/'+r.to),b=uniqueMap(after.flatMap(m=>m.relations),r=>r.from+'/'+r.to);
  const byPhase=Object.fromEntries(['2','3','other_or_ambiguous'].map(p=>[p,
   {before:0,after:0,added:0,removed:0,addedWithKnownOrigin:0,reclassifiedIn:0,reclassifiedOut:0}]));
  const out={...mapDelta(a,b),changedCents:0,componentsFirstObserved:0,componentsLost:0,componentsChanged:0,
-  commonPhaseReclassified:0,byPhase};
+  commonPhaseReclassified:0,byPhase,
+  originPresence:{beforeStates:{},afterStates:{},addedStates:{},removedStates:{},addedByPhase:{},statusTransitions:{}}};
+ const origins=out.originPresence;
  for(const [key,v] of a){
-  const p=pairPhase(beforeIndex,v.from);byPhase[p].before++;
-  if(!b.has(key))byPhase[p].removed++;
+  const p=pairPhase(beforeIndex,v.from),state=originState(beforeIndex,v.to);byPhase[p].before++;
+  inc(origins.beforeStates,state);
+  if(!b.has(key)){byPhase[p].removed++;inc(origins.removedStates,state);}
  }
  for(const [key,w] of b){
-  const p=pairPhase(afterIndex,w.from);byPhase[p].after++;
+  const p=pairPhase(afterIndex,w.from),state=originState(afterIndex,w.to);byPhase[p].after++;
+  inc(origins.afterStates,state);
   if(!a.has(key)){
    byPhase[p].added++;
-   if(knownOrigin(afterIndex,w.to))byPhase[p].addedWithKnownOrigin++;
+   inc(origins.addedStates,state);inc(origins.addedByPhase[p]||={},state);
+   if(state==='local_unique')byPhase[p].addedWithKnownOrigin++;
   }
  }
  for(const [key,v] of a)if(b.has(key)){
   const w=b.get(key),p=pairPhase(beforeIndex,v.from),q=pairPhase(afterIndex,w.from);
   if(p!==q){out.commonPhaseReclassified++;byPhase[p].reclassifiedOut++;byPhase[q].reclassifiedIn++;}
+  const oldOrigin=originState(beforeIndex,v.to),newOrigin=originState(afterIndex,w.to);
+  if(oldOrigin!==newOrigin)inc(origins.statusTransitions,oldOrigin+'>'+newOrigin);
   if(v.cents!==w.cents)out.changedCents++;
   if(!v.impactComponents&&w.impactComponents)out.componentsFirstObserved++;
   else if(v.impactComponents&&!w.impactComponents)out.componentsLost++;
@@ -108,6 +120,23 @@ function pairTransitions(before,after,beforeIndex,afterIndex){
   if(group.before+group.added-group.removed+group.reclassifiedIn-group.reclassifiedOut!==group.after)
    throw Error('Conservacao de pares por fase divergente');
  }
+ const sum=o=>Object.values(o).reduce((s,n)=>s+n,0);
+ if(sum(origins.beforeStates)!==out.before||sum(origins.afterStates)!==out.after||
+    sum(origins.addedStates)!==out.added||sum(origins.removedStates)!==out.removed)
+  throw Error('Conservacao de pares por origem divergente');
+ for(const [phase,group] of Object.entries(byPhase)){
+  const added=origins.addedByPhase[phase]||{};
+  if(sum(added)!==group.added||(added.local_unique||0)!==group.addedWithKnownOrigin)
+   throw Error('Conservacao de novos pares por origem e fase divergente');
+ }
+ const expected={...origins.beforeStates};
+ for(const [state,n] of Object.entries(origins.addedStates))expected[state]=(expected[state]||0)+n;
+ for(const [state,n] of Object.entries(origins.removedStates))expected[state]=(expected[state]||0)-n;
+ for(const [transition,n] of Object.entries(origins.statusTransitions)){
+  const [from,to]=transition.split('>');expected[from]=(expected[from]||0)-n;expected[to]=(expected[to]||0)+n;
+ }
+ for(const state of new Set([...Object.keys(expected),...Object.keys(origins.afterStates)]))
+  if((expected[state]||0)!==(origins.afterStates[state]||0))throw Error('Transicao de origem nao conservada');
  return out;
 }
 /** R20: evidência de identidade documental CGU, distinta dos impactos monetários.
@@ -312,13 +341,13 @@ export function verifyIdenticalComparison(report){
     report.causalityEstablished!==false||report.accountingReconciled!==false)
   throw Error('Autocomparacao canonica invalida');
  const t=report.transitions;
- if(!t?.coverage?.days||!t.documents||!t.relations||!t.relatedDocuments?.directedReferences||
+ if(!t?.coverage?.days||!t.documents||!t.relations?.originPresence||!t.relatedDocuments?.directedReferences||
     !t.ndEligible||t.pncp?.referenceGaps?.available!==true)
   throw Error('Autocomparacao sem diagnosticos obrigatorios');
  const zeroKeys=new Set(['added','removed','changedCents','componentsFirstObserved','componentsLost',
   'componentsChanged','commonPhaseReclassified','reclassifiedIn','reclassifiedOut','addedWithKnownOrigin',
   'changedResults','countChanges','cataloged','referenceNotObserved','newReferences','catalogIdentityLost']);
- const emptyKeys=new Set(['transitions','statusTransitions','ndByPhase','checkedByPhase','catalog','changes']);
+ const emptyKeys=new Set(['transitions','statusTransitions','ndByPhase','checkedByPhase','catalog','changes','addedStates','removedStates','addedByPhase']);
  const inspect=value=>{
   if(!value||typeof value!=='object')return;
   if(Object.hasOwn(value,'before')&&Object.hasOwn(value,'after')&&!equal(value.before,value.after))
