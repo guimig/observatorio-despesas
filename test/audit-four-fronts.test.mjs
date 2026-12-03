@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {auditFourFronts,auditPncpRecoveryPlan,auditCguOriginRecovery} from '../src/audit-four-fronts.mjs';
+import {auditFourFronts,auditPncpRecoveryPlan,auditCguOriginRecovery,auditReferencedArpCoverage} from '../src/audit-four-fronts.mjs';
 test('baseline separa frentes e nao confunde catalogo vazio com cobertura completa',()=>{
  const r=auditFourFronts({months:[],contracts:[],notices:[],atas:[],arpDetails:[],
   tender:{procedures:[]},cguContracts:[],dictionaries:[{year:2024,rows:[{label:'private_marker'}]}],
@@ -157,4 +157,38 @@ test('R26: origem existente e nota fora do recorte nao sao lacunas novas; univer
  assert.deepEqual(r.evidenceCombinations,{});
  assert.throws(()=>auditCguOriginRecovery({months,financialMissingIds:[earlier]}),/Universo/);
  assert.throws(()=>auditCguOriginRecovery({months,financialMissingIds:[ne,ne]}),/Universo/);
+});
+
+test('R33: coortes de ARP conservam denominadores, distinguem consulta vazia de ausencia e nao inferem papel',()=>{
+ const p='10635424000186-1-000001/2025';
+ const mk=(n,procurementId=p)=>({id:procurementId+':ata:'+n,procurementId,sequence:n});
+ const [a,b,c,d]=[1,2,3,4].map(n=>mk(n)),old=mk(1,p.replace('2025','2023'));
+ const contracts=[{ataControl:p+'-000001'},{ataControl:p+'-000001'},{ataControl:p+'-000002'},{ataControl:p+'-000003'},{ataControl:p+'-000099'},{ataControl:old.procurementId+'-000001'}];
+ const arpDetails=[{ataId:a.id,compras:{items:[{}]},files:[],instruments:[{}],unitItems:[{}]},
+  {ataId:b.id,instruments:[]},{ataId:d.id,files:[{}]}];
+ const arpChecks=[{ataId:a.id,campusRoles:[1],candidateRoles:[2]},{ataId:b.id,campusRoles:[],candidateRoles:[2]},
+  {ataId:d.id,campusRoles:[]}];
+ const args={atas:[a,b,c,d,old],contracts,arpDetails,arpChecks};
+ const r=auditReferencedArpCoverage(args);
+ assert.equal(r.outsideScope,1);assert.equal(r.all.atas,4);assert.equal(r.referenced.atas,3);assert.equal(r.other.atas,1);
+ assert.deepEqual(r.referenced.participation,{pending:1,confirmedRole:1,candidateOnly:1,noObservedRole:0,candidateEvidenceUnavailable:0});
+ assert.deepEqual(r.other.participation,{pending:0,confirmedRole:0,candidateOnly:0,noObservedRole:1,candidateEvidenceUnavailable:1});
+ assert.deepEqual(r.referenced.files,{pending:2,observedEmpty:1,observedPositive:0});
+ assert.deepEqual(r.referenced.instruments,{pending:1,observedEmpty:1,observedPositive:1});
+ assert.deepEqual(r.referenced.compras,{pending:2,observedEmpty:0,observedPositive:1});
+ assert.equal(r.referenced.unitItemsObserved,1);assert.equal(r.other.unitItemsObserved,0);
+ assert.deepEqual(r.all.files,{pending:2,observedEmpty:1,observedPositive:1});
+ assert.ok(!JSON.stringify(r).includes(p));
+ assert.equal(auditReferencedArpCoverage({...args,arpChecks:undefined}).all.participation,null);
+ const empty=auditReferencedArpCoverage({atas:[],contracts:[],arpDetails:[],arpChecks:[]});
+ assert.equal(empty.all.atas,0);assert.equal(empty.referenced.participation.pending,0);
+});
+test('R33: auditoria integrada inclui cobertura ARP sem promover referencia de instrumento a participacao',()=>{
+ const p='10635424000186-1-000001/2025',ata={id:p+':ata:1',procurementId:p,sequence:1};
+ const r=auditFourFronts({months:[],contracts:[{ataControl:p+'-000001'}],notices:[],atas:[ata],arpDetails:[],arpChecks:[],
+  tender:{procedures:[]},cguContracts:[],dictionaries:[],now:new Date('2026-12-03T12:00:00Z')});
+ assert.equal(r.contractual.arpCoverage.referenced.atas,1);
+ assert.equal(r.contractual.arpCoverage.referenced.participation.pending,1);
+ assert.equal(r.contractual.arpCoverage.referenced.participation.confirmedRole,0);
+ assert.equal(r.contractual.arpCoverage.referenced.instruments.pending,1);
 });
