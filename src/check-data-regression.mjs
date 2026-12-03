@@ -6,7 +6,7 @@
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 
-const protectedKeys=new Set(['documents','duplicateDocumentCopies','contracts','notices','atas','ataChecks','tenderProcedures','tenderItems','tenderResults','cguContracts','cguContractRefs','cguRelatedRefs','arpInstrumentRefs','arpFileRefs','arpItemRefs']);
+const protectedKeys=new Set(['documents','duplicateDocumentCopies','contracts','notices','atas','ataChecks','tenderProcedures','tenderItems','tenderResults','cguContracts','cguContractRefs','cguRelatedRefs','arpInstrumentRefs','arpFileRefs','arpItemRefs','arpConfirmedRoles','arpObservedRoles','arpCandidateChecks','arpVersionedChecks']);
 const groups=[...protectedKeys,'financialPairs'];
 const createSets=()=>({...Object.fromEntries(groups.map(k=>[k,new Set()])),documentMultiplicity:new Map()});
 function rows(value,optional=false){
@@ -43,7 +43,19 @@ function collect(sets,path,data){
  }else if(path==='data/procurement/atas.json'){
   for(const a of rows(data.atas))add(sets,'atas',a.id);
  }else if(path==='data/procurement/ata-participants.json'){
-  for(const c of rows(data.checks))add(sets,'ataChecks',c.ataId);
+  for(const c of rows(data.checks)){
+   add(sets,'ataChecks',c.ataId);
+   // R38: preservar papeis observados; candidato pode evoluir para confirmado.
+   // A presenca do campo e da versao e evidencia de consulta, mesmo sem papeis.
+   const confirmed=rows(c.campusRoles,true),candidates=rows(c.candidateRoles,true);
+   for(const role of confirmed){
+    add(sets,'arpConfirmedRoles',c.ataId,role);
+    add(sets,'arpObservedRoles',c.ataId,role);
+   }
+   for(const role of candidates)add(sets,'arpObservedRoles',c.ataId,role);
+   if(c.candidateRoles!==undefined)add(sets,'arpCandidateChecks',c.ataId);
+   if(c.candidateRuleVersion!==undefined)add(sets,'arpVersionedChecks',c.ataId);
+  }
   for(const d of rows(data.details,true)){
    for(const i of rows(d.instruments,true))add(sets,'arpInstrumentRefs',d.ataId,i.pncpId);
    for(const f of rows(d.files,true))add(sets,'arpFileRefs',d.ataId,f.seq);
