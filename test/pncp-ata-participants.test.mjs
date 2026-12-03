@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {participantsUrl,normalizeParticipants,scanParticipants,classifyCampusPart} from '../src/pncp-ata-participants.mjs';
-import {planParticipants,validateParticipants,validateParticipantReferences,mergeParticipantCheck,participationKey,referencedAtaIds,participationFailureKey,summarizeReferencedParticipation,summarizeLegacyParticipation} from '../src/collect-pncp-ata-participants.mjs';
+import {planParticipants,validateParticipants,validateParticipantReferences,mergeParticipantCheck,participationKey,referencedAtaIds,participationFailureKey,summarizeReferencedParticipation,summarizeLegacyParticipation,summarizeCandidateRuleCoverage} from '../src/collect-pncp-ata-participants.mjs';
 const ata={id:'10635424000186-1-000001/2026:ata:1',procurementId:'10635424000186-1-000001/2026',sequence:1};
 test('consulta lista de partes PNCP sem inferir contratacao',async()=>{
  assert.match(participantsUrl(ata),/\/atas\/1\/partesenvolvidas$/);
@@ -135,7 +135,7 @@ test('R31: reserva apenas um terco para atas referenciadas sem consulta, sem dup
  const priorityIds=referencedAtaIds(atas,contracts);
  assert.equal(priorityIds.size,5);
  const now=new Date('2026-12-03T12:00:00Z');
- const checks=[{ataId:refs[0].id,checkedAt:'2026-10-01',campusRoles:[],candidateRoles:[]}];
+ const checks=[{ataId:refs[0].id,checkedAt:'2026-10-01',campusRoles:[],candidateRoles:[],candidateRuleVersion:2}];
  const plan=planParticipants(atas,checks,now,6,{}, {priorityIds,slot:0});
  assert.equal(plan.length,6);assert.equal(new Set(plan.map(a=>a.id)).size,6);
  assert.ok(plan.slice(0,2).every(a=>priorityIds.has(a.id)&&a.id!==refs[0].id));
@@ -200,4 +200,56 @@ test('R34: consulta antiga ainda nao elegivel nao consome reserva, e cache adia 
  const candidate=mergeParticipantCheck(checks[0],ata.id,[],'2026-12-21',{operational:true,candidates:[2]});
  const r=summarizeLegacyParticipation({...args,now:next,plan,afterChecks:[candidate]});
  assert.equal(r.upgradedCandidate,1);assert.equal(r.upgradedConfirmed,0);assert.equal(r.legacyAfter,0);
+});
+
+test('R37: par cadastral da Reitoria observado na R35 apenas candidato; outros orgaos nao correspondem',()=>{
+ const rows=[
+  {tipoParteEnvolvida:{id:2},orgao:{cnpj:'10635424000186'},unidade:{codigo:'158459'}},
+  {tipoParteEnvolvida:{id:1},orgao:{cnpj:'10635424000186'},unidade:{codigo:'158125'}},
+  {tipoParteEnvolvida:{id:3},orgao:{cnpj:'00000000000000'},unidade:{codigo:'158459'}}
+ ];
+ const result=normalizeParticipants(rows);
+ assert.deepEqual(result.campusRoles,[]);assert.deepEqual(result.candidateRoles,[2]);
+ assert.equal(result.candidateRuleVersion,2);assert.equal(result.shape.matchedRegistryPair,1);
+ assert.equal(classifyCampusPart('10635424000186','158459',2),'candidate');
+ assert.equal(classifyCampusPart('00000000000000','158459',3),'not_confirmed');
+ assert.equal(classifyCampusPart('10635424000186','',2),'not_confirmed');
+ assert.ok(!JSON.stringify(result).includes('10635424000186'));
+});
+test('R37: versao somente apos nova consulta, sem invalidar cache antigo ou remover papel',()=>{
+ const old={ataId:ata.id,checkedAt:'2026-10-01',campusRoles:[],candidateRoles:[]};
+ const now=new Date('2026-12-03T12:00:00Z'),priorityIds=new Set([ata.id]);
+ const oldKey=participationKey(old);
+ assert.equal(planParticipants([ata],[old],now,30,{[oldKey]:'2026-12-02'},{priorityIds}).length,0);
+ const next=mergeParticipantCheck(old,ata.id,[],'2026-12-03',{operational:true,candidates:[],candidateRuleVersion:2});
+ assert.equal(next.candidateRuleVersion,2);assert.notEqual(next,old);assert.notEqual(participationKey(next),oldKey);
+ assert.equal(validateParticipants({schema_version:1,checks:[next]}).checks[0],next);
+ assert.strictEqual(mergeParticipantCheck(next,ata.id,[],'2027-01-04',{operational:true,candidates:[],candidateRuleVersion:2}),next);
+ assert.throws(()=>mergeParticipantCheck(next,ata.id,[],'2027-01-04',{candidates:[]}),/criterio vigente/);
+ assert.throws(()=>validateParticipants({schema_version:1,checks:[{...next,candidateRuleVersion:3}]}));
+ assert.throws(()=>validateParticipants({schema_version:1,checks:[{...next,candidateRoles:undefined}]}));
+ const positive={...old,candidateRoles:[2]};
+ assert.throws(()=>mergeParticipantCheck(positive,ata.id,[],'2026-12-03',{candidates:[],candidateRuleVersion:2}),{code:'ARP_ROLE_CONFLICT'});
+ assert.equal(old.candidateRuleVersion,undefined);
+});
+test('R37: reserva compartilha vagas restantes sem antecipar revisoes nem retirar reserva R31',()=>{
+ const make=n=>{const p='10635424000186-1-'+String(n).padStart(6,'0')+'/2026';return {id:p+':ata:1',procurementId:p,sequence:1}};
+ const atas=Array.from({length:40},(_,i)=>make(i+1)),refs=atas.slice(20),priorityIds=new Set(refs.map(a=>a.id));
+ const [legacy,previous,waiting,current]=refs;
+ const checks=[
+  {ataId:legacy.id,checkedAt:'2026-10-01',campusRoles:[]},
+  {ataId:previous.id,checkedAt:'2026-10-01',campusRoles:[],candidateRoles:[]},
+  {ataId:waiting.id,checkedAt:'2026-12-01',campusRoles:[],candidateRoles:[]},
+  {ataId:current.id,checkedAt:'2026-12-01',campusRoles:[],candidateRoles:[],candidateRuleVersion:2}
+ ];
+ const now=new Date('2026-12-03T12:00:00Z');
+ const plan=planParticipants(atas,checks,now,12,{}, {priorityIds,slot:0});
+ assert.equal(plan.length,12);assert.equal(new Set(plan.map(a=>a.id)).size,12);
+ assert.ok(plan.slice(0,4).every(a=>priorityIds.has(a.id)&&!checks.some(c=>c.ataId===a.id)));
+ assert.equal(plan[4].id,legacy.id);assert.equal(plan[5].id,previous.id);
+ assert.ok(!plan.some(a=>a.id===waiting.id||a.id===current.id));
+ const after=[...checks.map(c=>c.ataId===previous.id?mergeParticipantCheck(c,previous.id,[],'2026-12-03',{candidates:[2],candidateRuleVersion:2}):c),{ataId:plan[0].id,checkedAt:'2026-12-03',campusRoles:[],candidateRoles:[],candidateRuleVersion:2}];
+ const r=summarizeCandidateRuleCoverage({atas,contracts:refs.map(a=>({ataControl:a.procurementId+'-000001'})),beforeChecks:checks,afterChecks:after,plan,now});
+ assert.deepEqual(r,{ruleVersion:2,referenced:20,previousRuleBefore:3,eligiblePrevious:2,selectedPrevious:2,migratedPrevious:1,migratedSelected:1,previousRuleAfter:2,currentBefore:1,currentAfter:3,newCurrent:1});
+ assert.ok(!JSON.stringify(r).includes(previous.id));
 });
