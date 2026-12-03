@@ -15,7 +15,7 @@ function scope(id,url){
  try{url(id);return 'eligible';}catch{return 'outsideOrg';}
 }
 function add(bucket,status){bucket.total++;bucket[status]++;}
-export function summarizePncpReferenceGaps({contracts=[],notices=[],atas=[],details=[]}={}){
+export function summarizePncpReferenceGaps({contracts=[],notices=[],atas=[],details=[]}={}, {onGap=()=>{}}={}){
  const noticeMap=new Map(notices.map(n=>[n.pncpId,n]));
  const ataIds=new Set(atas.map(a=>a.id));
  const instrumentIds=new Set(contracts.map(c=>c.pncpId));
@@ -31,7 +31,12 @@ export function summarizePncpReferenceGaps({contracts=[],notices=[],atas=[],deta
   for(const i of d.instruments||[])if(INSTRUMENT.test(i.pncpId||''))reverseRefs.add(i.pncpId);
  }
  const result={purchases:counts(),atas:{...counts(),blockedNotice:0,blockedSrp:0},instruments:counts()};
- for(const id of purchaseRefs)if(!noticeMap.has(id))add(result.purchases,scope(id,noticeDetailUrl));
+ // I11: observador efêmero para auditoria de identidades, não integra o retorno público.
+ const observe=(kind,id,status,purchaseId)=>{
+  add(result[kind],status);
+  onGap({kind,id,status,...(purchaseId?{purchaseId}:{})});
+ };
+ for(const id of purchaseRefs)if(!noticeMap.has(id))observe('purchases',id,scope(id,noticeDetailUrl));
  for(const [id,purchase] of ataRefs)if(!ataIds.has(id)){
   let status=scope(purchase,ataUrl);
   if(status==='eligible'){
@@ -39,8 +44,8 @@ export function summarizePncpReferenceGaps({contracts=[],notices=[],atas=[],deta
    if(!notice)status='blockedNotice';
    else if(notice.srp!==true)status='blockedSrp';
   }
-  add(result.atas,status);
+  observe('atas',id,status,purchase);
  }
- for(const id of reverseRefs)if(!instrumentIds.has(id))add(result.instruments,scope(id,contractDetailUrl));
+ for(const id of reverseRefs)if(!instrumentIds.has(id))observe('instruments',id,scope(id,contractDetailUrl));
  return result;
 }
