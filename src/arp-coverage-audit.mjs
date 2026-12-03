@@ -1,5 +1,6 @@
 import {inScopePurchaseId} from './collection-scope.mjs';
 import {referencedAtaIds} from './collect-pncp-ata-participants.mjs';
+import {CANDIDATE_RULE_VERSION} from './pncp-ata-participants.mjs';
 
 /** R33: fotografia canônica das atas catalogadas no recorte, sem API ou cache.
  * Consulta vazia é observada, não prova inexistência de participação ou contratação.
@@ -22,15 +23,18 @@ export function auditReferencedArpCoverage({atas,contracts,arpDetails,arpChecks}
    return r;
   };
   const participation=checks?{pending:0,confirmedRole:0,candidateOnly:0,noObservedRole:0,candidateEvidenceUnavailable:0}:null;
+  const candidateCriterion=checks?{version:CANDIDATE_RULE_VERSION,current:0,previous:0,unchecked:0}:null;
   if(participation)for(const a of rows){
    const c=checks.get(a.id);
-   if(!c){participation.pending++;continue;}
+   if(!c){participation.pending++;candidateCriterion.unchecked++;continue;}
+   if(c.candidateRuleVersion===CANDIDATE_RULE_VERSION)candidateCriterion.current++;
+   else candidateCriterion.previous++;
    if(!Array.isArray(c.candidateRoles))participation.candidateEvidenceUnavailable++;
    if(c.campusRoles.length)participation.confirmedRole++;
    else if(c.candidateRoles?.length)participation.candidateOnly++;
    else participation.noObservedRole++;
   }
-  return {atas:rows.length,participation,compras:evidence('compras'),instruments:evidence('instruments'),
+  return {atas:rows.length,participation,candidateCriterion,compras:evidence('compras'),instruments:evidence('instruments'),
    files:evidence('files'),unitItemsObserved:rows.filter(a=>details.get(a.id)?.unitItems?.length>0).length};
  };
  const referenced=summarize(eligible.filter(a=>priority.has(a.id)));
@@ -46,6 +50,8 @@ export function auditReferencedArpCoverage({atas,contracts,arpDetails,arpChecks}
   const p=group.participation;
   if(p&&p.pending+p.confirmedRole+p.candidateOnly+p.noObservedRole!==group.atas)
    throw Error('Cobertura de participacao ARP divergente');
+  const v=group.candidateCriterion;
+  if(v&&v.current+v.previous+v.unchecked!==group.atas)throw Error('Cobertura do criterio ARP divergente');
  }
  return {scope:'catalogued_in_scope_canonical_only',outsideScope:atas.length-eligible.length,all,referenced,other,
   caveat:'Evidencia observada nao comprova ausencia, saldo, despesa ou atribuicao ao Campus. Unidades: somente registros positivos persistidos; ausencia nao significa consulta vazia.'};
