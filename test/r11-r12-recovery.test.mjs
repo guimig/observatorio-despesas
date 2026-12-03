@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {emptyMonth,mergeMonth} from '../src/store.mjs';
 import {refreshNarratives} from '../src/collect-public-narratives.mjs';
 import assert from 'node:assert/strict';
-import {compareEvidenceSnapshots,readRevisionInputs,comparePncpReferenceGaps} from '../src/compare-evidence-snapshots.mjs';
+import {compareEvidenceSnapshots,readRevisionInputs,comparePncpReferenceGaps,verifyIdenticalComparison} from '../src/compare-evidence-snapshots.mjs';
 import {classificationAttemptKey,classificationAttemptCooling,planClassificationReview} from '../src/cgu-classification-review.mjs';
 const now=new Date('2026-12-02T12:00:00Z');
 const id=(p,n)=>'158459264222026'+p+String(n).padStart(6,'0');
@@ -173,4 +173,29 @@ test('R20: duplicação e perda de referência não viram evidência financeira 
  assert.deepEqual(e.documents.transitions,{'checked_with_refs>not_checked':1,'ambiguous_identity>not_checked':1});
  assert.equal(e.directedReferences.removed,1);assert.equal(e.targetPresence.ambiguous.removed,1);
  assert.throws(()=>compareEvidenceSnapshots(a,snap({...old,documents:[doc(ne,1,{relatedIds:[ne]})]}),{now}),/Referencia documental invalida/);
+});
+
+test('R21: autocomparação exige ausência de deltas e conserva lacunas por identidade',()=>{
+ const purchase='10635424000186-1-000001/2025';
+ const a=snap({...old,documents:[doc(ne,1,{relatedIds:[p]}),doc(p,3)]},
+  {contracts:[{id:'c',procurementId:purchase}],arpDetails:[]});
+ const sha='a'.repeat(40);
+ const report={schemaVersion:1,asOf:'2026-12-02',beforeRevision:sha,afterRevision:sha,
+  before:{financial:{documents:2}},after:{financial:{documents:2}},
+  transitions:compareEvidenceSnapshots(a,a,{now}),causalityEstablished:false,accountingReconciled:false};
+ const r=verifyIdenticalComparison(report);
+ assert.equal(r.ok,true);assert.equal(r.documents,2);assert.equal(r.relatedReferences,1);
+ assert.deepEqual(r.pncpGaps,{purchases:1,atas:0,instruments:0});
+ assert.ok(!JSON.stringify(r).includes(ne));
+ for(const mutate of [
+  x=>{x.afterRevision='b'.repeat(40);},
+  x=>{x.after.financial.documents=3;},
+  x=>{x.transitions.relatedDocuments.directedReferences.added=1;},
+  x=>{x.transitions.pncp.referenceGaps.purchases.persistent=0;},
+  x=>{x.transitions.documents.changes.listing_relocated=1;},
+  x=>{x.accountingReconciled=true;}
+ ]){
+  const broken=structuredClone(report);mutate(broken);
+  assert.throws(()=>verifyIdenticalComparison(broken),/Autocomparacao/);
+ }
 });
