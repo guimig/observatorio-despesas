@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {execFileSync,spawnSync} from 'node:child_process';
 const script=fileURLToPath(new URL('../scripts/push-validated-data.sh',import.meta.url));
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
-async function fixture(t){
+async function fixture(t,{scripts={}}={}){
  const root=await mkdtemp(join(tmpdir(),'safe-push-'));
  t.after(()=>rm(root,{recursive:true,force:true}));
  const bare=join(root,'remote.git'),seed=join(root,'seed'),a=join(root,'a'),b=join(root,'b');
@@ -19,7 +19,7 @@ async function fixture(t){
  await mkdir(join(seed,'data','months'),{recursive:true});
  await writeFile(join(seed,'data/months/2024-01.json'),JSON.stringify({revision:'initial',documents:[{id:'NE001'}],relations:[]}));
  await writeFile(join(seed,'data/procurement/contracts.json'),JSON.stringify({revision:'initial',contracts:[{id:'PNCP001'}]}));
- await writeFile(join(seed,'package.json'),JSON.stringify({scripts:{test:'node -e "process.exit(0)"','check:data':'node -e "process.exit(0)"'}}));
+ await writeFile(join(seed,'package.json'),JSON.stringify({scripts:{test:'node -e "process.exit(0)"','check:data':'node -e "process.exit(0)"',...scripts}}));
  git(seed,'add','.');git(seed,'commit','-m','initial');git(seed,'push','origin','HEAD:main');
  git(root,'clone',bare,a);git(root,'clone',bare,b);configure(a);configure(b);
  return {bare,a,b};
@@ -96,4 +96,41 @@ test('B6 impede push que troca referência relacionada positiva sem perder docum
  assert.notEqual(r.status,0);assert.match(r.stdout,/"blocked":\["cguRelatedRefs"\]/);
  assert.doesNotMatch(r.stdout,/NE001|NS001|NS002/);
  assert.equal(git(bare,'rev-parse','main'),oldHead);
+});
+
+const failsOnRevision=(file,value)=>'node -e "const x=JSON.parse(require(\'fs\').readFileSync(\''+file+'\'));process.exit(x.revision===\''+value+'\'?1:0)"';
+test('B8 bloqueia antes do primeiro push quando a suite falha no candidato',async t=>{
+ const file='data/months/2024-01.json';
+ const {bare,a}=await fixture(t,{scripts:{test:failsOnRevision(file,'invalid')}});
+ const head=git(bare,'rev-parse','main');
+ await commit(a,file,'invalid');
+ const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});
+ assert.notEqual(r.status,0);assert.equal(git(bare,'rev-parse','main'),head);
+ assert.equal(revision(bare,file),'initial');
+});
+test('B8 bloqueia antes do primeiro push quando a validacao do acervo falha',async t=>{
+ const file='data/months/2024-01.json';
+ const {bare,a}=await fixture(t,{scripts:{'check:data':failsOnRevision(file,'invalid')}});
+ await commit(a,file,'invalid');
+ const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});
+ assert.notEqual(r.status,0);assert.equal(revision(bare,file),'initial');
+});
+test('B8 verifica novamente a combinacao de arquivos apos rebase disjunto',async t=>{
+ const cgu='data/months/2024-01.json',pncp='data/procurement/contracts.json';
+ const testCommand='node -e "const fs=require(\'fs\');const a=JSON.parse(fs.readFileSync(\''+cgu+'\'));const b=JSON.parse(fs.readFileSync(\''+pncp+'\'));process.exit(a.revision===\'local\'&&b.revision===\'remote\'?1:0)"';
+ const {bare,a,b}=await fixture(t,{scripts:{test:testCommand}});
+ await commit(a,cgu,'local');await commit(b,pncp,'remote');
+ git(b,'push','origin','HEAD:main');const head=git(bare,'rev-parse','main');
+ const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});
+ assert.notEqual(r.status,0);assert.equal(git(bare,'rev-parse','main'),head);
+ assert.equal(revision(bare,cgu),'initial');assert.equal(revision(bare,pncp),'remote');
+});
+test('B8 bloqueia publicacao quando a propria validacao modifica dados',async t=>{
+ const file='data/months/2024-01.json';
+ const command='node -e "require(\'fs\').appendFileSync(\''+file+'\',\' \')"';
+ const {bare,a}=await fixture(t,{scripts:{'check:data':command}});
+ await commit(a,file,'candidate');const head=git(bare,'rev-parse','main');
+ const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});
+ assert.notEqual(r.status,0);assert.match(r.stderr,/Validacao modificou arquivos/);
+ assert.equal(git(bare,'rev-parse','main'),head);
 });
