@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {emptyMonth,mergeMonth} from '../src/store.mjs';
 import {refreshNarratives} from '../src/collect-public-narratives.mjs';
 import assert from 'node:assert/strict';
-import {compareEvidenceSnapshots,readRevisionInputs} from '../src/compare-evidence-snapshots.mjs';
+import {compareEvidenceSnapshots,readRevisionInputs,comparePncpReferenceGaps} from '../src/compare-evidence-snapshots.mjs';
 import {classificationAttemptKey,classificationAttemptCooling,planClassificationReview} from '../src/cgu-classification-review.mjs';
 const now=new Date('2026-12-02T12:00:00Z');
 const id=(p,n)=>'158459264222026'+p+String(n).padStart(6,'0');
@@ -117,4 +117,34 @@ test('R19: comparação de cobertura falha fechada sob ausência ou identidade d
  const row={month:'2026-11',modality:6,status:'complete',count:0,closedMonth:true};
  assert.throws(()=>compareEvidenceSnapshots(snap(old,{noticeCoverage:[row,row]}),b,{now}),/duplicada/);
  assert.throws(()=>compareEvidenceSnapshots(snap(old,{noticeCoverage:[{...row,count:null}]}),b,{now}),/invalido/);
+});
+
+test('I12: distingue identidade catalogada, referencia desaparecida e bloqueio liberado',()=>{
+ const p='10635424000186-1-000001/2025',q='10635424000186-1-000002/2025';
+ const i='10635424000186-2-000001/2025';
+ const a={contracts:[{procurementId:p,ataControl:p+'-000001'},{procurementId:q}],
+  notices:[],atas:[{id:q+':ata:1'}],arpDetails:[{ataId:q+':ata:1',instruments:[{pncpId:i}]}]};
+ const b={contracts:[{procurementId:p,ataControl:p+'-000001'},{pncpId:i}],
+  notices:[{pncpId:p,srp:true}],atas:a.atas,arpDetails:a.arpDetails};
+ const r=comparePncpReferenceGaps(a,b);
+ assert.equal(r.available,true);
+ assert.deepEqual(r.purchases,{before:2,after:0,persistent:0,cataloged:1,referenceNotObserved:1,newReferences:0,catalogIdentityLost:0,statusTransitions:{}});
+ assert.equal(r.atas.persistent,1);
+ assert.deepEqual(r.atas.statusTransitions,{'blockedNotice>eligible':1});
+ assert.equal(r.instruments.cataloged,1);
+ assert.ok(!JSON.stringify(r).includes(p));
+ assert.ok(!JSON.stringify(r).includes(i));
+});
+test('I12: uma nova lacuna por perda do catalogo nao e novo vinculo observado',()=>{
+ const p='10635424000186-1-000001/2025',q='10635424000186-1-000002/2025';
+ const a={contracts:[{procurementId:p}],notices:[{pncpId:p}],atas:[],arpDetails:[]};
+ const b={contracts:[...a.contracts,{procurementId:q}],notices:[],atas:[],arpDetails:[]};
+ const r=comparePncpReferenceGaps(a,b);
+ assert.equal(r.purchases.catalogIdentityLost,1);
+ assert.equal(r.purchases.newReferences,1);
+ assert.equal(r.purchases.after,2);
+ assert.deepEqual(comparePncpReferenceGaps(a,{...b,arpDetails:undefined}),{available:false});
+ const same=comparePncpReferenceGaps(b,b);
+ assert.equal(same.purchases.persistent,2);
+ assert.equal(same.purchases.cataloged,0);
 });
