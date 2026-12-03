@@ -136,3 +136,31 @@ test('I8 catálogo vazio ou ausência de detalhes não vira consulta concluída'
  assert.equal(detail.participation.pending,1);assert.equal(detail.files.pending,1);
  assert.equal(detail.files.empty,0);assert.equal(detail.items.pending,1);
 });
+
+test('I9 distingue referências ausentes elegíveis, bloqueadas e fora do recorte, sem publicar identidades',()=>{
+ const p='10635424000186-1-000001/2024',q='10635424000186-1-000002/2024',r='10635424000186-1-000003/2024';
+ const s='10635424000186-1-000004/2024',old=p.replace('2024','2023'),external=p.replace('10635424000186','12345678000190');
+ const a={id:p+':ata:1',procurementId:p,sequence:1,starts:'2024-01-15'};
+ const inst='10635424000186-2-000001/2024',rev='10635424000348-2-000002/2024',other='12345678000190-2-000002/2024',legacy=rev.replace('2024','2023');
+ const make=(n,purchase,control)=>({id:'c'+n,source:'pncp',pncpId:'10635424000186-2-'+String(n).padStart(6,'0')+'/2024',procurementId:purchase,ataControl:control});
+ const contracts=[make(1,p,p+'-000001'),make(2,p,p+'-000002'),make(3,q,q+'-000001'),make(4,r,r+'-000001'),
+  make(5,old,old+'-000001'),make(6,external,external+'-000001'),make(7,p,s+'-000001'),make(8,q,q+'-000001')];
+ const notices=[{pncpId:p,srp:true},{pncpId:r,srp:false}];
+ const details=[{ataId:a.id,instruments:[{pncpId:inst},{pncpId:rev},{pncpId:rev},{pncpId:other},{pncpId:legacy}]},
+  {ataId:p+':ata:99',instruments:[{pncpId:'10635424000348-2-000099/2024'}]}];
+ const options={months:[],now,procurement:{contracts},notices:{notices},atas:{atas:[a]},participants:{details}};
+ const result=buildCoverageIndex(options).procurement.referenceRecovery;
+ assert.deepEqual(result.purchases,{total:4,eligible:2,beforeCutoff:1,outsideOrg:1});
+ assert.deepEqual(result.atas,{total:6,eligible:1,beforeCutoff:1,outsideOrg:1,blockedNotice:2,blockedSrp:1});
+ assert.deepEqual(result.instruments,{total:3,eligible:1,beforeCutoff:1,outsideOrg:1});
+ for(const row of Object.values(result))assert.equal(row.total,Object.entries(row).filter(([k])=>k!=='total').reduce((n,[,v])=>n+v,0));
+ assert.ok(!JSON.stringify(result).includes(p));
+ const recovered=buildCoverageIndex({...options,notices:{notices:[...notices,{pncpId:q,srp:true}]}}).procurement.referenceRecovery;
+ assert.equal(recovered.purchases.eligible,1);assert.equal(recovered.atas.eligible,2);
+ assert.equal(recovered.atas.blockedNotice,1);assert.equal(recovered.atas.total,6);
+});
+test('I9 catálogo vazio não presume lacunas nem altera os indicadores legados',()=>{
+ const index=buildCoverageIndex({months:[],now});
+ for(const row of Object.values(index.procurement.referenceRecovery))assert.equal(row.total,0);
+ assert.equal(index.integrated.missingPurchases,0);assert.equal(index.integrated.missingSpecificAtas,0);
+});
