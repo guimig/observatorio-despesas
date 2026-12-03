@@ -1,10 +1,12 @@
 /** B5: barreira de identidades para commits automáticos de dados.
  * Analisa somente arquivos alterados, sem API, nova base ou IDs no log.
- * Relações financeiras podem ser retificadas: contabilizar, não bloquear. */
+ * Relações financeiras podem ser retificadas: contabilizar, não bloquear.
+ * B6: proteger referências documentais e evidências positivas das atas,
+ * coerentemente com as guardas dos próprios enriquecedores. */
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 
-const protectedKeys=new Set(['documents','duplicateDocumentCopies','contracts','notices','atas','ataChecks','tenderProcedures','tenderItems','tenderResults','cguContracts','cguContractRefs']);
+const protectedKeys=new Set(['documents','duplicateDocumentCopies','contracts','notices','atas','ataChecks','tenderProcedures','tenderItems','tenderResults','cguContracts','cguContractRefs','cguRelatedRefs','arpInstrumentRefs','arpFileRefs','arpItemRefs']);
 const groups=[...protectedKeys,'financialPairs'];
 const createSets=()=>({...Object.fromEntries(groups.map(k=>[k,new Set()])),documentMultiplicity:new Map()});
 function rows(value,optional=false){
@@ -28,7 +30,11 @@ function addDocument(sets,id){
 function collect(sets,path,data){
  if(!data||typeof data!=='object'||Array.isArray(data))throw Error('JSON invalido');
  if(/^data\/months\/\d{4}-\d{2}\.json$/.test(path)){
-  for(const d of rows(data.documents))addDocument(sets,d.id);
+  for(const d of rows(data.documents)){
+   addDocument(sets,d.id);
+   // A identidade da origem é direcional: NE -> NS não substitui NS -> NE.
+   for(const ref of rows(d.relatedIds,true))add(sets,'cguRelatedRefs',d.id,ref);
+  }
   for(const r of rows(data.relations))add(sets,'financialPairs',r.from,r.to);
  }else if(path==='data/procurement/contracts.json'){
   for(const c of rows(data.contracts))add(sets,'contracts',c.id);
@@ -38,6 +44,14 @@ function collect(sets,path,data){
   for(const a of rows(data.atas))add(sets,'atas',a.id);
  }else if(path==='data/procurement/ata-participants.json'){
   for(const c of rows(data.checks))add(sets,'ataChecks',c.ataId);
+  for(const d of rows(data.details,true)){
+   for(const i of rows(d.instruments,true))add(sets,'arpInstrumentRefs',d.ataId,i.pncpId);
+   for(const f of rows(d.files,true))add(sets,'arpFileRefs',d.ataId,f.seq);
+   // Identidade equivalente à utilizada em applyArpDetail: número e fornecedor.
+   // A chave interna nunca sai do conjunto de comparação.
+   for(const i of rows(d.compras?.items,true))
+    add(sets,'arpItemRefs',d.ataId,i.number,i.supplierCnpj||i.supplierCpfMasked);
+  }
  }else if(path==='data/procurement/tender-items.json'){
   for(const p of rows(data.procedures)){
    add(sets,'tenderProcedures',p.pncpId);

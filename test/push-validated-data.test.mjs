@@ -85,3 +85,15 @@ test('A8/B5 bloqueia perda de uma copia legada mesmo com os dois meses no commit
  assert.notEqual(r.status,0);assert.match(r.stdout,/"blocked":\["duplicateDocumentCopies"\]/);
  assert.doesNotMatch(r.stdout,/NE001|NE002/);assert.equal(git(bare,'rev-parse','main'),oldHead);
 });
+
+test('B6 impede push que troca referência relacionada positiva sem perder documentos',async t=>{
+ const {bare,a}=await fixture(t),file='data/months/2024-01.json';
+ await commit(a,file,'with-evidence',{documents:[{id:'NE001',relatedIds:['NS001']}]});
+ git(a,'push','origin','HEAD:main');
+ const oldHead=git(bare,'rev-parse','main');
+ await commit(a,file,'would-replace-evidence',{documents:[{id:'NE001',relatedIds:['NS002']}]});
+ const r=spawnSync('bash',[script],{cwd:a,encoding:'utf8'});
+ assert.notEqual(r.status,0);assert.match(r.stdout,/"blocked":\["cguRelatedRefs"\]/);
+ assert.doesNotMatch(r.stdout,/NE001|NS001|NS002/);
+ assert.equal(git(bare,'rev-parse','main'),oldHead);
+});
