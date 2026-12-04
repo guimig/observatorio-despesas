@@ -3,11 +3,12 @@
  * ou persistir dados ate confirmar a resposta real. */
 import {readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
-import {comprasAtaUrls,scanComprasArp,arpFailureCategory} from './arp-details.mjs';
+import {comprasAtaUrls,scanComprasArp,arpFailureCategory,allPages} from './arp-details.mjs';
 import {referencedAtaIds,validateParticipantReferences} from './collect-pncp-ata-participants.mjs';
+import {auditArpSupplierEvidence} from './arp-supplier-audit.mjs';
 const BASE='https://dadosabertos.compras.gov.br/modulo-arp/';
 const MAX_BYTES=256*1024,MAX_ROWS=100;
-export function planArpIdProbe({atas,notices,contracts,details}){
+export function planArpIdProbe({atas,notices,contracts,details,procedures=[]},{supplierDiagnostics=false}={}){
  const priority=referencedAtaIds(atas,contracts),byNotice=new Map(notices.map(n=>[n.pncpId,n]));
  const byDetail=new Map(details.map(d=>[d.ataId,d]));
  const candidates=[];
@@ -21,6 +22,15 @@ export function planArpIdProbe({atas,notices,contracts,details}){
  }
  candidates.sort((a,b)=>b.ata.procurementId.slice(-4).localeCompare(a.ata.procurementId.slice(-4))||a.ata.id.localeCompare(b.ata.id));
  const pending=candidates.find(t=>!t.known);
+ if(supplierDiagnostics){
+  const byProcedure=new Map(procedures.map(p=>[p.pncpId,p]));
+  const second=candidates.filter(t=>!t.known&&t.ata.procurementId!==pending?.ata.procurementId)
+   .map(t=>({...t,procedure:byProcedure.get(t.ata.procurementId)}))
+   .filter(t=>t.procedure?.items.some(i=>i.results?.length))
+   .sort((a,b)=>Number(b.procedure.items.every(i=>Array.isArray(i.results)))-Number(a.procedure.items.every(i=>Array.isArray(i.results))))[0];
+  return [{...pending,procedure:pending&&byProcedure.get(pending.ata.procurementId),kind:'pending'},
+   {...second,kind:'pending_with_tender_results'}].filter(t=>t.ata);
+ }
  const control=candidates.find(t=>t.known&&t.ata.procurementId!==pending?.ata.procurementId);
  return [pending,control].filter(Boolean).map(t=>({...t,kind:t.known?'known_control':'pending'}));
 }
@@ -37,13 +47,13 @@ async function boundedJson(response){
  try{return JSON.parse(raw);}catch{throw Error('unexpected_schema');}
 }
 const key=i=>[i.number,i.supplierCnpj||i.supplierCpfMasked||''].join('/');
-export async function runArpIdProbe(input,{fetchFn=fetch,dryRun=false}={}){
- const plan=planArpIdProbe(input);
+export async function runArpIdProbe(input,{fetchFn=fetch,dryRun=false,supplierDiagnostics=false}={}){
+ const plan=planArpIdProbe(input,{supplierDiagnostics});
  if(dryRun)return {samples:plan.map(t=>({kind:t.kind,year:t.ata.procurementId.slice(-4)})),maxCalls:plan.length*2,canonicalWriteAuthorized:false};
  const results=[];let calls=0,stopReason=null;
  for(const t of plan){
   const control=comprasAtaUrls(t.ata,t.notice).id;
-  const stages=[];
+  const stages=[],bodies=new Map();
   let outcome;
   const adapter=async ordinaryUrl=>{
    const path=new URL(ordinaryUrl).pathname;
@@ -69,6 +79,7 @@ export async function runArpIdProbe(input,{fetchFn=fetch,dryRun=false}={}){
    stat.pages=Number.isSafeInteger(body.totalPaginas)&&body.totalPaginas>=0?body.totalPaginas:null;
    stat.status=stat.exactControl===rows.length?'envelope_observed':'identity_conflict';
    if(stat.status==='identity_conflict')throw Error('identity_conflict');
+   if(supplierDiagnostics)bodies.set(stage,body);
    return body;
   };
   try{
@@ -85,7 +96,16 @@ export async function runArpIdProbe(input,{fetchFn=fetch,dryRun=false}={}){
     }
    }
   }catch(e){outcome={compatible:false,reason:e.message==='identity_conflict'?'identity_conflict':arpFailureCategory(e)};}
-  results.push({kind:t.kind,year:t.ata.procurementId.slice(-4),stages,...outcome});
+  let supplierAudit;
+  if(supplierDiagnostics){
+   supplierAudit={status:'complete_identity_not_available',canonicalWriteAuthorized:false};
+   if(bodies.has('header')&&bodies.has('items'))try{
+    const headers=await allPages(()=>'',{fetcher:async()=>bodies.get('header'),maxPages:1});
+    const rows=await allPages(()=>'',{fetcher:async()=>bodies.get('items'),maxPages:1});
+    supplierAudit=auditArpSupplierEvidence({ata:t.ata,notice:t.notice,headers,rows,procedure:t.procedure});
+   }catch{/* Diagnostico inconclusivo; nenhum conteudo bruto. */}
+  }
+  results.push({kind:t.kind,year:t.ata.procurementId.slice(-4),stages,...outcome,...(supplierDiagnostics?{supplierAudit}:{})});
   if(stopReason)break;
   if(results.length>=2&&results.slice(-2).every(r=>r.stages.every(s=>s.status==='network_or_unavailable'||/^http_5\d\d$/.test(s.status))))break;
  }
@@ -94,9 +114,10 @@ export async function runArpIdProbe(input,{fetchFn=fetch,dryRun=false}={}){
 }
 async function main(){
  const read=path=>readFile('data/procurement/'+path,'utf8').then(JSON.parse);
- const [{atas},{notices},{contracts},p]=await Promise.all(['atas.json','notices.json','contracts.json','ata-participants.json'].map(read));
+ const supplierDiagnostics=process.argv.includes('--supplier-diagnostics');
+ const [{atas},{notices},{contracts},p,t]=await Promise.all(['atas.json','notices.json','contracts.json','ata-participants.json',...(supplierDiagnostics?['tender-items.json']:[])].map(read));
  validateParticipantReferences(p,atas);
- console.log(JSON.stringify(await runArpIdProbe({atas,notices,contracts,details:p.details||[]},{dryRun:process.argv.includes('--dry-run')}),null,2));
+ console.log(JSON.stringify(await runArpIdProbe({atas,notices,contracts,details:p.details||[],procedures:t?.procedures||[]},{dryRun:process.argv.includes('--dry-run'),supplierDiagnostics}),null,2));
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
  main().catch(()=>{console.error('Sondagem por identificador interrompida; nenhum dado persistido.');process.exitCode=1;});
