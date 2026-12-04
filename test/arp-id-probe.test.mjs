@@ -150,3 +150,33 @@ test('R43: modo de sondagem reusa quatro GETs e prioriza segundo pendente com re
  assert.ok(r.results.every(x=>!x.compatible&&x.supplierAudit.canonicalWriteAuthorized===false));
  assert.ok(!JSON.stringify(r).includes('11111111000111'));
 });
+
+test('R46: sondagem focal utiliza somente a segunda amostra R43 e relata duplicidade sem valores',async()=>{
+ const s=samples[2],procedure={pncpId:s.ata.procurementId,items:[{pncpId:s.ata.procurementId,number:1,results:[{status:1}]}]};
+ const data={...input,procedures:[procedure]};
+ const plan=planArpIdProbe(data,{conflictDiagnostics:true});
+ assert.equal(plan.length,1);
+ assert.equal(plan[0].ata.id,s.ata.id);
+ const dry=await runArpIdProbe(data,{conflictDiagnostics:true,dryRun:true,fetchFn:async()=>{throw Error('unexpected')}});
+ assert.equal(dry.maxCalls,2);
+ let calls=0;
+ const r=await runArpIdProbe(data,{conflictDiagnostics:true,fetchFn:async url=>{
+  calls++;assert.equal(url.searchParams.get('numeroControlePncpAta'),s.contract.ataControl);
+  return new Response(JSON.stringify(env(url.pathname.includes('Item_Id')?[s.row,{...s.row}]:[s.header])));
+ }});
+ assert.equal(calls,2);
+ assert.equal(r.results[0].reason,'duplicate_item');
+ assert.equal(r.results[0].itemConflict.identicalRawGroups,1);
+ assert.equal(r.results[0].itemConflict.headerMatchesDistinctItems,1);
+ assert.equal(r.canonicalWriteAuthorized,false);
+ assert.ok(!JSON.stringify(r).includes(s.row.niFornecedor));
+ assert.equal((await runArpIdProbe(input,{conflictDiagnostics:true,fetchFn:async()=>{throw Error('unexpected')}})).calls,0);
+});
+test('R46: a sondagem aplica exatamente as protecoes contextuais da rota produtiva',async()=>{
+ const r=await runArpIdProbe(input,{fetchFn:async url=>{
+  const s=samples.find(s=>s.contract.ataControl===url.searchParams.get('numeroControlePncpAta'));
+  return new Response(JSON.stringify(env(url.pathname.includes('Item_Id')?[s.row,{...s.row,numeroAtaRegistroPreco:'00079/2026'}]:[s.header])));
+ }});
+ assert.equal(r.calls,4);
+ assert.ok(r.results.every(x=>x.reason==='direct_identity_conflict'&&!x.compatible&&!x.itemConflict));
+});
