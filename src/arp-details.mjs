@@ -153,8 +153,9 @@ export async function scanComprasArp(ata,notice,{fetcher=requestPublicJSON,maxPa
 /** R42: rota direta homologada por sondagem R41; mesmos criterios
  * de identidade e completude, sem fallback na mesma vaga de coleta. */
 export async function scanComprasArpById(ata,notice,{fetcher=requestPublicJSON}={}){
- const {id}=comprasAtaUrls(ata,notice);
+ const {id,manager}=comprasAtaUrls(ata,notice);
  const seen=new Set();
+ let headerNumber=null;
  const adapter=async ordinaryUrl=>{
   const p=new URL(ordinaryUrl).pathname;
   const kind=p.endsWith('/1_consultarARP')?'header':p.endsWith('/2_consultarARPItem')?'items':null;
@@ -164,7 +165,12 @@ export async function scanComprasArpById(ata,notice,{fetcher=requestPublicJSON}=
   const rows=body?.resultado??body?.data??body?.dados;
   if(!Array.isArray(rows))throw paginationFailure('pagination_invalid_envelope');
   if(rows.length>100)throw paginationFailure('page_limit');
-  if(rows.some(r=>r?.numeroControlePncpAta!==id))throw Error('Identidade de controle direto ARP divergente');
+  // Uma rota especifica por controle nao pode misturar registros contraditorios.
+  // Nao permitir que o filtro ordinario descarte silenciosamente essas linhas.
+  if(rows.some(r=>!match(r,ata,manager)))throw Error('Identidade de controle direto ARP divergente');
+  if(kind==='header'&&rows.length===1)headerNumber=text(rows[0].numeroAtaRegistroPreco);
+  if(kind==='items'&&rows.some(r=>headerNumber===null||text(r.numeroAtaRegistroPreco)!==headerNumber))
+   throw Error('Identidade de controle direto ARP divergente');
   return body;
  };
  return scanComprasArp(ata,notice,{fetcher:adapter,maxPages:1});
