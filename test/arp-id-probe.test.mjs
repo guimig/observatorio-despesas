@@ -99,3 +99,54 @@ test('R42: substitui ate duas vagas ordinarias apenas em atas prioritarias pende
  assert.deepEqual([...planArpDirectIds(plan,details,{priorityIds,state,now:new Date('2027-01-02T00:00:00Z')})],[plan[1].id,plan[2].id]);
  assert.equal(planArpDirectIds(plan,[],{now}).size,0);
 });
+
+import {auditArpSupplierEvidence} from '../src/arp-supplier-audit.mjs';
+test('R43: classifica identidade ausente ou formatada e distingue evidencia licitatoria sem imputar fornecedor',()=>{
+ const s=samples[0],header={...s.header,quantidadeItens:6};
+ const row=(numeroItem,niFornecedor,extra={})=>({...s.row,numeroItem,niFornecedor,valorUnitario:'12.30',...extra});
+ const result=(supplierCnpj,extra={})=>({status:1,supplierType:'PJ',supplierCnpj,quantity:'4321',unitPrice:'12.3',...extra});
+ const items=[
+  {pncpId:s.ata.procurementId,number:1,results:[result('11111111000111'),result('11111111000111'),result('22222222000122',{status:2})]},
+  {pncpId:s.ata.procurementId,number:2,results:[result('11111111000111'),result('22222222000122')]},
+  {pncpId:s.ata.procurementId,number:3,results:[result('11111111000111',{cancelledAt:'2026-05-01'})]},
+  {pncpId:s.ata.procurementId,number:4,results:[]},
+  {pncpId:s.ata.procurementId,number:5}
+ ];
+ const rows=[row(1,null),row(2,'  '),row(3,'11.111.111/0001-11',{itemExcluido:true}),row(4,undefined),row(5,'123.456.789-01'),row(6,'***.456.789-**')];
+ const r=auditArpSupplierEvidence({ata:s.ata,notice:s.notice,headers:[header],rows,procedure:{pncpId:s.ata.procurementId,items}});
+ assert.equal(r.status,'diagnostic_only');assert.equal(r.counts.unrecognizedSupplierRows,5);
+ assert.equal(r.counts.unrecognizedExcludedRows,1);assert.equal(r.counts.supplierFormats.cnpj_formatted,1);
+ assert.equal(r.counts.supplierFormats.cpf_formatted,1);assert.equal(r.counts.supplierFormats.cpf_masked,1);
+ assert.equal(r.counts.uniqueMatchingStatus1CorporateResult,1);assert.equal(r.counts.multipleMatchingStatus1CorporateResults,1);
+ assert.equal(r.counts.noMatchingStatus1CorporateResult,1);assert.equal(r.counts.tenderResultsEmpty,1);assert.equal(r.counts.tenderResultsPending,1);
+ assert.equal(r.canonicalWriteAuthorized,false);
+ for(const secret of ['11111111000111','22222222000122','123.456.789-01','***.456.789-**',s.contract.ataControl,'4321','12.30'])assert.ok(!JSON.stringify(r).includes(secret));
+});
+test('R43: somente identidade completa permite diagnostico; falta de catalogo nao e ausencia de fornecedor',()=>{
+ const s=samples[0],args={ata:s.ata,notice:s.notice,headers:[s.header],rows:[{...s.row,niFornecedor:null}]};
+ const r=auditArpSupplierEvidence(args);
+ assert.equal(r.tenderCatalogObserved,false);assert.equal(r.counts.tenderItemMissing,1);
+ assert.equal(r.counts.uniqueMatchingStatus1CorporateResult,0);
+ assert.equal(auditArpSupplierEvidence({...args,rows:[{...args.rows[0],codigoUnidadeGerenciadora:'158459'}]}).status,'item_identity_unavailable');
+ assert.equal(auditArpSupplierEvidence({...args,headers:[{...s.header,quantidadeItens:2}]}).status,'item_count_conflict');
+ assert.equal(auditArpSupplierEvidence({...args,headers:[s.header,s.header]}).status,'header_identity_unavailable');
+ const procedure={pncpId:s.ata.procurementId,items:[{pncpId:s.ata.procurementId,number:1,results:[{status:1,supplierType:'PJ',supplierCnpj:'11111111000111',quantity:'4321',unitPrice:'12'}]}]};
+ assert.equal(auditArpSupplierEvidence({...args,procedure}).counts.missingComparableQuantityOrPrice,1);
+});
+test('R43: modo de sondagem reusa quatro GETs e prioriza segundo pendente com resultado existente',async()=>{
+ const third=samples[2],p={pncpId:third.ata.procurementId,items:[{pncpId:third.ata.procurementId,number:1,
+  results:[{status:1,supplierType:'PJ',supplierCnpj:'11111111000111',quantity:'4321',unitPrice:'12'}]}]};
+ const data={...input,procedures:[p]};
+ const dry=await runArpIdProbe(data,{supplierDiagnostics:true,dryRun:true,fetchFn:async()=>{throw Error('unexpected')}});
+ assert.equal(dry.maxCalls,4);assert.deepEqual(dry.samples.map(x=>x.kind),['pending','pending_with_tender_results']);
+ let calls=0;
+ const r=await runArpIdProbe(data,{supplierDiagnostics:true,fetchFn:async url=>{
+  calls++;const s=samples.find(s=>s.contract.ataControl===url.searchParams.get('numeroControlePncpAta'));
+  return new Response(JSON.stringify(env([url.pathname.includes('Item_Id')?{...s.row,niFornecedor:null,valorUnitario:'12'}:s.header])));
+ }});
+ assert.equal(calls,4);assert.equal(r.results[0].reason,'item_supplier_missing');
+ assert.equal(r.results[0].supplierAudit.counts.tenderItemMissing,1);
+ assert.equal(r.results[1].supplierAudit.counts.uniqueMatchingStatus1CorporateResult,1);
+ assert.ok(r.results.every(x=>!x.compatible&&x.supplierAudit.canonicalWriteAuthorized===false));
+ assert.ok(!JSON.stringify(r).includes('11111111000111'));
+});
