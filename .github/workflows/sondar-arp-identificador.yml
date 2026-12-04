@@ -24,7 +24,7 @@ jobs:
         with:
           node-version: '22'
       - run: node --test test/arp-id-probe.test.mjs
-      - name: Sondar identidade e completude sem gravar dados
+      - name: Sondar conflito focal sem gravar dados
         run: |
           set -o pipefail
-          node src/probe-arp-by-id.mjs --supplier-diagnostics | tee -a "$GITHUB_STEP_SUMMARY"
+          node src/probe-arp-by-id.mjs --conflict-diagnostics | tee -a "$GITHUB_STEP_SUMMARY"
