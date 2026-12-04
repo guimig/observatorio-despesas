@@ -2,6 +2,7 @@
  * Fontes: PNCP 2.6 §§6.6,12.12; Compras.gov 2.0 §§11.1–11.4.
  * Nunca igualar homologacao, registro, saldo de item e execucao SIAFI.
  */
+import {isDeepStrictEqual} from 'node:util';
 import {requestPublicJSON,describeCatalogFailure,CAMPUS_CNPJ,REITORIA_CNPJ} from './procurement.mjs';
 import {ataUrl} from './pncp-atas.mjs';
 import {inScopePurchaseId,inScopeDate} from './collection-scope.mjs';
@@ -133,6 +134,37 @@ export function normalizeArpItem(row){
  if(Object.keys(item).length<=2)throw Error('Item sem dados materiais');
  return assertPublicSafe(item);
 }
+/** R45: explicar rejeicoes de duplicidade e contagem sem deduplicar.
+ * Valores brutos usados exclusivamente em memoria; saida so contagens. */
+export function summarizeArpItemConflicts(rows,items,headerCount){
+ if(!Array.isArray(rows)||!Array.isArray(items)||rows.length!==items.length)throw Error('Diagnostico ARP invalido');
+ const groups=new Map();
+ for(let i=0;i<items.length;i++){
+  const k=itemKey(items[i]);
+  if(!groups.has(k))groups.set(k,[]);
+  groups.get(k).push({raw:rows[i],item:items[i]});
+ }
+ const distinct=new Set(items.map(i=>i.number)).size;
+ const count=Number(headerCount),validCount=Number.isSafeInteger(count)&&count>0;
+ const r={scans:1,rows:rows.length,distinctItemNumbers:distinct,supplierItemKeys:groups.size,
+  duplicateGroups:0,duplicateRows:0,identicalRawGroups:0,identicalProjectionRawDifferentGroups:0,
+  divergentProjectionGroups:0,rawSupplierVariantGroups:0,headerInvalid:validCount?0:1,
+  headerMatchesDistinctItems:validCount&&count===distinct?1:0,
+  headerMatchesRows:validCount&&count===rows.length?1:0,
+  headerMatchesSupplierItemKeys:validCount&&count===groups.size?1:0,headerMatchesNone:0};
+ r.headerMatchesNone=validCount&&!r.headerMatchesDistinctItems&&!r.headerMatchesRows&&!r.headerMatchesSupplierItemKeys?1:0;
+ for(const g of groups.values()){
+  if(g.length<2)continue;
+  r.duplicateGroups++;r.duplicateRows+=g.length-1;
+  if(new Set(g.map(x=>text(x.raw.niFornecedor))).size>1)r.rawSupplierVariantGroups++;
+  if(g.every(x=>isDeepStrictEqual(x.raw,g[0].raw)))r.identicalRawGroups++;
+  else if(g.every(x=>isDeepStrictEqual(x.item,g[0].item)))r.identicalProjectionRawDifferentGroups++;
+  else r.divergentProjectionGroups++;
+ }
+ if(r.duplicateGroups!==r.identicalRawGroups+r.identicalProjectionRawDifferentGroups+r.divergentProjectionGroups||
+   r.duplicateRows!==r.rows-r.supplierItemKeys)throw Error('Conservacao do diagnostico de duplicidade ARP divergente');
+ return r;
+}
 export async function scanComprasArp(ata,notice,{fetcher=requestPublicJSON,maxPages=8}={}){
  const urls=comprasAtaUrls(ata,notice);
  const headers=await allPages(urls.header,{fetcher,maxPages});
@@ -143,11 +175,15 @@ export async function scanComprasArp(ata,notice,{fetcher=requestPublicJSON,maxPa
  const raw=await allPages(urls.items,{fetcher,maxPages});
  const matching=raw.filter(r=>match(r,ata,urls.manager)&&text(r.numeroAtaRegistroPreco)===number);
  if(!matching.length)return {ok:false,reason:'unmatched_items',rows:raw.length};
- const items=matching.map(normalizeArpItem).sort((a,b)=>a.number-b.number||itemKey(a).localeCompare(itemKey(b)));
- if(new Set(items.map(itemKey)).size!==items.length)throw Error('Itens duplicados ou fornecedores indistinguiveis');
+ const normalized=matching.map(normalizeArpItem);
  const count=Number(header.quantidadeItens);
- if(!Number.isSafeInteger(count)||count<1||new Set(items.map(x=>x.number)).size!==count)
-  return {ok:false,reason:'item_count_conflict',rows:matching.length};
+ if(new Set(normalized.map(itemKey)).size!==normalized.length)
+  throw Object.assign(Error('Itens duplicados ou fornecedores indistinguiveis'),
+   {arpItemConflict:summarizeArpItemConflicts(matching,normalized,header.quantidadeItens)});
+ if(!Number.isSafeInteger(count)||count<1||new Set(normalized.map(x=>x.number)).size!==count)
+  return {ok:false,reason:'item_count_conflict',rows:matching.length,
+   itemConflict:summarizeArpItemConflicts(matching,normalized,header.quantidadeItens)};
+ const items=normalized.sort((a,b)=>a.number-b.number||itemKey(a).localeCompare(itemKey(b)));
  return {ok:true,data:{control:urls.id,number,manager:urls.manager,items},rows:matching.length};
 }
 /** R42: rota direta homologada por sondagem R41; mesmos criterios
