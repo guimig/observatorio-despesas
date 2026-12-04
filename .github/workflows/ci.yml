@@ -113,6 +113,8 @@ jobs:
           node src/compare-evidence-snapshots.mjs "$COMPARE_BEFORE" "$COMPARE_AFTER" "$COMPARE_AS_OF"
       - name: Validar planejamento relacional de itens PNCP sem API
         run: node src/collect-pncp-tender-items.mjs --dry-run
+      - name: Validar fila documental ARP sem baixar arquivos
+        run: node src/plan-arp-document-review.mjs
       - name: Validar planejamento de identidade contratual PNCP sem API
         run: npm run pncp-ne:plan
       - name: Validar recuperação de editais relacionados sem API
