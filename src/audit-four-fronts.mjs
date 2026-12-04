@@ -132,7 +132,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,ataChe
    tenderItems:items.length,tenderItemsWithResults:items.filter(i=>Array.isArray(i.results)&&i.results.length>0).length,
    arpWithCompras:arpDetails.filter(a=>a.compras).length,
    arpWithUnitItems:arpDetails.filter(a=>a.unitItems?.length).length,
-   arpCoverage:auditReferencedArpCoverage({atas,contracts,arpDetails,arpChecks}),
+   arpCoverage:auditReferencedArpCoverage({atas,contracts,arpDetails,arpChecks,tenderProcedures:tender.procedures}),
    referenceRecovery:auditPncpRecoveryPlan({contracts,notices,atas,arpDetails,ataChecks,relationTargets:itemRelationRecovery.priorityNotices,now})},
   budget:{uo:'26422',dictionaryYears:dictionaries.map(d=>({year:d.year,rows:d.rows.length})),
    monetaryCatalogIntegrated:!!(budgetHistory.annual?.years?.length&&budgetHistory.indices&&budgetHistory.legacy),
