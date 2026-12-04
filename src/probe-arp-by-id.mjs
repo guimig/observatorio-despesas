@@ -3,7 +3,8 @@
  * ou persistir dados ate confirmar a resposta real. */
 import {readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
-import {comprasAtaUrls,scanComprasArpById,arpFailureCategory,allPages} from './arp-details.mjs';
+import {isDeepStrictEqual} from 'node:util';
+import {comprasAtaUrls,scanComprasArpById,arpFailureCategory,allPages,normalizeArpItem} from './arp-details.mjs';
 import {referencedAtaIds,validateParticipantReferences} from './collect-pncp-ata-participants.mjs';
 import {auditArpSupplierEvidence} from './arp-supplier-audit.mjs';
 const MAX_BYTES=256*1024,MAX_ROWS=100;
@@ -47,6 +48,52 @@ async function boundedJson(response){
  try{return JSON.parse(raw);}catch{throw Error('unexpected_schema');}
 }
 const key=i=>[i.number,i.supplierCnpj||i.supplierCpfMasked||''].join('/');
+
+// R47: lista fechada de campos documentados no manual HTML Compras.gov,
+// secoes 8.2/8.2.1. Nunca emitir nomes de chaves desconhecidas ou valores.
+const DOCUMENTED_ARP_FIELDS=new Set([
+ 'numeroAtaRegistroPreco','codigoUnidadeGerenciadora','numeroCompra','anoCompra','codigoModalidadeCompra',
+ 'dataAssinatura','dataVigenciaInicial','dataVigenciaFinal','numeroItem','codigoItem','descricaoItem','tipoItem',
+ 'quantidadeHomologadaItem','classificacaoFornecedor','niFornecedor','nomeRazaoSocialFornecedor',
+ 'quantidadeHomologadaVencedor','valorUnitario','valorTotal','maximoAdesao','nomeUnidadeGerenciadora',
+ 'nomeModalidadeCompra','idCompra','numeroControlePncpCompra','dataHoraInclusao','dataHoraAtualizacao',
+ 'quantidadeEmpenhada','percentualMaiorDesconto','situacaoSicaf','dataHoraExclusao','itemExcluido',
+ 'numeroControlePncpAta','codigoPdm','nomePdm'
+]);
+const jsonType=v=>v===null?'null':Array.isArray(v)?'array':typeof v;
+export function summarizeArpFieldDifferences(rows){
+ const groups=new Map();
+ for(const row of rows){
+  const k=key(normalizeArpItem(row));
+  if(!groups.has(k))groups.set(k,[]);
+  groups.get(k).push(row);
+ }
+ const result={status:'observed',duplicateGroups:0,groupsWithDifferences:0,
+  groupsWithUnknownDifferences:0,unknownDifferingFields:0,documentedFields:{}};
+ for(const g of groups.values()){
+  if(g.length<2)continue;
+  result.duplicateGroups++;
+  let changed=false,unknown=false;
+  const fields=new Set(g.flatMap(r=>Object.keys(r)));
+  for(const f of fields){
+   const present=g.filter(r=>Object.hasOwn(r,f)),missing=present.length!==g.length;
+   const types=new Set(present.map(r=>jsonType(r[f])));
+   if(!missing&&present.every(r=>isDeepStrictEqual(r[f],present[0][f])))continue;
+   changed=true;
+   if(!DOCUMENTED_ARP_FIELDS.has(f)){
+    unknown=true;result.unknownDifferingFields++;continue;
+   }
+   const stat=result.documentedFields[f]??={groups:0,missingGroups:0,typeGroups:0};
+   stat.groups++;
+   if(missing)stat.missingGroups++;
+   if(types.size>1)stat.typeGroups++;
+  }
+  if(changed)result.groupsWithDifferences++;
+  if(unknown)result.groupsWithUnknownDifferences++;
+ }
+ return result;
+}
+
 export async function runArpIdProbe(input,{fetchFn=fetch,dryRun=false,supplierDiagnostics=false,conflictDiagnostics=false}={}){
  const plan=planArpIdProbe(input,{supplierDiagnostics,conflictDiagnostics});
  const maxCalls=plan.length*2;
@@ -79,7 +126,7 @@ export async function runArpIdProbe(input,{fetchFn=fetch,dryRun=false,supplierDi
    stat.pages=Number.isSafeInteger(body.totalPaginas)&&body.totalPaginas>=0?body.totalPaginas:null;
    stat.status=stat.exactControl===rows.length?'envelope_observed':'identity_conflict';
    if(stat.status==='identity_conflict')throw Error('identity_conflict');
-   if(supplierDiagnostics)bodies.set(stage,body);
+   if(supplierDiagnostics||conflictDiagnostics)bodies.set(stage,body);
    return body;
   };
   try{
@@ -96,6 +143,13 @@ export async function runArpIdProbe(input,{fetchFn=fetch,dryRun=false,supplierDi
     }
    }
   }catch(e){outcome={compatible:false,reason:e.message==='identity_conflict'?'identity_conflict':arpFailureCategory(e),...(e.arpItemConflict?{itemConflict:e.arpItemConflict}:{})};}
+  if(conflictDiagnostics&&outcome.itemConflict&&bodies.has('items')){
+   // Apenas apos rejeicao pelas guardas produtivas, sobre a resposta ja lida.
+   try{
+    const rows=await allPages(()=>'',{fetcher:async()=>bodies.get('items'),maxPages:1});
+    outcome.fieldDifferences=summarizeArpFieldDifferences(rows);
+   }catch{outcome.fieldDifferences={status:'unavailable'};}
+  }
   let supplierAudit;
   if(supplierDiagnostics){
    supplierAudit={status:'complete_identity_not_available',canonicalWriteAuthorized:false};

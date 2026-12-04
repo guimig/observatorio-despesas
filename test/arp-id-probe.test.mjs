@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {planArpIdProbe,runArpIdProbe} from '../src/probe-arp-by-id.mjs';
+import {planArpIdProbe,runArpIdProbe,summarizeArpFieldDifferences} from '../src/probe-arp-by-id.mjs';
 const make=(n,year,known=false)=>{
  const p='10635424000186-1-'+String(n).padStart(6,'0')+'/'+year;
  const ata={id:p+':ata:1',procurementId:p,sequence:1,starts:year+'-04-02'};
@@ -179,4 +179,60 @@ test('R46: a sondagem aplica exatamente as protecoes contextuais da rota produti
  }});
  assert.equal(r.calls,4);
  assert.ok(r.results.every(x=>x.reason==='direct_identity_conflict'&&!x.compatible&&!x.itemConflict));
+});
+
+test('R47: contadores fechados distinguem variacao de valor, tipo, ausencia e campo desconhecido sem expor conteudo',()=>{
+ const s=samples[0],raw={...s.row,valorUnitario:12,descricaoItem:'texto confidencial',classificacaoFornecedor:'1'};
+ const other={...raw,valorUnitario:'12.0',descricaoItem:'outro texto confidencial',dataHoraAtualizacao:'2026-04-01T00:00:00',
+  'campo_00012345678':'11111111000111'};
+ const rows=[raw,other,{...raw,numeroItem:2},{...raw,numeroItem:2}];
+ const r=summarizeArpFieldDifferences(rows);
+ assert.equal(r.status,'observed');assert.equal(r.duplicateGroups,2);
+ assert.equal(r.groupsWithDifferences,1);assert.equal(r.groupsWithUnknownDifferences,1);
+ assert.equal(r.unknownDifferingFields,1);
+ assert.deepEqual(r.documentedFields,{
+  valorUnitario:{groups:1,missingGroups:0,typeGroups:1},
+  descricaoItem:{groups:1,missingGroups:0,typeGroups:0},
+  dataHoraAtualizacao:{groups:1,missingGroups:1,typeGroups:0}
+ });
+ for(const secret of ['00012345678','11111111000111','texto confidencial','2026-04-01T00:00:00',s.contract.ataControl])
+  assert.ok(!JSON.stringify(r).includes(secret));
+ assert.equal(summarizeArpFieldDifferences([raw]).duplicateGroups,0);
+});
+
+test('R47: sondagem conserva rejeicao de quatro linhas para dois itens e relata apenas diferencas documentadas',async()=>{
+ const s=samples[2],procedure={pncpId:s.ata.procurementId,items:[{number:1,results:[{status:1}]},{number:2,results:[{status:1}]}]};
+ let calls=0;
+ const r=await runArpIdProbe({...input,procedures:[procedure]},{conflictDiagnostics:true,fetchFn:async url=>{
+  calls++;const header={...s.header,quantidadeItens:4};
+  const row={...s.row,classificacaoFornecedor:'1',dataHoraAtualizacao:'2026-01-01T00:00:00'};
+  return new Response(JSON.stringify(env(url.pathname.includes('Item_Id')?
+   [row,{...row,classificacaoFornecedor:'2'},{...row,numeroItem:2},{...row,numeroItem:2,dataHoraAtualizacao:'2026-01-02T00:00:00'}]:[header])));
+ }});
+ assert.equal(calls,2);assert.equal(r.results[0].compatible,false);
+ assert.equal(r.results[0].reason,'duplicate_item');
+ assert.equal(r.results[0].itemConflict.headerMatchesRows,1);
+ assert.equal(r.results[0].itemConflict.identicalProjectionRawDifferentGroups,2);
+ assert.deepEqual(r.results[0].fieldDifferences.documentedFields,{
+  classificacaoFornecedor:{groups:1,missingGroups:0,typeGroups:0},
+  dataHoraAtualizacao:{groups:1,missingGroups:0,typeGroups:0}
+ });
+ assert.equal(r.canonicalWriteAuthorized,false);
+ assert.ok(!JSON.stringify(r).includes('2026-01-01T00:00:00'));
+});
+
+test('R47: nenhum diagnostico de campos antes da validacao de identidade e completude',async()=>{
+ const s=samples[2],procedure={pncpId:s.ata.procurementId,items:[{number:1,results:[{status:1}]}]};
+ for(const failure of ['identity','pagination']){
+  const r=await runArpIdProbe({...input,procedures:[procedure]},{conflictDiagnostics:true,fetchFn:async url=>{
+   const item=url.pathname.includes('Item_Id');
+   if(!item)return new Response(JSON.stringify(env([s.header])));
+   const body=env([s.row,{...s.row,...(failure==='identity'?{numeroAtaRegistroPreco:'00079/2024'}:{dataHoraAtualizacao:'2026-01-02'})}]);
+   if(failure==='pagination')body.totalRegistros=3;
+   return new Response(JSON.stringify(body));
+  }});
+  assert.equal(r.calls,2);assert.equal(r.results[0].compatible,false);
+  assert.ok(!r.results[0].fieldDifferences);
+  assert.ok(!r.results[0].itemConflict);
+ }
 });
