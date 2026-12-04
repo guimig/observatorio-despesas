@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'src/probe-arp-by-id.mjs'
+      - 'src/arp-supplier-audit.mjs'
       - '.github/workflows/sondar-arp-identificador.yml'
 permissions:
   contents: read
@@ -26,4 +27,4 @@ jobs:
       - name: Sondar identidade e completude sem gravar dados
         run: |
           set -o pipefail
-          node src/probe-arp-by-id.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+          node src/probe-arp-by-id.mjs --supplier-diagnostics | tee -a "$GITHUB_STEP_SUMMARY"
