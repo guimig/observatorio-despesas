@@ -4,22 +4,42 @@ import {requestPublicJSON} from './procurement.mjs';
 import {publicItemDescription} from './enrich-cgu.mjs';
 import {assertPublicSafe} from './privacy.mjs';
 import {inScopePurchaseId} from './collection-scope.mjs';
+import {pncpDirectFailureReason} from './pncp-recovery-control.mjs';
 const ID=/^(10635424000186|10635424000348)-1-\d{6}\/20\d{2}$/;
-export function normalizeTenderItem(row,pncpId){
+// R52: categorias fechadas, sem mensagens externas, URLs, valores ou identificadores.
+const reasons=new Set(['invalid_request','invalid_envelope_or_pagination','declared_total_invalid_or_conflicting',
+ 'declared_total_omitted','empty_or_excess_page','invalid_item_identity','invalid_item_number',
+ 'invalid_item_quantity','invalid_item_description','item_normalization_or_privacy','duplicate_item_number',
+ 'declared_total_exceeded','declared_total_mismatch','page_limit']);
+class TenderCatalogFailure extends Error {
+ constructor(reason,message){super(message);this.reason=reason;}
+}
+const failure=(reason,message)=>new TenderCatalogFailure(reason,message);
+export function tenderCatalogFailureReason(error){
+ if(error instanceof TenderCatalogFailure&&reasons.has(error.reason))return error.reason;
+ return pncpDirectFailureReason(error);
+}
+function normalizeTenderRow(row,pncpId){
+ const invalid=reason=>({item:null,reason});
  if(!ID.test(pncpId)||!row||typeof row!=='object'||
-  (row.numeroControlePNCPCompra&&row.numeroControlePNCPCompra!==pncpId))return null;
+  (row.numeroControlePNCPCompra&&row.numeroControlePNCPCompra!==pncpId))return invalid('invalid_item_identity');
  const numeric=v=>typeof v==='number'||typeof v==='string'&&v.trim()!=='';
- if(!numeric(row.numeroItem)||!numeric(row.quantidade))return null;
+ if(!numeric(row.numeroItem))return invalid('invalid_item_number');
+ if(!numeric(row.quantidade))return invalid('invalid_item_quantity');
  const number=Number(row.numeroItem),quantity=Number(row.quantidade);
- if(!Number.isSafeInteger(number)||number<1||!Number.isFinite(quantity)||quantity<0||quantity>1e12)return null;
+ if(!Number.isSafeInteger(number)||number<1)return invalid('invalid_item_number');
+ if(!Number.isFinite(quantity)||quantity<0||quantity>1e12)return invalid('invalid_item_quantity');
  const description=publicItemDescription(row.descricao,240);
- if(!description)return null;
+ if(!description)return invalid('invalid_item_description');
  const item={pncpId,number,description,quantity,scope:'ifc_tendered'};
- return assertPublicSafe(item);
+ return {item:assertPublicSafe(item),reason:null};
+}
+export function normalizeTenderItem(row,pncpId){
+ return normalizeTenderRow(row,pncpId).item;
 }
 export async function fetchTenderItems(pncpId,{fetcher=requestPublicJSON,maxPages=100}={}){
  if(!ID.test(pncpId)||!inScopePurchaseId(pncpId)||!Number.isSafeInteger(maxPages)||maxPages<1||maxPages>100)
-  throw Error('Consulta de itens invalida');
+  throw failure('invalid_request','Consulta de itens invalida');
  const records=[],seen=new Set();let total=null,expectedRows=null,declaredCount=false;
  for(let page=1;page<=maxPages;page++){
   const body=await fetcher(procurementItemsUrl(pncpId,page));
@@ -27,7 +47,7 @@ export async function fetchTenderItems(pncpId,{fetcher=requestPublicJSON,maxPage
    Array.isArray(body)?body:null;
   const pages=Number(body?.totalPaginas??1);
   if(!rows||!Number.isSafeInteger(pages)||pages<0||pages>100||
-    (total!==null&&pages!==total))throw Error('Paginacao de itens invalida');
+    (total!==null&&pages!==total))throw failure('invalid_envelope_or_pagination','Paginacao de itens invalida');
   if(total===null)total=pages;
   // Se o envelope declarar total de registros, todas as páginas precisam
   // concordar; uma lista menor não pode marcar o catálogo como completo.
@@ -35,21 +55,24 @@ export async function fetchTenderItems(pncpId,{fetcher=requestPublicJSON,maxPage
   if(hasCount){
    const raw=body.totalRegistros,count=Number(raw);
    if(raw===null||raw===''||typeof raw==='boolean'||!Number.isSafeInteger(count)||count<0||
-     (expectedRows!==null&&count!==expectedRows))throw Error('Total de itens divergente');
+     (expectedRows!==null&&count!==expectedRows))throw failure('declared_total_invalid_or_conflicting','Total de itens divergente');
    expectedRows=count;declaredCount=true;
-  }else if(declaredCount)throw Error('Total de itens omitido em pagina posterior');
-  if(pages===0&&rows.length===0){if(expectedRows!==null&&expectedRows!==0)throw Error('Total de itens divergente');return [];}
-  if(!rows.length||page>pages)throw Error('Pagina de itens vazia ou excedente');
+  }else if(declaredCount)throw failure('declared_total_omitted','Total de itens omitido em pagina posterior');
+  if(pages===0&&rows.length===0){if(expectedRows!==null&&expectedRows!==0)throw failure('declared_total_mismatch','Total de itens divergente');return [];}
+  if(!rows.length||page>pages)throw failure('empty_or_excess_page','Pagina de itens vazia ou excedente');
   for(const row of rows){
-   const item=normalizeTenderItem(row,pncpId);
-   if(!item||seen.has(item.number))throw Error('Item invalido ou duplicado; coleta incompleta');
+   let normalized;
+   try{normalized=normalizeTenderRow(row,pncpId)}catch{throw failure('item_normalization_or_privacy','Item invalido; coleta incompleta');}
+   const {item,reason}=normalized;
+   if(!item)throw failure(reason,'Item invalido; coleta incompleta');
+   if(seen.has(item.number))throw failure('duplicate_item_number','Item duplicado; coleta incompleta');
    seen.add(item.number);records.push(item);
   }
-  if(expectedRows!==null&&records.length>expectedRows)throw Error('Total de itens excedido');
+  if(expectedRows!==null&&records.length>expectedRows)throw failure('declared_total_exceeded','Total de itens excedido');
   if(page===pages){
-   if(expectedRows!==null&&records.length!==expectedRows)throw Error('Total de itens divergente');
+   if(expectedRows!==null&&records.length!==expectedRows)throw failure('declared_total_mismatch','Total de itens divergente');
    return records.sort((a,b)=>a.number-b.number);
   }
  }
- throw Error('Limite de paginas excedido; nao publicar coleta parcial');
+ throw failure('page_limit','Limite de paginas excedido; nao publicar coleta parcial');
 }

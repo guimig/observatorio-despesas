@@ -1,6 +1,6 @@
 import {readFile,writeFile,rename,unlink} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
-import {fetchTenderItems} from './pncp-tender-items.mjs';
+import {fetchTenderItems,tenderCatalogFailureReason} from './pncp-tender-items.mjs';
 import {readProcurement} from './procurement-store.mjs';
 import {inScopePurchaseId} from './collection-scope.mjs';
 import {validateResults,fetchItemResults,applyItemResults,planItemResults,resultKey} from './pncp-item-results.mjs';
@@ -110,14 +110,17 @@ export function applyTenderCatalogRevision(previous,items,checkedAt,{cacheAvaila
 /** Executa as duas filas dentro dos limites já existentes. Uma restrição
  * da fonte interrompe AMBAS as filas; sucessos anteriores são preservados. */
 export async function collectTenderEvidence(data,plan,{state={},planResults,fetchTender=fetchTenderItems,
- fetchResults=fetchItemResults,clock=()=>Date.now(),warn=message=>console.warn(message),cacheAvailable=true}={}){
+ fetchResults=fetchItemResults,clock=()=>Date.now(),warn=message=>console.warn(message),cacheAvailable=true,focalPurchaseId=null}={}){
  let success=0,failed=0,stopReason=null,catalogFailedAttempts=0,resultFailedAttempts=0;
  let catalogChanged=0,newCatalogs=0,revisedCatalogs=0,unchangedRevisions=0,itemsAdded=0,metadataChanged=0;
+ const catalogFailureReasons={};let focalCatalogOutcome='not_attempted';
  const today=()=>new Date(clock()).toISOString().slice(0,10);
  for(const notice of plan){
-  const key=pncpAttemptKey('catalog',notice.pncpId);
+  const key=pncpAttemptKey('catalog',notice.pncpId),focal=notice.pncpId===focalPurchaseId;
+  let stage='query';
   try{
    const items=await fetchTender(notice.pncpId);
+   stage='apply';
    const pos=data.procedures.findIndex(p=>p.pncpId===notice.pncpId);
    if(pos<0){
     data.procedures.push({pncpId:notice.pncpId,checkedAt:today(),items});
@@ -130,7 +133,11 @@ export async function collectTenderEvidence(data,plan,{state={},planResults,fetc
     delete state[catalogRevisionKey(old)];state[catalogRevisionKey(revision.data)]=today();
    }
    delete state[key];success++;
+   if(focal)focalCatalogOutcome='success';
   }catch(e){
+   const reason=stage==='apply'?'catalog_apply_or_revision':tenderCatalogFailureReason(e);
+   catalogFailureReasons[reason]=(catalogFailureReasons[reason]||0)+1;
+   if(focal)focalCatalogOutcome=reason;
    failed++;warn('Falha na consulta de itens; dados parciais descartados.');
    if(pncpRestricted(e)){stopReason='http_'+e.status;break;}
    if(recordPncpFailure(state,key,e,new Date(clock())))catalogFailedAttempts++;
@@ -158,7 +165,8 @@ export async function collectTenderEvidence(data,plan,{state={},planResults,fetc
   }
  }
  return {success,failed,resultPlan,resultSuccess,resultFailed,resultChanged,resultRows,stopReason,
-  catalogFailedAttempts,resultFailedAttempts,resultsDeferred,catalogChanged,newCatalogs,revisedCatalogs,unchangedRevisions,itemsAdded,metadataChanged};
+  catalogFailedAttempts,resultFailedAttempts,resultsDeferred,catalogChanged,newCatalogs,revisedCatalogs,unchangedRevisions,itemsAdded,metadataChanged,
+  catalogFailureReasons,focalCatalogOutcome};
 }
 async function main(){
  const notices=JSON.parse(await readFile('data/procurement/notices.json','utf8')).notices;
@@ -191,11 +199,13 @@ async function main(){
  console.log('Itens licitados: '+JSON.stringify({totalNotices:notices.length,srpNotices:notices.filter(n=>n.srp===true).length,already:data.procedures.length,selected:plan.length,remaining:notices.filter(n=>inScopePurchaseId(n.pncpId)&&!data.procedures.some(p=>p.pncpId===n.pncpId)).length}));
  if(process.argv.includes('--dry-run'))return;
  let updated=before;
- const collected=await collectTenderEvidence(data,plan,{state,cacheAvailable:Boolean(statePath),planResults:()=>{
+ const collected=await collectTenderEvidence(data,plan,{state,cacheAvailable:Boolean(statePath),focalPurchaseId:target?.pncpId??null,planResults:()=>{
    updated=recovery();return planResults(updated);
  }});
  const {success,failed,resultPlan,resultSuccess,resultFailed,resultChanged,resultRows,stopReason}=collected;
  console.log('R13: execução PNCP (somente contagens): '+JSON.stringify({stopReason,catalogFailedAttempts:collected.catalogFailedAttempts,resultFailedAttempts:collected.resultFailedAttempts,resultsDeferred:collected.resultsDeferred}));
+ console.log('R52: diagnostico de catalogos (categorias fechadas): '+JSON.stringify({catalogFailureReasons:collected.catalogFailureReasons,
+  ...(focalMode?{focalCatalogOutcome:collected.focalCatalogOutcome,focalCooling:Boolean(target&&pncpAttemptCooling(state,pncpAttemptKey('catalog',target.pncpId),new Date()))}:{})}));
  console.log('R14: revisão de catálogos (somente contagens): '+JSON.stringify({newCatalogs:collected.newCatalogs,revisedCatalogs:collected.revisedCatalogs,unchangedRevisions:collected.unchangedRevisions,itemsAdded:collected.itemsAdded,metadataChanged:collected.metadataChanged}));
  if(collected.catalogChanged||resultChanged){
   data.procedures.sort((a,b)=>a.pncpId.localeCompare(b.pncpId));
