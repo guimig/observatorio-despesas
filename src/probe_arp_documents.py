@@ -20,6 +20,8 @@ SAMPLES = (("supplier_missing", 11), ("temporal_duplicates", 19))
 # R54: somente transporte autorizado; nao ampliar o plano R49/R50.
 ALTERNATIVE_LABEL = "single_item_alternative"
 ALTERNATIVE_URL = BASE + "/compras/2025/232/atas/1/arquivos/1"
+MULTI_LABEL = "multi_item_alternative"
+MULTI_URL = BASE + "/compras/2026/70/atas/3/arquivos/1"
 PDF_CAP = 8 * 1024 * 1024
 TEXT_CAP = 2 * 1024 * 1024
 PAGE_CAP = 40
@@ -111,6 +113,7 @@ def inspect_pdf(pdf, parser=run_poppler):
 def inspect_document(label, url, client, inspector=inspect_pdf):
     allowed = {k: f"{BASE}/compras/2026/{n}/atas/1/arquivos/1" for k, n in SAMPLES}
     allowed[ALTERNATIVE_LABEL] = ALTERNATIVE_URL
+    allowed[MULTI_LABEL] = MULTI_URL
     if label not in allowed or url != allowed[label]:
         raise ValueError("sample_not_authorized")
     result = {"sample": label}
