@@ -10,6 +10,7 @@ import {assertPublicSafe} from './privacy.mjs';
 import {validatePublishedData} from './store.mjs';
 import {buildIntegratedIndex} from '../assets/integrated-trajectory.js';
 import {buildItemRelationRecovery,tenderResultTarget} from './item-relation-recovery.mjs';
+import {focalPurchase,prioritizeFocalCatalog,prioritizeFocalResults,focalReport} from './r51-focal-tender.mjs';
 const path='data/procurement/tender-items.json';
 const ID=/^(10635424000186|10635424000348)-1-\d{6}\/20\d{2}$/;
 export function validateTenderCatalog(data,notices){
@@ -176,9 +177,12 @@ async function main(){
  const statePath=process.env.PNCP_RESULT_STATE_PATH;
  const state=await readOperationalState(statePath);
  let catalogPlanning,resultPlanning;
- const plan=planTenderItems(notices,data.procedures,Number(process.env.PNCP_TENDER_ITEMS_LIMIT||5),slot,priorityPurchases,before.priorityPurchases,{state,reviewTargets:before.catalogReviews,report:r=>catalogPlanning=r});
- const planResults=relation=>planItemResults(data.procedures,{state,limit:Number(process.env.PNCP_RESULT_LIMIT||15),slot,priorityTargets:relation.priorityResults,report:r=>resultPlanning=r});
+ const focalMode=process.argv.includes('--r51-focal');
+ const target=focalMode?focalPurchase({notices,atas,details:arpDetails,contracts}):null;
+ const plan=prioritizeFocalCatalog(planTenderItems(notices,data.procedures,Number(process.env.PNCP_TENDER_ITEMS_LIMIT||5),slot,priorityPurchases,before.priorityPurchases,{state,reviewTargets:before.catalogReviews,report:r=>catalogPlanning=r}),data.procedures,target,{state});
+ const planResults=relation=>prioritizeFocalResults(planItemResults(data.procedures,{state,limit:Number(process.env.PNCP_RESULT_LIMIT||15),slot,priorityTargets:relation.priorityResults,report:r=>resultPlanning=r}),data.procedures,target,{state});
  const preview=planResults(before);
+ if(focalMode)console.log('R51: planejamento focal (somente contagens): '+JSON.stringify(focalReport(target,data.procedures,plan,preview)));
  console.log('R13: controle de tentativas PNCP (somente contagens): '+JSON.stringify({catalogPlanning,resultPlanning}));
  console.log('R5: lacunas relacionais de itens (somente contagens): '+JSON.stringify({...before.report,
   selectedPurchases:plan.filter(n=>before.priorityPurchases.has(n.pncpId)).length,
@@ -201,6 +205,7 @@ async function main(){
  }
  await saveOperationalState(statePath,state);
  const after=recovery();
+ if(focalMode)console.log('R51: estado focal apos coleta (somente contagens): '+JSON.stringify(focalReport(target,data.procedures,plan,resultPlan)));
  console.log('R5: resultado relacional (somente contagens): '+JSON.stringify({before:before.report,after:after.report,
   selectedResults:resultPlan.filter(i=>updated.priorityResults.has(tenderResultTarget(i.pncpId,i.number))).length}));
  console.log('Resultados PNCP (contagens): '+JSON.stringify({planned:resultPlan.length,success:resultSuccess,failed:resultFailed,changed:resultChanged,rows:resultRows,checked:data.procedures.reduce((n,p)=>n+p.items.filter(i=>Object.hasOwn(i,'results')).length,0)}));
