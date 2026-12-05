@@ -122,7 +122,7 @@ jobs:
           node src/collect-pncp-tender-items.mjs --dry-run
           node src/collect-pncp-tender-items.mjs --dry-run --r51-focal
       - name: Validar fila documental ARP sem baixar arquivos
-        run: node src/plan-arp-document-review.mjs
+        run: node src/plan-arp-document-review.mjs --comparison
       - name: Validar planejamento de identidade contratual PNCP sem API
         run: npm run pncp-ne:plan
       - name: Validar recuperação de editais relacionados sem API

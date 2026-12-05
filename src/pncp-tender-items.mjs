@@ -9,7 +9,8 @@ const ID=/^(10635424000186|10635424000348)-1-\d{6}\/20\d{2}$/;
 // R52: categorias fechadas, sem mensagens externas, URLs, valores ou identificadores.
 const reasons=new Set(['invalid_request','invalid_envelope_or_pagination','declared_total_invalid_or_conflicting',
  'declared_total_omitted','empty_or_excess_page','invalid_item_identity','invalid_item_number',
- 'invalid_item_quantity','invalid_item_description','item_normalization_or_privacy','duplicate_item_number',
+ 'invalid_item_quantity','description_not_string','description_empty','description_raw_length',
+ 'description_control_character','description_public_policy','item_normalization_or_privacy','duplicate_item_number',
  'declared_total_exceeded','declared_total_mismatch','page_limit']);
 class TenderCatalogFailure extends Error {
  constructor(reason,message){super(message);this.reason=reason;}
@@ -18,6 +19,17 @@ const failure=(reason,message)=>new TenderCatalogFailure(reason,message);
 export function tenderCatalogFailureReason(error){
  if(error instanceof TenderCatalogFailure&&reasons.has(error.reason))return error.reason;
  return pncpDirectFailureReason(error);
+}
+const MAX_DESCRIPTION=240;
+// Subdivide apenas rejeicoes ja ocorridas; a politica compartilhada continua
+// sendo a unica autoridade de aceitacao. Nunca retornar o texto ou seu tamanho.
+function rejectedDescriptionReason(value){
+ if(typeof value!=='string')return 'description_not_string';
+ const raw=value.trim();
+ if(!raw)return 'description_empty';
+ if(raw.length>MAX_DESCRIPTION)return 'description_raw_length';
+ if(/[\u0000-\u001f\u007f]/.test(raw))return 'description_control_character';
+ return 'description_public_policy';
 }
 function normalizeTenderRow(row,pncpId){
  const invalid=reason=>({item:null,reason});
@@ -29,8 +41,8 @@ function normalizeTenderRow(row,pncpId){
  const number=Number(row.numeroItem),quantity=Number(row.quantidade);
  if(!Number.isSafeInteger(number)||number<1)return invalid('invalid_item_number');
  if(!Number.isFinite(quantity)||quantity<0||quantity>1e12)return invalid('invalid_item_quantity');
- const description=publicItemDescription(row.descricao,240);
- if(!description)return invalid('invalid_item_description');
+ const description=publicItemDescription(row.descricao,MAX_DESCRIPTION);
+ if(!description)return invalid(rejectedDescriptionReason(row.descricao));
  const item={pncpId,number,description,quantity,scope:'ifc_tendered'};
  return {item:assertPublicSafe(item),reason:null};
 }
