@@ -5,13 +5,15 @@ on:
       mode:
         description: 'Diagnostico documental focal'
         type: choice
-        options: [identity, readability]
+        options: [identity, readability, alternative]
         default: identity
   push:
     branches: [main]
     paths:
       - 'src/probe_arp_document_identity.py'
       - 'test/test_probe_arp_document_identity.py'
+      - 'src/probe_arp_document_alternative.py'
+      - 'test/test_probe_arp_document_alternative.py'
       - 'src/probe_arp_documents.py'
       - 'test/test_probe_arp_documents.py'
       - '.github/workflows/sondar-documentos-arp.yml'
@@ -38,14 +40,16 @@ jobs:
         run: |
           python3 -m unittest discover -s test -p test_probe_arp_documents.py
           python3 -m unittest discover -s test -p test_probe_arp_document_identity.py
+          python3 -m unittest discover -s test -p test_probe_arp_document_alternative.py
       - name: Sondar evidencias sem armazenar PDFs
         env:
-          MODE: ${{ inputs.mode || 'identity' }}
+          MODE: ${{ inputs.mode || 'alternative' }}
         run: |
           set -euo pipefail
           case "$MODE" in
             identity) python3 src/probe_arp_document_identity.py | tee -a "$GITHUB_STEP_SUMMARY" ;;
             readability) python3 src/probe_arp_documents.py | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            alternative) python3 src/probe_arp_document_alternative.py | tee -a "$GITHUB_STEP_SUMMARY" ;;
             *) exit 1 ;;
           esac
           git diff --exit-code
