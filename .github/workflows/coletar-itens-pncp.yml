@@ -9,6 +9,7 @@ on:
       - '.github/workflows/coletar-itens-pncp.yml'
       - 'src/pncp-item-results.mjs'
       - 'src/collect-pncp-tender-items.mjs'
+      - 'src/r51-focal-tender.mjs'
 permissions:
   contents: read
 concurrency:
@@ -48,7 +49,7 @@ jobs:
           PNCP_RESULT_STATE_PATH: ${{ runner.temp }}/observatorio-pncp-results.json
         run: |
           set -o pipefail
-          npm run collect:pncp-tender-items | tee -a "$GITHUB_STEP_SUMMARY"
+          npm run collect:pncp-tender-items -- --r51-focal | tee -a "$GITHUB_STEP_SUMMARY"
       - run: npm run check:data
       - name: Persistir catalogo publico minimizado
         id: commit
