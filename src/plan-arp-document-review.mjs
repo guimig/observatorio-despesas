@@ -4,11 +4,12 @@ import {readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {ataUrl} from './pncp-atas.mjs';
 import {officialAtaId} from './arp-details.mjs';
+import {auditArpComparisonReadiness} from './arp-comparison-readiness.mjs';
 import {referencedAtaIds,validateParticipantReferences} from './collect-pncp-ata-participants.mjs';
 const ARP_DOCUMENT_TYPE=11;
 const counts=()=>({pending:0,fileNotCollected:0,fileEmpty:0,onlyOtherTypes:0,
  withAtaDocument:0,ataDocumentRefs:0,withTenderResults:0,allTenderResultsChecked:0});
-export function planArpDocumentReview({atas,contracts,details,procedures=[]},{limit=10,includeLinks=false}={}){
+export function planArpDocumentReview({atas,contracts,details,procedures=[]},{limit=10,includeLinks=false,comparison=false,includeComparisonLinks=false}={}){
  if(!Number.isSafeInteger(limit)||limit<1||limit>20)throw Error('Limite de revisao invalido');
  const refs=referencedAtaIds(atas,contracts),byDetail=new Map(details.map(d=>[d.ataId,d]));
  const byProcedure=new Map(procedures.map(p=>[p.pncpId,p]));
@@ -45,6 +46,8 @@ export function planArpDocumentReview({atas,contracts,details,procedures=[]},{li
  return {scope:'referenced_atas_without_accepted_items',priorityAtas:refs.size,summary,byYear,
   plannedAtas:selected.length,plannedDocuments:selected.reduce((n,c)=>n+c.docs.length,0),
   networkRequests:0,canonicalWriteAuthorized:false,
+  ...(comparison||includeComparisonLinks?{comparisonReadiness:auditArpComparisonReadiness(candidates,contracts,procedures,
+   {pendingAtas:summary.pending,limit,includeLinks:includeComparisonLinks})}:{}),
   ...(includeLinks?{review:selected.map(c=>({year:c.ata.procurementId.slice(-4),
    tenderResultsObserved:c.some,tenderResultsChecked:c.complete,
    documents:c.docs.slice().sort((a,b)=>a.seq-b.seq).map(f=>({
@@ -58,7 +61,8 @@ async function main(){
  const [{atas},{contracts},p,{procedures}]=await Promise.all(['atas','contracts','ata-participants','tender-items'].map(read));
  validateParticipantReferences(p,atas);
  console.log(JSON.stringify(planArpDocumentReview({atas,contracts,details:p.details||[],procedures},
-  {includeLinks:process.argv.includes('--links')}),null,2));
+  {includeLinks:process.argv.includes('--links'),comparison:process.argv.includes('--comparison'),
+   includeComparisonLinks:process.argv.includes('--comparison-links')}),null,2));
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
  main().catch(()=>{console.error('Planejamento documental ARP interrompido; nenhum dado persistido.');process.exitCode=1;});

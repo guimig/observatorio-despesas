@@ -20,7 +20,11 @@ test('R52 distingue as primeiras barreiras do catalogo sem aceitar linhas rejeit
   [envelope([row(1,{numeroControlePNCPCompra:other})]),'invalid_item_identity'],
   [envelope([row(0)]),'invalid_item_number'],
   [envelope([row(1,{quantidade:null})]),'invalid_item_quantity'],
-  [envelope([row(1,{descricao:''})]),'invalid_item_description'],
+  [envelope([row(1,{descricao:''})]),'description_empty'],
+  [envelope([row(1,{descricao:null})]),'description_not_string'],
+  [envelope([row(1,{descricao:'Material '.repeat(40)})]),'description_raw_length'],
+  [envelope([row(1,{descricao:'Material\nde consumo'})]),'description_control_character'],
+  [envelope([row(1,{descricao:'Contato exemplo@invalid.example'})]),'description_public_policy'],
   [envelope([row(),row()]),'duplicate_item_number']
  ];
  for(const [body,reason] of cases)await assert.rejects(fetchTenderItems(id,{fetcher:async()=>body}),e=>tenderCatalogFailureReason(e)===reason);
@@ -56,4 +60,12 @@ test('R52 distingue revisao rejeitada e restricao global de tentativa focal nao 
  assert.equal(r.focalCatalogOutcome,'not_attempted');assert.deepEqual(r.catalogFailureReasons,{http_429:1});assert.equal(r.stopReason,'http_429');
  const ok=await collectTenderEvidence(catalog(),[{pncpId:id}],{clock,warn:()=>{},focalPurchaseId:id,fetchTender:async()=>[item()],planResults:()=>[]});
  assert.equal(ok.focalCatalogOutcome,'success');assert.deepEqual(ok.catalogFailureReasons,{});
+});
+
+test('R52-A2 preserva a politica de descricao e nunca emite texto rejeitado',async()=>{
+ const value='private_marker@example.invalid';
+ await assert.rejects(fetchTenderItems(id,{fetcher:async()=>envelope([row(1,{descricao:value})])}),
+  e=>tenderCatalogFailureReason(e)==='description_public_policy'&&!JSON.stringify(e).includes(value)&&!e.message.includes(value));
+ const ok=await fetchTenderItems(id,{fetcher:async()=>envelope([row(1,{descricao:'  Material   publico  '})])});
+ assert.equal(ok[0].description,'Material publico');
 });
