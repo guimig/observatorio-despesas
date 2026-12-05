@@ -5,20 +5,12 @@ on:
       mode:
         description: 'Diagnostico documental focal'
         type: choice
-        options: [identity, readability, alternative, structure]
+        options: [identity, readability, alternative, structure, multi]
         default: identity
   push:
     branches: [main]
     paths:
-      - 'src/probe_arp_document_identity.py'
-      - 'test/test_probe_arp_document_identity.py'
-      - 'src/probe_arp_document_alternative.py'
-      - 'test/test_probe_arp_document_alternative.py'
-      - 'src/probe_arp_document_structure.py'
-      - 'test/test_probe_arp_document_structure.py'
-      - 'src/probe_arp_documents.py'
-      - 'test/test_probe_arp_documents.py'
-      - '.github/workflows/sondar-documentos-arp.yml'
+      - 'src/probe_arp_document_multi.py'
 permissions:
   contents: read
 concurrency:
@@ -32,21 +24,42 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Autorizar somente a introducao da sondagem no push
+        id: probe_gate
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          authorized=false
+          if [[ "$EVENT" == workflow_dispatch ]]; then
+            authorized=true
+          elif [[ "$EVENT" == push && "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            if ! git cat-file -e "$BEFORE:src/probe_arp_document_multi.py" 2>/dev/null && [[ -f src/probe_arp_document_multi.py ]]; then
+              authorized=true
+            fi
+          fi
+          echo "authorized=$authorized" >> "$GITHUB_OUTPUT"
       - name: Verificar Poppler
+        if: steps.probe_gate.outputs.authorized == 'true'
         run: |
           if ! command -v pdfinfo >/dev/null || ! command -v pdftotext >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends poppler-utils
           fi
       - name: Testar limites e privacidade
+        if: steps.probe_gate.outputs.authorized == 'true'
         run: |
           python3 -m unittest discover -s test -p test_probe_arp_documents.py
           python3 -m unittest discover -s test -p test_probe_arp_document_identity.py
           python3 -m unittest discover -s test -p test_probe_arp_document_alternative.py
           python3 -m unittest discover -s test -p test_probe_arp_document_structure.py
+          python3 -m unittest discover -s test -p test_probe_arp_document_multi.py
       - name: Sondar evidencias sem armazenar PDFs
+        if: steps.probe_gate.outputs.authorized == 'true'
         env:
-          MODE: ${{ inputs.mode || 'structure' }}
+          MODE: ${{ inputs.mode || 'multi' }}
         run: |
           set -euo pipefail
           case "$MODE" in
@@ -54,6 +67,7 @@ jobs:
             readability) python3 src/probe_arp_documents.py | tee -a "$GITHUB_STEP_SUMMARY" ;;
             alternative) python3 src/probe_arp_document_alternative.py | tee -a "$GITHUB_STEP_SUMMARY" ;;
             structure) python3 src/probe_arp_document_structure.py | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            multi) python3 src/probe_arp_document_multi.py | tee -a "$GITHUB_STEP_SUMMARY" ;;
             *) exit 1 ;;
           esac
           git diff --exit-code

@@ -21,7 +21,7 @@ test('R53 conserva os estados de cobertura e separa consultas vazias, parciais e
  assert.deepEqual(r.summary,{pendingAtas:7,withoutType11:1,withType11:6,catalogMissing:1,catalogEmpty:1,catalogNonempty:4,
   resultsNotChecked:1,resultsPartiallyChecked:1,resultsAllChecked:2,linkedCorporateIdentityUnavailable:0,withLinkedCorporateIdentity:4,
   withoutMatchingActiveCorporateResult:2,withMatchingActiveCorporateResult:2,partialWithMatch:1,allCheckedWithMatch:1,
-  allCheckedExcludedFocal:0,allCheckedExcludedKnownUnreadable:0,alternateReviewEligible:1});
+  allCheckedExcludedFocal:0,allCheckedExcludedKnownUnreadable:0,allCheckedExcludedTextInconclusive:0,alternateReviewEligible:1});
  assert.equal(r.plannedAlternatives,1);assert.equal(r.networkRequests,0);
  assert.equal(r.canonicalWriteAuthorized,false);assert.equal(r.itemSupplierAttributionAuthorized,false);
  assert.ok(!JSON.stringify(r).includes(vendor));assert.ok(!JSON.stringify(r).includes(ifc));
@@ -41,10 +41,10 @@ test('R53 fila alternativa exclui a amostra focal e o arquivo sem texto, ordena 
  const ps=xs.map(x=>procedure(x,x===large?[[result()],[result()]]:[[result()]]));
  const r=report(xs,ps,{includeLinks:true,limit:1});
  assert.equal(r.summary.allCheckedWithMatch,4);assert.equal(r.summary.allCheckedExcludedFocal,1);
- assert.equal(r.summary.allCheckedExcludedKnownUnreadable,1);assert.equal(r.summary.alternateReviewEligible,2);
+ assert.equal(r.summary.allCheckedExcludedKnownUnreadable,1);assert.equal(r.summary.allCheckedExcludedTextInconclusive,1);assert.equal(r.summary.alternateReviewEligible,1);
  assert.equal(r.plannedAlternatives,1);
- assert.deepEqual(r.review,[{year:'2025',tenderItems:1,matchedTenderItems:1,linkedCorporateIdentifiers:1,
-  documents:[{url:'https://pncp.gov.br/api/pncp/v1/orgaos/'+ifc+'/compras/2025/232/atas/1/arquivos/1',type:11}]}]);
+ assert.deepEqual(r.review,[{year:'2026',tenderItems:2,matchedTenderItems:2,linkedCorporateIdentifiers:1,
+  documents:[{url:'https://pncp.gov.br/api/pncp/v1/orgaos/'+ifc+'/compras/2026/70/atas/1/arquivos/1',type:11}]}]);
  assert.ok(!JSON.stringify(r).includes(vendor));
  const extra={...blocked,docs:[{seq:1,type:11},{seq:2,type:11}]};
  const next=report([extra],[procedure(extra,[[result()]])],{includeLinks:true});
@@ -62,4 +62,14 @@ test('R53 bloqueia duplicatas e identidade divergente; integracao R48 e opt-in d
  assert.equal(dry.comparisonReadiness.summary.alternateReviewEligible,1);
  assert.equal(dry.comparisonReadiness.review,undefined);
  assert.equal(planArpDocumentReview(input,{includeComparisonLinks:true}).comparisonReadiness.review.length,1);
+});
+
+test('R56 exclui apenas o arquivo inconclusivo R55, sem eliminar outros arquivos da ata',()=>{
+ const a=make(232,2025),p=procedure(a,[[result()]]);
+ const r=report([a],[p],{includeLinks:true});
+ assert.equal(r.summary.allCheckedExcludedTextInconclusive,1);assert.equal(r.plannedAlternatives,0);
+ const extra={...a,docs:[{seq:1,type:11},{seq:2,type:11}]};
+ const next=report([extra],[p],{includeLinks:true});
+ assert.equal(next.summary.alternateReviewEligible,1);assert.equal(next.review[0].documents.length,1);
+ assert.match(next.review[0].documents[0].url,/\/arquivos\/2$/);
 });

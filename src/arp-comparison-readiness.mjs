@@ -7,6 +7,8 @@ import {R51_PURCHASE} from './r51-focal-tender.mjs';
 const FOCAL=R51_PURCHASE+':ata:1';
 // R49: apenas o arquivo efetivamente sem texto extraivel, nao toda a compra.
 const NO_EXTRACTABLE_TEXT='10635424000186-1-000019/2026:ata:1';
+// R55: arquivo com texto, mas sem sequencia discriminante. Revisao humana continua possivel.
+const TEXT_INCONCLUSIVE='10635424000186-1-000232/2025:ata:1';
 const IFC_ROOT='10635424';
 export function validNumericCnpj(value){
  if(typeof value!=='string'||!/^\d{14}$/.test(value)||new Set(value).size===1)return false;
@@ -47,7 +49,7 @@ export function auditArpComparisonReadiness(candidates,contracts,procedures,{pen
   catalogMissing:0,catalogEmpty:0,catalogNonempty:0,resultsNotChecked:0,resultsPartiallyChecked:0,resultsAllChecked:0,
   linkedCorporateIdentityUnavailable:0,withLinkedCorporateIdentity:0,withoutMatchingActiveCorporateResult:0,
   withMatchingActiveCorporateResult:0,partialWithMatch:0,allCheckedWithMatch:0,
-  allCheckedExcludedFocal:0,allCheckedExcludedKnownUnreadable:0,alternateReviewEligible:0};
+  allCheckedExcludedFocal:0,allCheckedExcludedKnownUnreadable:0,allCheckedExcludedTextInconclusive:0,alternateReviewEligible:0};
  const ready=[],seenAtas=new Set();
  for(const {ata,docs} of candidates){
   const control=officialAtaId(ata);
@@ -72,8 +74,10 @@ export function auditArpComparisonReadiness(candidates,contracts,procedures,{pen
   if(!complete){r.partialWithMatch++;continue;}
   r.allCheckedWithMatch++;
   if(ata.id===FOCAL){r.allCheckedExcludedFocal++;continue;}
-  const eligibleDocs=docs.filter(f=>ata.id!==NO_EXTRACTABLE_TEXT||f.seq!==1);
-  if(!eligibleDocs.length){r.allCheckedExcludedKnownUnreadable++;continue;}
+  const readableDocs=docs.filter(f=>ata.id!==NO_EXTRACTABLE_TEXT||f.seq!==1);
+  if(!readableDocs.length){r.allCheckedExcludedKnownUnreadable++;continue;}
+  const eligibleDocs=readableDocs.filter(f=>ata.id!==TEXT_INCONCLUSIVE||f.seq!==1);
+  if(!eligibleDocs.length){r.allCheckedExcludedTextInconclusive++;continue;}
   r.alternateReviewEligible++;
   ready.push({ata,docs:eligibleDocs,items:p.items.length,matched,corporateIdentifiers:ids.size});
  }
@@ -83,7 +87,7 @@ export function auditArpComparisonReadiness(candidates,contracts,procedures,{pen
   r.catalogNonempty!==r.linkedCorporateIdentityUnavailable+r.withLinkedCorporateIdentity||
   r.withLinkedCorporateIdentity!==r.withoutMatchingActiveCorporateResult+r.withMatchingActiveCorporateResult||
   r.withMatchingActiveCorporateResult!==r.partialWithMatch+r.allCheckedWithMatch||
-  r.allCheckedWithMatch!==r.allCheckedExcludedFocal+r.allCheckedExcludedKnownUnreadable+r.alternateReviewEligible)
+  r.allCheckedWithMatch!==r.allCheckedExcludedFocal+r.allCheckedExcludedKnownUnreadable+r.allCheckedExcludedTextInconclusive+r.alternateReviewEligible)
   throw Error('Conservacao de prontidao documental ARP divergente');
  // A fila alternativa privilegia uma identidade, poucos itens e poucos arquivos:
  // amostra de viabilidade, nao amostra representativa nem substituicao do alvo R51.
