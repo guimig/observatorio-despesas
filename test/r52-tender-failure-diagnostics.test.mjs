@@ -107,3 +107,23 @@ test('R59: conserva rejeicao de catalogo completo, cooldown e contagens sem pers
  assert.ok(!JSON.stringify([data,warnings,r.catalogFailureReasons]).includes('especificacao privada'));
  assert.ok(!JSON.stringify([warnings,r.catalogFailureReasons]).includes(id));
 });
+
+
+test('R59.2: controles mistos nas extremidades nao viram candidatos de layout apos trim',async()=>{
+ const cases=[
+  ['\u000bMaterial\npublico','description_other_control_character'],
+  ['Material\tpublico\u000c','description_other_control_character'],
+  ['\u000cMaterial\r\npublico\u000b','description_other_control_character'],
+  [' \u000bMaterial\npublico \t','description_other_control_character'],
+  ['\r\nMaterial\tpublico\n','description_layout_control_candidate'],
+  ['\tMaterial C\nPF reservado\r\n','description_layout_control_policy_blocked']
+ ];
+ for(const [value,reason] of cases){
+  await assert.rejects(fetchTenderItems(id,{fetcher:async()=>envelope([row(1,{descricao:value})])}),
+   e=>tenderCatalogFailureReason(e)===reason&&!e.message.includes(value)&&!JSON.stringify(e).includes(value));
+ }
+ // Apenas os diagnosticos de rejeicoes mudam; a normalizacao existente
+ // continua aceitando separadores de layout nas bordas do texto.
+ const accepted=await fetchTenderItems(id,{fetcher:async()=>envelope([row(1,{descricao:'\t Material publico \r\n'})])});
+ assert.equal(accepted[0].description,'Material publico');
+});
