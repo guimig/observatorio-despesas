@@ -154,3 +154,8 @@ As sondagens de duas atas alternativas confirmaram marcadores textuais de identi
 ## R58 — descrição integral de item licitado PNCP (07/12/2026)
 
 A coleta 47816173108 identificou a barreira focal `description_raw_length`: a descrição da contratação investigada excedia o teto local de 240 caracteres. O [Manual de Integração PNCP v2.6, §11.10, campo 8](https://pncp.gov.br/manual/pt-br/latest/contratacao/inserir_itens_a_uma_contratacao.html) e §11.1, campo 17.5, definem Texto (2048) para a descrição. R58 alinha o limite do catálogo licitado a 2.048 unidades de código JS, sem truncar ou substituir a descrição por texto artificial. Aplica a política pública existente ao texto integral antes de aceitar, preserva a rejeição de caracteres de controle, dados sensíveis e páginas incompletas. A validação/build reavalia a política integral para textos acima do antigo limite; descrições curtas já publicadas conservam o contrato de leitura. Nenhuma mudança no limite das descrições CGU, itens ARP, vínculo de fornecedor, resultados, quantitativos, paginação, schema de chaves ou frequência. A recuperação de uma descrição longa não comprova que seu conteúdo corresponda ao documento da ata.
+
+
+## R59 — controle de formatação da descrição licitada
+
+A primeira coleta após R58 recuperou três descrições anteriormente impedidas pelo limite local, mas duas compras foram rejeitadas por caracteres de controle. R59 distingue quebras de linha/tabulações de outros controles e verifica, apenas como diagnóstico, a política pública em duas variantes transitórias. As descrições continuam rejeitadas enquanto não houver evidência e validação de uma normalização segura; nenhum texto diagnóstico ou identificador é emitido. Resultado licitado não comprova item de ata.

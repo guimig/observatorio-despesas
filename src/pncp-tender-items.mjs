@@ -10,7 +10,8 @@ const ID=/^(10635424000186|10635424000348)-1-\d{6}\/20\d{2}$/;
 const reasons=new Set(['invalid_request','invalid_envelope_or_pagination','declared_total_invalid_or_conflicting',
  'declared_total_omitted','empty_or_excess_page','invalid_item_identity','invalid_item_number',
  'invalid_item_quantity','description_not_string','description_empty','description_raw_length',
- 'description_control_character','description_public_policy','item_normalization_or_privacy','duplicate_item_number',
+ 'description_layout_control_candidate','description_layout_control_policy_blocked','description_other_control_character',
+ 'description_public_policy','item_normalization_or_privacy','duplicate_item_number',
  'declared_total_exceeded','declared_total_mismatch','page_limit']);
 class TenderCatalogFailure extends Error {
  constructor(reason,message){super(message);this.reason=reason;}
@@ -38,7 +39,20 @@ function rejectedDescriptionReason(value){
  const raw=value.trim();
  if(!raw)return 'description_empty';
  if(raw.length>MAX_SOURCE_DESCRIPTION)return 'description_raw_length';
- if(/[\u0000-\u001f\u007f]/.test(raw))return 'description_control_character';
+ if(/[\u0000-\u001f\u007f]/.test(raw)){
+  // R59: somente diagnostico apos rejeicao. Nao aceitar nem persistir
+  // nenhuma das variantes; a politica de ingresso permanece inalterada.
+  if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(raw))
+   return 'description_other_control_character';
+  try{
+   const separated=publicItemDescription(raw.replace(/[\t\r\n]+/g,' '),MAX_SOURCE_DESCRIPTION);
+   const joined=publicItemDescription(raw.replace(/[\t\r\n]+/g,''),MAX_SOURCE_DESCRIPTION);
+   // A variante unida e apenas uma barreira adicional contra tokens
+   // sensiveis fragmentados (ex. C + quebra + PF), nunca texto publicavel.
+   if(separated&&joined)return 'description_layout_control_candidate';
+  }catch{/* A verificacao diagnostica falhou; conservar a rejeicao. */}
+  return 'description_layout_control_policy_blocked';
+ }
  return 'description_public_policy';
 }
 function normalizeTenderRow(row,pncpId){
