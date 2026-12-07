@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {fetchTenderItems,normalizeTenderItem} from '../src/pncp-tender-items.mjs';
+import {fetchTenderItems,normalizeTenderItem,tenderCatalogFailureReason,MAX_TENDER_DESCRIPTION} from '../src/pncp-tender-items.mjs';
 import {planTenderItems,validateTenderCatalog} from '../src/collect-pncp-tender-items.mjs';
 const pncpId='10635424000186-1-000001/2026',notice={pncpId,srp:true};
 const row=(n)=>({numeroItem:n,descricao:'Material de consumo',quantidade:5});
@@ -30,4 +30,62 @@ test('rotacao diaria evita bloqueio por licitacao indisponivel',()=>{
  assert.equal(a.length,3);assert.equal(b.length,3);
  assert.equal(new Set([...a,...b]).size,6);
  assert.deepEqual(planTenderItems(notices,[],3,0).map(n=>n.pncpId),a);
+});
+
+test('R58: descricao PNCP completa ate 2048, sem truncar ou fundir sufixos',async()=>{
+ const prefix='Material '.repeat(40);
+ const full=prefix+'especificacao final';
+ const distinct=prefix+'outra especificacao final';
+ assert.equal(MAX_TENDER_DESCRIPTION,2048);
+ const rows=[{...row(1),descricao:full},{...row(2),descricao:distinct},{...row(3),descricao:'A'.repeat(2048)}];
+ const items=await fetchTenderItems(pncpId,{fetcher:async()=>({data:rows,totalPaginas:1,totalRegistros:3})});
+ assert.deepEqual(items.map(i=>i.description),[full,distinct,'A'.repeat(2048)]);
+ for(const len of [240,241,2048]){
+  assert.equal(normalizeTenderItem({...row(1),descricao:'A'.repeat(len)},pncpId).description.length,len);
+ }
+ assert.equal(normalizeTenderItem({...row(1),descricao:'A'.repeat(2049)},pncpId),null);
+ assert.equal(validateTenderCatalog({schema_version:1,procedures:[{pncpId,checkedAt:'2026-12-07',items}]},[notice]).procedures[0].items.length,3);
+});
+
+test('R58: avalia texto longo inteiro; nenhum dado rejeitado no erro, nenhuma pagina parcial',async()=>{
+ const prefix='Material '.repeat(40);
+ const cases=[
+  ['A'.repeat(2049),'description_raw_length'],
+  [prefix+'contato reservado@example.invalid','description_public_policy'],
+  [prefix+'CPF 123.456.789-01','description_public_policy'],
+  [prefix+'conta corrente','description_public_policy'],
+  [prefix+'https://example.invalid','description_public_policy'],
+  [prefix+'controle\nindevido','description_control_character']
+ ];
+ for(const [description,reason] of cases){
+  let calls=0;
+  await assert.rejects(fetchTenderItems(pncpId,{fetcher:async()=>{
+   calls++;
+   return {data:calls===1?[row(1)]:[{...row(2),descricao:description}],totalPaginas:2,totalRegistros:2};
+  }}),e=>tenderCatalogFailureReason(e)===reason&&!e.message.includes(description)&&!JSON.stringify(e).includes(description));
+  assert.equal(calls,2);
+ }
+});
+
+test('R58: validacao de publicacao reaplica politica integral a novas descricoes longas',()=>{
+ const prefix='Material '.repeat(40);
+ const item={pncpId,number:1,description:prefix+'especificacao final',quantity:1,scope:'ifc_tendered'};
+ const data=description=>({schema_version:1,procedures:[{pncpId,checkedAt:'2026-12-07',items:[{...item,description}]}]});
+ assert.equal(validateTenderCatalog(data(item.description),[notice]).procedures[0].items[0].description,item.description);
+ for(const desc of ['A'.repeat(2049),prefix+'email@example.invalid',prefix+'CPF 123.456.789-01',
+  prefix+'controle\nindevido',prefix+'   espacos nao normalizados']){
+  assert.throws(()=>validateTenderCatalog(data(desc),[notice]));
+ }
+});
+
+test('R58: preserva dados anteriores e resultados quando revisao amplia descricao',async()=>{
+ const {applyTenderCatalogRevision}=await import('../src/collect-pncp-tender-items.mjs');
+ const results=[{sequence:1,status:1,date:'2026-12-01',quantity:'1',unitPrice:'1',supplierType:'PJ'}];
+ const old={pncpId,checkedAt:'2026-12-01',items:[{pncpId,number:1,description:'Material',quantity:1,scope:'ifc_tendered',results}]};
+ const fresh=normalizeTenderItem({...row(1),quantidade:1,descricao:'Material '.repeat(40)+'especificacao final'},pncpId);
+ const r=applyTenderCatalogRevision(old,[fresh],'2026-12-07');
+ assert.equal(r.changed,true);assert.equal(r.metadataChanged,1);
+ assert.equal(r.data.items[0].description,fresh.description);
+ assert.deepEqual(r.data.items[0].results,results);
+ assert.equal(old.items[0].description,'Material');
 });

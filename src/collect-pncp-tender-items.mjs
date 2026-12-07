@@ -1,6 +1,6 @@
 import {readFile,writeFile,rename,unlink} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
-import {fetchTenderItems,tenderCatalogFailureReason} from './pncp-tender-items.mjs';
+import {fetchTenderItems,tenderCatalogFailureReason,validPublishedTenderDescription} from './pncp-tender-items.mjs';
 import {readProcurement} from './procurement-store.mjs';
 import {inScopePurchaseId} from './collection-scope.mjs';
 import {validateResults,fetchItemResults,applyItemResults,planItemResults,resultKey} from './pncp-item-results.mjs';
@@ -27,7 +27,7 @@ export function validateTenderCatalog(data,notices){
    if(item.pncpId!==p.pncpId||item.scope!=='ifc_tendered'||
     !Number.isSafeInteger(item.number)||item.number<1||nums.has(item.number)||
     !Number.isFinite(item.quantity)||item.quantity<0||item.quantity>1e12||
-    typeof item.description!=='string'||!item.description||item.description.length>240||
+    !validPublishedTenderDescription(item.description)||
     Object.keys(item).some(k=>!['pncpId','number','description','quantity','scope','results'].includes(k)))
     throw Error('Item de licitacao invalido');
    if(Object.hasOwn(item,'results'))validateResults(item.results);

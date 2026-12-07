@@ -20,14 +20,24 @@ export function tenderCatalogFailureReason(error){
  if(error instanceof TenderCatalogFailure&&reasons.has(error.reason))return error.reason;
  return pncpDirectFailureReason(error);
 }
-const MAX_DESCRIPTION=240;
+// R58: Manual PNCP v2.6, §§11.1 e 11.10 (campo descricao, Texto 2048).
+// Limite de armazenamento separado do limite de ingresso para rollback seguro.
+export const MAX_TENDER_DESCRIPTION=2048;
+const MAX_SOURCE_DESCRIPTION=MAX_TENDER_DESCRIPTION;
+const LEGACY_DESCRIPTION_LIMIT=240;
+// Dados anteriores conservam o contrato de leitura; novos textos longos passam
+// pela mesma politica integral tambem antes da publicacao/build.
+export function validPublishedTenderDescription(value){
+ return typeof value==='string'&&value.length>0&&value.length<=MAX_TENDER_DESCRIPTION&&
+  (value.length<=LEGACY_DESCRIPTION_LIMIT||publicItemDescription(value,MAX_TENDER_DESCRIPTION)===value);
+}
 // Subdivide apenas rejeicoes ja ocorridas; a politica compartilhada continua
 // sendo a unica autoridade de aceitacao. Nunca retornar o texto ou seu tamanho.
 function rejectedDescriptionReason(value){
  if(typeof value!=='string')return 'description_not_string';
  const raw=value.trim();
  if(!raw)return 'description_empty';
- if(raw.length>MAX_DESCRIPTION)return 'description_raw_length';
+ if(raw.length>MAX_SOURCE_DESCRIPTION)return 'description_raw_length';
  if(/[\u0000-\u001f\u007f]/.test(raw))return 'description_control_character';
  return 'description_public_policy';
 }
@@ -41,7 +51,7 @@ function normalizeTenderRow(row,pncpId){
  const number=Number(row.numeroItem),quantity=Number(row.quantidade);
  if(!Number.isSafeInteger(number)||number<1)return invalid('invalid_item_number');
  if(!Number.isFinite(quantity)||quantity<0||quantity>1e12)return invalid('invalid_item_quantity');
- const description=publicItemDescription(row.descricao,MAX_DESCRIPTION);
+ const description=publicItemDescription(row.descricao,MAX_SOURCE_DESCRIPTION);
  if(!description)return invalid(rejectedDescriptionReason(row.descricao));
  const item={pncpId,number,description,quantity,scope:'ifc_tendered'};
  return {item:assertPublicSafe(item),reason:null};

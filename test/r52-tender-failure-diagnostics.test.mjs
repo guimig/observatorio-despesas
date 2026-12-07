@@ -22,7 +22,7 @@ test('R52 distingue as primeiras barreiras do catalogo sem aceitar linhas rejeit
   [envelope([row(1,{quantidade:null})]),'invalid_item_quantity'],
   [envelope([row(1,{descricao:''})]),'description_empty'],
   [envelope([row(1,{descricao:null})]),'description_not_string'],
-  [envelope([row(1,{descricao:'Material '.repeat(40)})]),'description_raw_length'],
+  [envelope([row(1,{descricao:'Material '.repeat(250)})]),'description_raw_length'],
   [envelope([row(1,{descricao:'Material\nde consumo'})]),'description_control_character'],
   [envelope([row(1,{descricao:'Contato exemplo@invalid.example'})]),'description_public_policy'],
   [envelope([row(),row()]),'duplicate_item_number']
