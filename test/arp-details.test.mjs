@@ -258,3 +258,34 @@ test('R32: coorte distingue parametros ausentes, cache, listas vazias e novos de
  assert.ok(!JSON.stringify(r).includes(b.id));
  assert.throws(()=>summarizeReferencedArpDetails({kind:'files',priorityIds,eligibleAtas,beforeDetails,afterDetails:[],plan,state,now}),/Conservacao/);
 });
+
+
+test('R59.4.3: separa cabecalho vazio, controle ausente ou divergente e rejeicao por campos',async()=>{
+ const wrong={...header,numeroControlePncpAta:purchase+'-000002'};
+ const cases=[
+  [[],{emptyScans:1,exactControlRows:0,missingControlRows:0,otherControlRows:0,noExactControlScans:0}],
+  [[{...header,numeroControlePncpAta:null},wrong],{emptyScans:0,exactControlRows:0,missingControlRows:1,otherControlRows:1,noExactControlScans:1}],
+  [[{...header,numeroControlePncpCompra:'private_marker',codigoUnidadeGerenciadora:'999999'},
+    {...header,dataVigenciaInicial:'2026-05-22'}],{emptyScans:0,exactControlRows:2,exactControlPurchaseMismatchRows:1,exactControlManagerMismatchRows:1,exactControlStartMismatchRows:1,fullMatchRows:0,noExactControlScans:0}]
+ ];
+ for(const [rows,expected] of cases){
+  let calls=0;
+  const result=await scanComprasArp(ata,notice,{fetcher:async()=>{calls++;return envelope(rows)}});
+  assert.equal(calls,1);assert.equal(result.ok,false);assert.equal(result.reason,'unmatched_header');
+  assert.equal(result.data,undefined);
+  for(const [key,value] of Object.entries(expected))assert.equal(result.headerMismatch[key],value);
+  assert.equal(result.headerMismatch.rows,result.headerMismatch.exactControlRows+result.headerMismatch.missingControlRows+result.headerMismatch.otherControlRows);
+  assert.ok(Object.values(result.headerMismatch).every(Number.isSafeInteger));
+  assert.ok(!JSON.stringify(result).includes(purchase));assert.ok(!JSON.stringify(result).includes('private_marker'));
+ }
+});
+
+test('R59.4.3: ambiguidade continua rejeitada; sucesso e paginacao preservados',async()=>{
+ let calls=0;
+ const rejected=await scanComprasArp(ata,notice,{fetcher:async()=>{calls++;return envelope([header,header])}});
+ assert.equal(calls,1);assert.equal(rejected.reason,'ambiguous_header');
+ assert.equal(rejected.headerMismatch.ambiguousScans,1);assert.equal(rejected.headerMismatch.fullMatchRows,2);
+ const good=await scanComprasArp(ata,notice,{fetcher:async u=>u.includes('1_consultarARP?')?envelope([header]):envelope([row])});
+ assert.equal(good.ok,true);assert.equal(good.headerMismatch,undefined);
+ await assert.rejects(scanComprasArp(ata,notice,{fetcher:async()=>({...envelope([header]),totalRegistros:2})}));
+});
