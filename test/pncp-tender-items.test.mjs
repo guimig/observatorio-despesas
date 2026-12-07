@@ -89,3 +89,15 @@ test('R58: preserva dados anteriores e resultados quando revisao amplia descrica
  assert.deepEqual(r.data.items[0].results,results);
  assert.equal(old.items[0].description,'Material');
 });
+
+
+test('R59.3: validacao de publicacao exige politica integral tambem para descricoes curtas',()=>{
+ const item={pncpId,number:1,description:'Material publico',quantity:1,scope:'ifc_tendered'};
+ const data=description=>({schema_version:1,procedures:[{pncpId,checkedAt:'2026-12-07',items:[{...item,description}]}]});
+ for(const description of ['Material publico','A'.repeat(240),'A'.repeat(241),'A'.repeat(2048)]){
+  assert.equal(validateTenderCatalog(data(description),[notice]).procedures[0].items[0].description,description);
+ }
+ for(const description of ['Material contato@example.invalid','Material conta corrente','Material\npublico','  Material  publico  ','   ','A'.repeat(2049)]){
+  assert.throws(()=>validateTenderCatalog(data(description),[notice]),/Item de licitacao invalido/);
+ }
+});

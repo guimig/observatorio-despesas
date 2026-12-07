@@ -25,12 +25,11 @@ export function tenderCatalogFailureReason(error){
 // Limite de armazenamento separado do limite de ingresso para rollback seguro.
 export const MAX_TENDER_DESCRIPTION=2048;
 const MAX_SOURCE_DESCRIPTION=MAX_TENDER_DESCRIPTION;
-const LEGACY_DESCRIPTION_LIMIT=240;
-// Dados anteriores conservam o contrato de leitura; novos textos longos passam
-// pela mesma politica integral tambem antes da publicacao/build.
+// R59.3: todas as descricoes canonicas devem satisfazer a mesma politica
+// integral, independentemente do comprimento. O ingresso nao muda.
 export function validPublishedTenderDescription(value){
  return typeof value==='string'&&value.length>0&&value.length<=MAX_TENDER_DESCRIPTION&&
-  (value.length<=LEGACY_DESCRIPTION_LIMIT||publicItemDescription(value,MAX_TENDER_DESCRIPTION)===value);
+  publicItemDescription(value,MAX_TENDER_DESCRIPTION)===value;
 }
 // Subdivide apenas rejeicoes ja ocorridas; a politica compartilhada continua
 // sendo a unica autoridade de aceitacao. Nunca retornar o texto ou seu tamanho.
