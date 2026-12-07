@@ -10,7 +10,8 @@ const ID=/^(10635424000186|10635424000348)-1-\d{6}\/20\d{2}$/;
 const reasons=new Set(['invalid_request','invalid_envelope_or_pagination','declared_total_invalid_or_conflicting',
  'declared_total_omitted','empty_or_excess_page','invalid_item_identity','invalid_item_number',
  'invalid_item_quantity','description_not_string','description_empty','description_raw_length',
- 'description_layout_control_candidate','description_layout_control_policy_blocked','description_other_control_character',
+ 'description_layout_control_candidate','description_layout_control_policy_blocked',
+ 'description_layout_control_diagnostic_limit','description_other_control_character',
  'description_public_policy','item_normalization_or_privacy','duplicate_item_number',
  'declared_total_exceeded','declared_total_mismatch','page_limit']);
 class TenderCatalogFailure extends Error {
@@ -25,6 +26,7 @@ export function tenderCatalogFailureReason(error){
 // Limite de armazenamento separado do limite de ingresso para rollback seguro.
 export const MAX_TENDER_DESCRIPTION=2048;
 const MAX_SOURCE_DESCRIPTION=MAX_TENDER_DESCRIPTION;
+const MAX_LAYOUT_DIAGNOSTIC_GROUPS=6;
 // R59.3: todas as descricoes canonicas devem satisfazer a mesma politica
 // integral, independentemente do comprimento. O ingresso nao muda.
 export function validPublishedTenderDescription(value){
@@ -46,11 +48,20 @@ function rejectedDescriptionReason(value){
   if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value))
    return 'description_other_control_character';
   try{
-   const separated=publicItemDescription(raw.replace(/[\t\r\n]+/g,' '),MAX_SOURCE_DESCRIPTION);
-   const joined=publicItemDescription(raw.replace(/[\t\r\n]+/g,''),MAX_SOURCE_DESCRIPTION);
-   // A variante unida e apenas uma barreira adicional contra tokens
-   // sensiveis fragmentados (ex. C + quebra + PF), nunca texto publicavel.
-   if(separated&&joined)return 'description_layout_control_candidate';
+   const parts=raw.split(/[\t\r\n]+/),groups=parts.length-1;
+   const allowed=text=>Boolean(publicItemDescription(text,MAX_SOURCE_DESCRIPTION));
+   // Testar primeiro os extremos; acima do limite, nao declarar candidato.
+   if(!allowed(parts.join(' '))||!allowed(parts.join('')))
+    return 'description_layout_control_policy_blocked';
+   if(groups>MAX_LAYOUT_DIAGNOSTIC_GROUPS)return 'description_layout_control_diagnostic_limit';
+   // R59.4: explorar as combinacoes mistas somente em memoria.
+   // Nenhuma variante e texto publicavel. Custo limitado a 64 verificacoes.
+   for(let mask=1;mask<(1<<groups)-1;mask++){
+    let variant=parts[0];
+    for(let i=0;i<groups;i++)variant+=((mask&(1<<i))?' ':'')+parts[i+1];
+    if(!allowed(variant))return 'description_layout_control_policy_blocked';
+   }
+   return 'description_layout_control_candidate';
   }catch{/* A verificacao diagnostica falhou; conservar a rejeicao. */}
   return 'description_layout_control_policy_blocked';
  }

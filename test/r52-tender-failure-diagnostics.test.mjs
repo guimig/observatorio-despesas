@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {fetchTenderItems,tenderCatalogFailureReason} from '../src/pncp-tender-items.mjs';
+import {publicItemDescription} from '../src/enrich-cgu.mjs';
 import {collectTenderEvidence} from '../src/collect-pncp-tender-items.mjs';
 import {HttpFailure,CatalogScanFailure} from '../src/procurement.mjs';
 import {pncpAttemptKey} from '../src/pncp-recovery-control.mjs';
@@ -126,4 +127,39 @@ test('R59.2: controles mistos nas extremidades nao viram candidatos de layout ap
  // continua aceitando separadores de layout nas bordas do texto.
  const accepted=await fetchTenderItems(id,{fetcher:async()=>envelope([row(1,{descricao:'\t Material publico \r\n'})])});
  assert.equal(accepted[0].description,'Material publico');
+});
+
+
+test('R59.4: diagnostico misto conservador, mesmo quando os extremos passam',async()=>{
+ const cases=[
+  'con\nta\tcorrente',
+  'agên\ncia\tbancária',
+  'ende\nreço\tresidencial'
+ ];
+ for(const value of cases){
+  assert.ok(publicItemDescription(value.replace(/[\t\r\n]+/g,' '),2048));
+  assert.ok(publicItemDescription(value.replace(/[\t\r\n]+/g,''),2048));
+  await assert.rejects(fetchTenderItems(id,{fetcher:async()=>envelope([row(1,{descricao:value})])}),
+   e=>tenderCatalogFailureReason(e)==='description_layout_control_policy_blocked'&&!JSON.stringify(e).includes(value)&&!e.message.includes(value));
+ }
+});
+
+test('R59.4: limite de combinacoes nao se confunde com candidato ou rejeicao da politica',async()=>{
+ const six=Array(7).fill('Material').join('\n');
+ const seven=Array(8).fill('Material').join('\t');
+ const cases=[
+  [six,'description_layout_control_candidate'],
+  [seven,'description_layout_control_diagnostic_limit'],
+  [seven+'\nCPF reservado','description_layout_control_policy_blocked']
+ ];
+ for(const [value,reason] of cases)await assert.rejects(fetchTenderItems(id,{fetcher:async()=>envelope([row(1,{descricao:value})])}),
+  e=>tenderCatalogFailureReason(e)===reason&&!JSON.stringify(e).includes(value)&&!e.message.includes(value));
+ const data=catalog(),state={},warnings=[];
+ const r=await collectTenderEvidence(data,[{pncpId:id}],{state,clock,warn:m=>warnings.push(m),focalPurchaseId:id,
+  fetchTender:async()=>fetchTenderItems(id,{fetcher:async()=>envelope([row(),row(2,{descricao:seven})])}),planResults:()=>[]});
+ assert.equal(r.focalCatalogOutcome,'description_layout_control_diagnostic_limit');
+ assert.deepEqual(r.catalogFailureReasons,{description_layout_control_diagnostic_limit:1});
+ assert.equal(data.procedures.length,0);assert.equal(r.failed,1);
+ assert.equal(state[pncpAttemptKey('catalog',id)],'2026-12-05');
+ assert.ok(!JSON.stringify([warnings,r.catalogFailureReasons]).includes(id));
 });
