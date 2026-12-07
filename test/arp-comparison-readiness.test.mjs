@@ -73,3 +73,25 @@ test('R56 exclui apenas o arquivo inconclusivo R55, sem eliminar outros arquivos
  assert.equal(next.summary.alternateReviewEligible,1);assert.equal(next.review[0].documents.length,1);
  assert.match(next.review[0].documents[0].url,/\/arquivos\/2$/);
 });
+
+test('R57 exclui o arquivo inconclusivo R56 sem excluir um novo arquivo da mesma ata',()=>{
+ const a=make(70,2026,3),p=procedure(a,[[result()]]);
+ const r=report([a],[p],{includeLinks:true});
+ assert.equal(r.summary.allCheckedExcludedTextInconclusive,1);assert.equal(r.plannedAlternatives,0);
+ const extra={...a,docs:[{seq:1,type:11},{seq:2,type:11}]};
+ const next=report([extra],[p],{includeLinks:true});
+ assert.equal(next.summary.alternateReviewEligible,1);
+ assert.equal(next.review[0].documents.length,1);assert.match(next.review[0].documents[0].url,/\/atas\/3\/arquivos\/2$/);
+});
+test('R57 conta compras e itens uma vez mesmo com varias atas referenciadas',()=>{
+ const a=make(41,2026,1),b=make(41,2026,2),c=make(42,2026,1),d=make(42,2026,2),e=make(43),f=make(44),g=make(45),h=make(46);
+ const xs=[a,b,c,d,e,f,g,h];
+ const ps=[procedure(a,[[result()],undefined,[]]),procedure(e,[]),procedure(f,[[result()]]),procedure(g,[undefined]),procedure(h,[[]])];
+ const r=report(xs,ps,{pendingAtas:9});
+ assert.equal(r.summary.withType11,8);assert.equal(r.summary.catalogMissing,2);
+ assert.deepEqual(r.purchaseCoverage,{scope:'distinct_purchases_of_pending_atas_with_type11',
+  distinctPurchases:6,catalogMissingPurchases:1,catalogEmptyPurchases:1,catalogNonemptyPurchases:4,
+  resultsNotCheckedPurchases:1,resultsPartiallyCheckedPurchases:1,resultsAllCheckedPurchases:2,
+  distinctTenderItems:6,resultsNotCheckedItems:2,resultsCheckedEmptyItems:2,resultsCheckedNonemptyItems:2});
+ assert.ok(!JSON.stringify(r.purchaseCoverage).includes(a.ata.procurementId));
+});

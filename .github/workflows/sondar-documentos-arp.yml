@@ -7,10 +7,6 @@ on:
         type: choice
         options: [identity, readability, alternative, structure, multi]
         default: identity
-  push:
-    branches: [main]
-    paths:
-      - 'src/probe_arp_document_multi.py'
 permissions:
   contents: read
 concurrency:
@@ -24,32 +20,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
-      - name: Autorizar somente a introducao da sondagem no push
-        id: probe_gate
-        env:
-          EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          authorized=false
-          if [[ "$EVENT" == workflow_dispatch ]]; then
-            authorized=true
-          elif [[ "$EVENT" == push && "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            if ! git cat-file -e "$BEFORE:src/probe_arp_document_multi.py" 2>/dev/null && [[ -f src/probe_arp_document_multi.py ]]; then
-              authorized=true
-            fi
-          fi
-          echo "authorized=$authorized" >> "$GITHUB_OUTPUT"
       - name: Verificar Poppler
-        if: steps.probe_gate.outputs.authorized == 'true'
         run: |
           if ! command -v pdfinfo >/dev/null || ! command -v pdftotext >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends poppler-utils
           fi
       - name: Testar limites e privacidade
-        if: steps.probe_gate.outputs.authorized == 'true'
         run: |
           python3 -m unittest discover -s test -p test_probe_arp_documents.py
           python3 -m unittest discover -s test -p test_probe_arp_document_identity.py
@@ -57,9 +34,8 @@ jobs:
           python3 -m unittest discover -s test -p test_probe_arp_document_structure.py
           python3 -m unittest discover -s test -p test_probe_arp_document_multi.py
       - name: Sondar evidencias sem armazenar PDFs
-        if: steps.probe_gate.outputs.authorized == 'true'
         env:
-          MODE: ${{ inputs.mode || 'multi' }}
+          MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
           case "$MODE" in
