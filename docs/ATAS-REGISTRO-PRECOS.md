@@ -159,3 +159,8 @@ A coleta 47816173108 identificou a barreira focal `description_raw_length`: a de
 ## R59 — controle de formatação da descrição licitada
 
 A primeira coleta após R58 recuperou três descrições anteriormente impedidas pelo limite local, mas duas compras foram rejeitadas por caracteres de controle. R59 distingue quebras de linha/tabulações de outros controles e verifica, apenas como diagnóstico, a política pública em duas variantes transitórias. As descrições continuam rejeitadas enquanto não houver evidência e validação de uma normalização segura; nenhum texto diagnóstico ou identificador é emitido. Resultado licitado não comprova item de ata.
+
+
+## R59.3 — revalidação uniforme antes de publicar
+
+A proposta elimina a exceção de comprimento curto no validador de descrições canônicas de itens licitados. Toda descrição deve satisfazer a mesma política integral e ser idêntica à versão normalizada, independentemente de ter até 240 caracteres ou ser mais longa, até o teto de 2.048. A alteração não amplia o ingresso de textos nem representa nova coleta. Integrar somente após a validação completa do catálogo e do build, sem excluir ou reescrever registros anteriores. A investigação de normalização de controles de layout continua pendente de evidência operacional.
