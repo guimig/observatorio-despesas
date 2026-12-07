@@ -55,7 +55,7 @@ test('R58: avalia texto longo inteiro; nenhum dado rejeitado no erro, nenhuma pa
   [prefix+'CPF 123.456.789-01','description_public_policy'],
   [prefix+'conta corrente','description_public_policy'],
   [prefix+'https://example.invalid','description_public_policy'],
-  [prefix+'controle\nindevido','description_control_character']
+  [prefix+'controle\nindevido','description_layout_control_candidate']
  ];
  for(const [description,reason] of cases){
   let calls=0;

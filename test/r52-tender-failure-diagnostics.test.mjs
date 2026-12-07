@@ -23,7 +23,7 @@ test('R52 distingue as primeiras barreiras do catalogo sem aceitar linhas rejeit
   [envelope([row(1,{descricao:''})]),'description_empty'],
   [envelope([row(1,{descricao:null})]),'description_not_string'],
   [envelope([row(1,{descricao:'Material '.repeat(250)})]),'description_raw_length'],
-  [envelope([row(1,{descricao:'Material\nde consumo'})]),'description_control_character'],
+  [envelope([row(1,{descricao:'Material\nde consumo'})]),'description_layout_control_candidate'],
   [envelope([row(1,{descricao:'Contato exemplo@invalid.example'})]),'description_public_policy'],
   [envelope([row(),row()]),'duplicate_item_number']
  ];
@@ -68,4 +68,42 @@ test('R52-A2 preserva a politica de descricao e nunca emite texto rejeitado',asy
   e=>tenderCatalogFailureReason(e)==='description_public_policy'&&!JSON.stringify(e).includes(value)&&!e.message.includes(value));
  const ok=await fetchTenderItems(id,{fetcher:async()=>envelope([row(1,{descricao:'  Material   publico  '})])});
  assert.equal(ok[0].description,'Material publico');
+});
+
+
+test('R59: distingue layout, outros controles e politica em ambas as variantes sem aceitar texto',async()=>{
+ const cases=[
+  ['Material\r\nespecificacao\tfinal','description_layout_control_candidate'],
+  ['Material\u0000especificacao\nfinal','description_other_control_character'],
+  ['Material\u0007especificacao','description_other_control_character'],
+  ['Material\u007fespecificacao','description_other_control_character'],
+  ['Material\ncontato reservado@example.invalid','description_layout_control_policy_blocked'],
+  ['Material C\nPF dados reservados','description_layout_control_policy_blocked'],
+  ['Material conta\tcorrente','description_layout_control_policy_blocked'],
+  ['Material https:\n//example.invalid','description_layout_control_policy_blocked'],
+  ['Material\n'+'A'.repeat(2048),'description_raw_length']
+ ];
+ for(const [value,reason] of cases){
+  await assert.rejects(fetchTenderItems(id,{fetcher:async()=>envelope([row(1,{descricao:value})])}),
+   e=>tenderCatalogFailureReason(e)===reason&&!e.message.includes(value)&&!JSON.stringify(e).includes(value));
+ }
+ const clean=await fetchTenderItems(id,{fetcher:async()=>envelope([row(1,{descricao:'Material especificacao final'})])});
+ assert.equal(clean[0].description,'Material especificacao final');
+});
+
+test('R59: conserva rejeicao de catalogo completo, cooldown e contagens sem persistir variante de layout',async()=>{
+ const data=catalog(),state={},warnings=[];
+ const raw='Material\r\nespecificacao privada\tfinal';
+ const r=await collectTenderEvidence(data,[{pncpId:id},{pncpId:other}],{
+  state,clock,warn:m=>warnings.push(m),focalPurchaseId:id,
+  fetchTender:async pncpId=>pncpId===id?fetchTenderItems(id,{fetcher:async()=>envelope([row(),row(2,{descricao:raw})])}):[item(other)],
+  planResults:()=>[]
+ });
+ assert.equal(r.focalCatalogOutcome,'description_layout_control_candidate');
+ assert.deepEqual(r.catalogFailureReasons,{description_layout_control_candidate:1});
+ assert.equal(r.failed,1);assert.equal(r.success,1);
+ assert.equal(state[pncpAttemptKey('catalog',id)],'2026-12-05');
+ assert.equal(data.procedures.length,1);assert.equal(data.procedures[0].pncpId,other);
+ assert.ok(!JSON.stringify([data,warnings,r.catalogFailureReasons]).includes('especificacao privada'));
+ assert.ok(!JSON.stringify([warnings,r.catalogFailureReasons]).includes(id));
 });
