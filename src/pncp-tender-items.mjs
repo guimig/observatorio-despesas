@@ -42,7 +42,9 @@ function rejectedDescriptionReason(value){
  if(/[\u0000-\u001f\u007f]/.test(raw)){
   // R59: somente diagnostico apos rejeicao. Nao aceitar nem persistir
   // nenhuma das variantes; a politica de ingresso permanece inalterada.
-  if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(raw))
+  // Verificar a entrada original: trim() remove VT/FF nas extremidades.
+  // Um controle misto nao deve ser classificado como somente TAB/CR/LF.
+  if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value))
    return 'description_other_control_character';
   try{
    const separated=publicItemDescription(raw.replace(/[\t\r\n]+/g,' '),MAX_SOURCE_DESCRIPTION);
