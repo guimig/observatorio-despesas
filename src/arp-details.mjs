@@ -116,6 +116,29 @@ function match(row,ata,manager){
  return row?.numeroControlePncpAta===officialAtaId(ata)&&row.numeroControlePncpCompra===ata.procurementId&&
   text(row.codigoUnidadeGerenciadora)===manager&&day(row.dataVigenciaInicial)===ata.starts;
 }
+/** R59.4.3: diagnostico de cabecalho rejeitado, apenas contagens.
+ * Divergencias entre campos podem coexistir; nunca usar como novo match. */
+function summarizeArpHeaderMismatch(headers,matches,ata,manager){
+ const id=officialAtaId(ata);
+ const r={scans:1,emptyScans:headers.length?0:1,rows:headers.length,
+  exactControlRows:0,missingControlRows:0,otherControlRows:0,
+  exactControlPurchaseMismatchRows:0,exactControlManagerMismatchRows:0,
+  exactControlStartMismatchRows:0,fullMatchRows:matches.length,
+  noExactControlScans:headers.length?1:0,ambiguousScans:matches.length>1?1:0};
+ for(const row of headers){
+  if(row?.numeroControlePncpAta!==id){
+   if(!text(row?.numeroControlePncpAta))r.missingControlRows++;
+   else r.otherControlRows++;
+   continue;
+  }
+  r.exactControlRows++;
+  if(row.numeroControlePncpCompra!==ata.procurementId)r.exactControlPurchaseMismatchRows++;
+  if(text(row.codigoUnidadeGerenciadora)!==manager)r.exactControlManagerMismatchRows++;
+  if(day(row.dataVigenciaInicial)!==ata.starts)r.exactControlStartMismatchRows++;
+ }
+ if(r.exactControlRows)r.noExactControlScans=0;
+ return r;
+}
 function vendor(row){
  const v=text(row.niFornecedor);
  if(/^\d{14}$/.test(v))return {supplierCnpj:v};
@@ -169,7 +192,8 @@ export async function scanComprasArp(ata,notice,{fetcher=requestPublicJSON,maxPa
  const urls=comprasAtaUrls(ata,notice);
  const headers=await allPages(urls.header,{fetcher,maxPages});
  const matches=headers.filter(r=>match(r,ata,urls.manager));
- if(matches.length!==1)return {ok:false,reason:matches.length?'ambiguous_header':'unmatched_header',rows:headers.length};
+ if(matches.length!==1)return {ok:false,reason:matches.length?'ambiguous_header':'unmatched_header',rows:headers.length,
+  headerMismatch:summarizeArpHeaderMismatch(headers,matches,ata,urls.manager)};
  const header=matches[0],number=text(header.numeroAtaRegistroPreco);
  if(!/^\d{1,10}(?:\/20\d{2})?$/.test(number))return {ok:false,reason:'unsupported_ata_number'};
  const raw=await allPages(urls.items,{fetcher,maxPages});

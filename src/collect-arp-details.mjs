@@ -17,7 +17,7 @@ async function main(){
  const details=new Map((data.details||[]).map(d=>[d.ataId,d]));
  const statePath=process.env.ARP_DETAIL_STATE_PATH,state=await readOperationalState(statePath);
  const now=new Date(),today=now.toISOString().slice(0,10);
- const report={compras:{},instruments:{},files:{},units:{},balanceProbe:[],paginationRemaining:{},referenced:{},comprasRoutes:{direct:{planned:0,attempted:0,success:0,failed:0,items:0,reasons:{},itemConflicts:{}},ordinary:{planned:0,attempted:0,success:0,failed:0,items:0,reasons:{},itemConflicts:{}}}};
+ const report={compras:{},instruments:{},files:{},units:{},balanceProbe:[],paginationRemaining:{},referenced:{},comprasRoutes:{direct:{planned:0,attempted:0,success:0,failed:0,items:0,reasons:{},itemConflicts:{},headerMismatches:{}},ordinary:{planned:0,attempted:0,success:0,failed:0,items:0,reasons:{},itemConflicts:{},headerMismatches:{}}}};
  const comprasFetcher=memoizedArpFetcher();
  const start=Date.now(),count=(kind,reason)=>{const r=report[kind];r[reason]=(r[reason]||0)+1};
  const countFailure=(kind,error)=>{
@@ -56,7 +56,9 @@ async function main(){
    try{
     const result=kind==='compras'?(direct?await scanComprasArpById(ata,byNotice.get(ata.procurementId),{fetcher:comprasFetcher}):await scanComprasArp(ata,byNotice.get(ata.procurementId),{fetcher:comprasFetcher,maxPages:12})):
      {ok:true,data:kind==='files'?await scanAtaFiles(ata):await scanAtaInstruments(ata,{onNormalizedEmpty:()=>count('instruments','normalized_explicit_empty')})};
-    if(!result.ok){recordItemConflict(route,result.itemConflict);if(route){route.failed++;route.reasons[result.reason]=(route.reasons[result.reason]||0)+1;}count(kind,result.reason);state[arpFailureKey(ata,kind)]=today;continue}
+    if(!result.ok){recordItemConflict(route,result.itemConflict);
+     if(route&&result.headerMismatch)for(const [key,value] of Object.entries(result.headerMismatch))
+      route.headerMismatches[key]=(route.headerMismatches[key]||0)+value;if(route){route.failed++;route.reasons[result.reason]=(route.reasons[result.reason]||0)+1;}count(kind,result.reason);state[arpFailureKey(ata,kind)]=today;continue}
     const before=details.get(ata.id);
     const next=applyArpDetail(before,ata,kind,result.data);
     if(next!==before){details.set(ata.id,next);changed=true;count(kind,'changed')}
