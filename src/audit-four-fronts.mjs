@@ -98,6 +98,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,ataChe
  const index=buildIntegratedIndex({months,contracts,notices,atas,arpDetails,tender,cguContracts,totalMonths:months.length});
  const integration=summarizeIntegratedCoverage(index);
  const itemRelationRecovery=buildItemRelationRecovery(index);
+ const contractRelationRecovery=buildContractRelationRecovery(index,contracts);
  const coverageByYear={};
  for(const m of auditBaseline(financial).months){
   const year=m.month.slice(0,4),c=coverageByYear[year]??={closedDays:0,completeDays:0,partialDays:0,missingDays:0};
@@ -120,7 +121,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,ataChe
  // Simulação sobre checkpoints canônicos, sem cache operacional ou exclusões
  // das filas textuais. Não é previsão de chamadas nem resultado da coleta.
  let classificationRecoveryPlan;
- planClassificationReview(months,{now,batch:8,report:r=>{classificationRecoveryPlan=r;}});
+ planClassificationReview(months,{now,batch:8,contextPriority:contractRelationRecovery.contextPriority,report:r=>{classificationRecoveryPlan=r;}});
  classificationRecoveryPlan={scope:'canonical_simulation_without_operational_cache_or_narrative_exclusions',batch:8,...classificationRecoveryPlan};
  return {schemaVersion:1,asOf:financial.asOf,
   financial:{unit:'158459',documents:financial.documents,relations:financial.relations,
@@ -143,7 +144,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,ataChe
    annualYearsUnderReview:budgetHistory.annual?.years?.filter(r=>r.status==='review_zero').length||0,
    legacyMonths:budgetHistory.legacy?.months?.length||0,
    indexReference:commonReference(budgetHistory.indices?.series),accountingReconciled:false},
-  integration,originRecovery:auditCguOriginRecovery({months,financialMissingIds:financial.missingCommitmentIds,contracts,cguContracts}),financialRelations:auditFinancialRelations(months,index),itemRelationRecovery:itemRelationRecovery.report,contractRelationRecovery:buildContractRelationRecovery(index,contracts).report,
+  integration,originRecovery:auditCguOriginRecovery({months,financialMissingIds:financial.missingCommitmentIds,contracts,cguContracts}),financialRelations:auditFinancialRelations(months,index),itemRelationRecovery:itemRelationRecovery.report,contractRelationRecovery:contractRelationRecovery.report,
   rapReadiness:summarizeRapReadiness(rapTrajectories),rapLocalReadiness:summarizeRapLocalReadiness(rapTrajectories),budgetCrosswalk,expenseNature,ndPilot,jointEvidence,classificationRecoveryPlan,
   caveat:'Contagens do acervo examinado; nao representam cobertura total, atribuicao de campus ou saldos homologados.'};
 }

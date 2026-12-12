@@ -10,7 +10,10 @@ import {requestPublicJSON} from './procurement.mjs';
 import {createCguBudget} from './cgu-budget.mjs';
 import {currentDateInBrazil} from './backfill.mjs';
 import {collectDayPhase} from './cgu.mjs';
-import {planClassificationReview,applyClassificationPatch,classificationAttemptKey} from './cgu-classification-review.mjs';
+import {planClassificationReview,applyClassificationPatch,classificationAttemptKey,applyAdministrativeContextPatch} from './cgu-classification-review.mjs';
+import {buildIntegratedIndex} from '../assets/integrated-trajectory.js';
+import {buildContractRelationRecovery} from './contract-relation-recovery.mjs';
+import {readCguContractEvidence} from './cgu-contract-evidence.mjs';
 import {persistWindow,validateMonth,validatePublishedData} from './store.mjs';
 import {planNarrativeReviews,applyNarrativeReview,planCommitmentNarratives,planOtherDocumentNarratives,narrativeKey} from './narrative-review.mjs';
 import {readOperationalState,saveOperationalState} from './operational-state.mjs';
@@ -44,14 +47,20 @@ export async function refreshNarratives({
   const contractPlan=contracts?planNarrativeReviews(contracts,{kind:'contract',now,batch,state}):[];
   const commitmentPlan=token&&scope!=='pncp'?planCommitmentNarratives(months,{now,batch:commitmentDays}):[];
   const otherPlan=token&&scope!=='pncp'?planOtherDocumentNarratives(months,{now,batch:otherPhaseDays}):[];
-  let classificationSelection=null;
-  const classificationPlan=token&&scope!=='pncp'?planClassificationReview(months,{now,batch:classificationDays,state,report:r=>{classificationSelection=r;},
+  let contextPriority=new Map(),classificationSelection=null;
+  if(token&&scope!=='pncp'&&classificationDays>=4){
+    const catalog=contracts||await readProcurement(root);
+    const instruments=catalog?.contracts||[];
+    const cguContracts=(await readCguContractEvidence(root)).contracts;
+    contextPriority=buildContractRelationRecovery(buildIntegratedIndex({months,contracts:instruments,cguContracts}),instruments).contextPriority;
+  }
+  const classificationPlan=token&&scope!=='pncp'?planClassificationReview(months,{now,batch:classificationDays,state,contextPriority,report:r=>{classificationSelection=r;},
     exclude:[...commitmentPlan.map(d=>d+'/1'),...otherPlan.map(x=>x.date+'/'+x.phase)]}):[];
   const report={notices:noticePlan.length,contracts:contractPlan.length,
     commitmentDates:commitmentPlan.length,otherDocumentDates:otherPlan.length,
     reviewedNotices:0,reviewedContracts:0,
     reviewedCommitmentDates:0,reviewedOtherDocumentDates:0,failures:0};
-  if(classificationDays)Object.assign(report,{classificationSelection,classificationDates:classificationPlan.length,reviewedClassificationDates:0,classifiedDocuments:0,classificationSkipped:0,ndRecovered:0,ndConflicts:0,classificationFailedAttempts:0,classificationUnmatchedDates:0});
+  if(classificationDays)Object.assign(report,{classificationSelection,classificationDates:classificationPlan.length,reviewedClassificationDates:0,classifiedDocuments:0,classificationSkipped:0,ndRecovered:0,ndConflicts:0,classificationFailedAttempts:0,classificationUnmatchedDates:0,administrativeContext:{reviewedDates:0,failedDates:0,targeted:0,matched:0,conflicts:0,processRecovered:0,creditorRecovered:0,documentsRecovered:0,eligibleAfter:0}});
   if(dryRun)return report;
   let nextNotices=notices,nextContracts=contracts;
   for(const item of noticePlan){
@@ -112,8 +121,14 @@ export async function refreshNarratives({
       const patch=await collect(brDate(item.date),item.phase,{token,maxPages:30,deferLiquidationValues:true,...(budget?{budget}:{})});
       const path=join(root,'data','months',item.date.slice(0,7)+'.json');
       const month=validateMonth(JSON.parse(await readFile(path,'utf8')));
-      const outcome=applyClassificationPatch(month,patch,{now,state:statePath?state:undefined});
-      if(outcome.changed)await atomicJson(path,outcome.data);
+      const context=item.contextReview?applyAdministrativeContextPatch(month,patch,{now,targets:contextPriority}):null;
+      const outcome=applyClassificationPatch(context?.data||month,patch,{now,state:statePath?state:undefined});
+      if(context?.changed||outcome.changed)await atomicJson(path,outcome.data);
+      if(context){
+        Object.assign(state,context.checkpoints);
+        report.administrativeContext.reviewedDates++;
+        for(const [k,n] of Object.entries(context.stats))report.administrativeContext[k]+=n;
+      }
       report.reviewedClassificationDates++;report.classifiedDocuments+=outcome.updated;
       report.classificationSkipped+=outcome.skipped;
       report.ndRecovered+=outcome.ndRecovered;
@@ -125,6 +140,7 @@ export async function refreshNarratives({
       else delete state[key];
     }catch(e){
       report.failures++;
+      if(item.contextReview)report.administrativeContext.failedDates++;
       // Não penalizar adiamento por orçamento/restrição global.
       if(e?.code!=='CGU_BUDGET_STOP'&&!budget?.stopped()){
        state[classificationAttemptKey(item.date,item.phase)]=currentDateInBrazil(now);

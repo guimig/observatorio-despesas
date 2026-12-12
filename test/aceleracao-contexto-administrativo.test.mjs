@@ -1,0 +1,87 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {buildIntegratedIndex} from '../assets/integrated-trajectory.js';
+import {buildContractRelationRecovery,localAdministrativeContext} from '../src/contract-relation-recovery.mjs';
+import {planClassificationReview,applyAdministrativeContextPatch,administrativeContextKey} from '../src/cgu-classification-review.mjs';
+import {planCommitmentChecks} from '../src/collect-pncp-commitments.mjs';
+import {emptyMonth,mergeMonth,validateMonth} from '../src/store.mjs';
+const now=new Date('2026-12-12T12:00:00Z'),p='23349.000001/2026-01',cnpj='12345678000190';
+const purchase='10635424000186-1-000001/2026';
+const id=n=>'158459264222026NE'+String(n).padStart(6,'0');
+const d=(n,extra={})=>({id:id(n),phase:1,date:'2026-11-01',cents:100,...extra});
+const c=(n,extra={})=>({id:'p'+n,pncpId:'10635424000186-2-'+String(n).padStart(6,'0')+'/2026',source:'pncp',kind:'Empenho',
+ number:'2026NE'+String(n).padStart(6,'0'),publishedMonth:'2026-11',procurementId:purchase,...extra});
+test('A06 decompõe contexto ausente, pessoa fisica e falta de alvo sem produzir aresta',()=>{
+ const docs=[d(1,{process:p}),d(2,{process:p,cpfMasked:'***.123.456-**'}),d(3,{process:p,partyRef:cnpj}),
+  d(4,{process:p,partyRef:cnpj}),d(5,{process:p.replace(/\D/g,''),partyRef:cnpj})];
+ const contracts=[c(3,{supplierCnpj:cnpj}),c(4,{process:p,supplierCnpj:'98765432000100'})];
+ const months=[{unit:'158459',month:'2026-11',documents:docs,relations:[],
+  itemsByDocument:Object.fromEntries(docs.map(x=>[x.id,[{seq:1,purchaseItem:'1',cents:100}]]))}];
+ const index=buildIntegratedIndex({months,contracts}),r=buildContractRelationRecovery(index,contracts),g=r.report.blockedItemInstruments;
+ assert.equal(g.items,5);assert.equal(g.localContextGaps.items,3);assert.equal(g.localContextGaps.requeryEligibleItems,2);
+ assert.equal(g.localContextGaps.itemsByReason['formatted+masked_person'],1);
+ assert.equal(g.localContextGaps.itemsByReason['unformatted+corporate'],1);
+ assert.equal(g.catalogTargetGaps.items,2);assert.equal(g.catalogTargetGaps.shortHints.items,2);
+ assert.equal(r.contextPriority.has(id(2)),false);assert.equal(r.itemHintPriority.get('p3'),1);
+ assert.equal(r.itemHintPriority.has('p4'),false);assert.equal(r.itemPriority.size,0);
+ assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
+ assert.ok(!JSON.stringify(g).includes(cnpj));assert.ok(!JSON.stringify(g).includes(p));assert.ok(!JSON.stringify(g).includes(id(1)));
+});
+test('A06 pistas parciais concorrentes ou com campo divergente não viram alvo',()=>{
+ const doc=d(1,{process:p,partyRef:cnpj}),months=[{unit:'158459',month:'2026-11',documents:[doc],relations:[],itemsByDocument:{[doc.id]:[{seq:1,purchaseItem:'1',cents:100}]}}];
+ const first=c(1,{supplierCnpj:cnpj}),second=c(2,{number:first.number,process:p});
+ const run=contracts=>buildContractRelationRecovery(buildIntegratedIndex({months,contracts}),contracts);
+ assert.equal(run([first]).itemHintPriority.size,1);
+ assert.equal(run([first,second]).itemHintPriority.size,0);
+ assert.equal(run([{...first,process:'23349.000002/2026-01'}]).itemHintPriority.size,0);
+ assert.equal(run([{...first,process:'0000'}]).itemHintPriority.size,0);
+});
+const coverage=(date,count)=>({date,phase:1,complete:true,count,invalid:0});
+const patch=(date,docs)=>({documents:docs,links:[],coverage:coverage(date,docs.length)});
+const build=(docs)=>mergeMonth(emptyMonth('2026-11'),'2026-11',docs.map(x=>patch(x.date,[x])),now).data;
+test('A06 contexto recupera exclusivamente campos oficiais observados e conserva acervo',()=>{
+ const doc=d(1),m=build([doc]),targets=new Map([[doc.id,5]]);
+ const incoming={...doc,process:p,beneficiary:{type:'pj',id:cnpj,name:'NAO IMPORTAR'}};
+ const out=applyAdministrativeContextPatch(m,patch(doc.date,[incoming]),{now,targets});
+ assert.equal(out.stats.documentsRecovered,1);assert.equal(out.stats.processRecovered,1);assert.equal(out.stats.creditorRecovered,1);
+ assert.deepEqual(out.data.documents[0],{...m.documents[0],process:p,partyRef:cnpj});
+ assert.equal(out.data.beneficiaries[cnpj],'');
+ assert.deepEqual(out.data.coverage,m.coverage);assert.deepEqual(out.data.relations,m.relations);
+ assert.deepEqual(out.data.itemsByDocument,m.itemsByDocument);assert.doesNotThrow(()=>validateMonth(out.data));
+ assert.equal(applyAdministrativeContextPatch(out.data,patch(doc.date,[incoming]),{now,targets}).changed,false);
+ assert.ok(!JSON.stringify(out).includes('NAO IMPORTAR'));
+ assert.ok(out.checkpoints[administrativeContextKey(doc)]);
+});
+test('A06 recusa conflito, valor divergente, pessoa fisica e listagem incompleta sem apagar evidência',()=>{
+ const doc=d(1,{process:p}),m=build([doc]),targets=new Map([[doc.id,5]]);
+ for(const incoming of [{...doc,cents:999,beneficiary:{type:'pj',id:cnpj}},
+  {...doc,process:'23349.000002/2026-01',beneficiary:{type:'pj',id:cnpj}},
+  {...doc,beneficiary:{type:'pf',id:'***.123.456-**'}}]){
+  const out=applyAdministrativeContextPatch(m,patch(doc.date,[incoming]),{now,targets});
+  assert.equal(out.changed,false);assert.equal(out.stats.conflicts,1);assert.deepEqual(out.data,m);
+ }
+ assert.throws(()=>applyAdministrativeContextPatch(m,patch(doc.date,[]),{now,targets}),/ausente/);
+ assert.throws(()=>applyAdministrativeContextPatch(m,{...patch(doc.date,[doc]),coverage:{...coverage(doc.date,1),complete:false}},{now,targets}),/incompleta/);
+ const formatted=build([d(2,{process:p.replace(/\D/g,''),beneficiary:{type:'pj',id:cnpj}})]);
+ assert.equal(applyAdministrativeContextPatch(formatted,patch(doc.date,[d(2,{process:p})]),{now,targets:new Map([[id(2),1]])}).stats.processRecovered,1);
+ assert.equal(localAdministrativeContext({process:p,cpfMasked:'***.123.456-**'}).eligible,false);
+});
+test('A06 reserva uma data de contexto sem ampliar lote e respeita exclusao e cooldown',()=>{
+ const docs=Array.from({length:7},(_,i)=>d(i+1,{date:'2026-11-'+String(i+1).padStart(2,'0')}));
+ const m=build(docs),target=m.documents.find(x=>x.id===id(7)),priority=new Map([[target.id,10]]);
+ let report;
+ const plan=planClassificationReview([m],{now,batch:4,contextPriority:priority,report:r=>report=r});
+ assert.equal(plan.length,4);assert.equal(new Set(plan.map(t=>t.date)).size,4);
+ assert.equal(plan.filter(t=>t.contextReview).length,1);assert.equal(plan.find(t=>t.contextReview).date,target.date);
+ assert.equal(report.administrativeContext.selectedItems,10);
+ assert.equal(planClassificationReview([m],{now,batch:4,contextPriority:priority,exclude:[target.date+'/1']}).some(t=>t.contextReview),false);
+ assert.equal(planClassificationReview([m],{now,batch:4,contextPriority:priority,state:{[administrativeContextKey(target)]:'2026-12-11'}}).some(t=>t.contextReview),false);
+});
+test('A06 pista de metadado só usa reserva ordinária quando não há alvo completo novo',()=>{
+ const rows=Array.from({length:24},(_,i)=>c(i+1)),formal=c(30,{kind:'Contrato (termo inicial)'}),formal2=c(31,{kind:'Contrato (termo inicial)'}),hint=c(32),target=c(33);
+ const run=itemPriority=>{let report;const plan=planCommitmentChecks({contracts:[...rows,formal,formal2,hint,target]},
+  {now,count:20,relationPriority:new Map([[formal.id,2],[formal2.id,2]]),itemHintPriority:new Map([[hint.id,10]]),itemPriority,report:r=>report=r});
+ return {plan,report};};
+ const a=run(new Map());assert.equal(a.plan.length,20);assert.equal(a.report.freshHintReserve,1);assert.equal(a.plan[2].id,hint.id);
+ const b=run(new Map([[target.id,1]]));assert.equal(b.report.freshHintReserve,0);assert.equal(b.report.freshItemReserve,1);assert.equal(b.plan[2].id,target.id);
+});
