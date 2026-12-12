@@ -39,6 +39,10 @@ jobs:
         run: npm test
       - name: Testar sondagem efemera de arquivos CGU
         run: python3 -m unittest discover -s test -p test_probe_cgu_downloads.py
+      - name: Testar piloto de pagamentos CSV sem API
+        run: |
+          python3 -m unittest discover -s test -p test_probe_payment_csv.py
+          python3 -m src.probe_payment_csv --dry-run
       - name: Testar sondagem documental ARP sem API
         run: python3 -m unittest discover -s test -p test_probe_arp_documents.py
       - name: Testar confronto documental ARP sem API
