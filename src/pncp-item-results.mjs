@@ -83,8 +83,9 @@ export function applyItemResults(item,results){
  if(JSON.stringify(item.results)===JSON.stringify(results))return item;
  return {...item,results};
 }
-export function planItemResults(procedures,{state={},now=new Date(),limit=15,slot=Math.floor(now.getTime()/86400000),priorityTargets=new Set(),report=()=>{}}={}){
+export function planItemResults(procedures,{state={},now=new Date(),limit=15,slot=Math.floor(now.getTime()/86400000),priorityTargets=new Set(),priorityLimit=4,report=()=>{}}={}){
  if(!Number.isSafeInteger(limit)||limit<1||limit>60||!Number.isSafeInteger(slot)||slot<0)throw Error('Limite de resultados invalido');
+ if(!Number.isSafeInteger(priorityLimit)||priorityLimit<0||priorityLimit>8)throw Error('Limite de prioridade relacional invalido');
  const today=now.toISOString().slice(0,10);
  const eligible=procedures.filter(p=>ID.test(p.pncpId)&&inScopePurchaseId(p.pncpId)).sort((a,b)=>a.pncpId.localeCompare(b.pncpId));
  const off=slot%Math.max(1,eligible.length);
@@ -111,7 +112,7 @@ export function planItemResults(procedures,{state={},now=new Date(),limit=15,slo
  const pendingCount=pending.reduce((n,g)=>n+g.length,0),reviewCount=reviews.reduce((n,g)=>n+g.length,0);
  const reviewQuota=reviews.length?pending.length?Math.max(1,Math.floor(limit/5)):limit:0;
  const pendingQuota=limit-reviewQuota;
- const guided=drain(pending.map(g=>g.filter(i=>priorityTargets.has(tenderResultTarget(i.pncpId,i.number)))),Math.min(4,Math.floor(pendingQuota/4)));
+ const guided=drain(pending.map(g=>g.filter(i=>priorityTargets.has(tenderResultTarget(i.pncpId,i.number)))),Math.min(priorityLimit,Math.floor(pendingQuota/4)));
  const selected=new Set(guided);
  const ordinary=pending.map(g=>g.filter(i=>!selected.has(i)));
  const first=guided.concat(drain(ordinary,pendingQuota-guided.length));
@@ -119,5 +120,6 @@ export function planItemResults(procedures,{state={},now=new Date(),limit=15,slo
  pending.splice(0,pending.length,...ordinary);
  const second=drain(reviews,limit-first.length);
  const tasks=first.concat(second,drain(pending,limit-first.length-second.length));
- report({pending:pendingCount,reviewDue:reviewCount,cooling,selected:tasks.length});return tasks;
+ report({pending:pendingCount,reviewDue:reviewCount,cooling,selected:tasks.length,
+  guidedSelected:guided.length,prioritySelected:tasks.filter(i=>!Object.hasOwn(i,'results')&&priorityTargets.has(tenderResultTarget(i.pncpId,i.number))).length});return tasks;
 }
