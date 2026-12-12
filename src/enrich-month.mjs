@@ -21,6 +21,8 @@ import {summarizeStoredValueMeanings} from './cgu-value-semantics.mjs';
 import {planDivergenceProbes,runDivergenceProbes} from './cgu-divergence-probe.mjs';
 import {planChronologyEnrichment,chronologyAttemptKey,requiresCanonicalHistoryCheckpoint,promoteCatalogHistories,summarizeCatalogDivergences,summarizeCatalogBacklog,needsInitialCatalog,catalogPaginationKey,catalogPageLimit,summarizeHistoryBacklog,historyPaginationKey,historyPageLimit,rememberStableCatalogReview,summarizeNdHistoryRecovery} from './chronology-enrichment.mjs';
 
+// A04: eleva somente o teto de tarefas planejadas; o orçamento HTTP permanece intacto.
+export const MAX_PAYMENT_TASKS=60;
 function bounded(value,fallback,max){
   const n=Number(value||fallback);
   if(!Number.isSafeInteger(n)||n<1||n>max)throw Error('Limite de lote inválido');
@@ -51,7 +53,7 @@ export function planEnrichment(month,{maxLiquidations=12,maxPayments=15,maxItems
   const payments=month.documents.filter(doc=>doc.phase===3&&doc.paymentLinksChecked!==true&&available(doc,'payment'))
     .sort((a,b)=>a.date.localeCompare(b.date)||a.id.localeCompare(b.id))
     .map(doc=>doc.id);
-  const selectedPayments=rotatePending(payments,bounded(maxPayments,15,50),slot);
+  const selectedPayments=rotatePending(payments,bounded(maxPayments,15,MAX_PAYMENT_TASKS),slot);
   const items=month.documents.filter(doc=>doc.phase===1&&inScopeNe(doc.id)&&
     (!Object.hasOwn(month.itemsByDocument||{},doc.id)||doc.itemsDetailVersion!==2))
     .sort((a,b)=>a.date.localeCompare(b.date)||a.id.localeCompare(b.id))
@@ -430,7 +432,7 @@ export function consistentRapRecovery(previous,incoming){
 export function planEnrichmentAcrossMonths(months,args={}, {review=false}={}){
  const plans=months.filter(m=>inScopeMonth(m.month)).map(m=>({month:m,plan:planEnrichment(m,args),
   review:review?planDetailRechecks(m,{state:args.historyState||{},now:args.now||new Date(),slot:args.slot||0}):{}}));
- const specs=[['liquidations','liquidation',bounded(args.maxLiquidations,12,40)],['payments','payment',bounded(args.maxPayments,15,50)],
+ const specs=[['liquidations','liquidation',bounded(args.maxLiquidations,12,40)],['payments','payment',bounded(args.maxPayments,15,MAX_PAYMENT_TASKS)],
   ['items','items',bounded(args.maxItems,7,20)],['itemHistories','itemHistory',bounded(args.maxItemHistories,10,30)],
   ['itemRechecks','itemHistory',bounded(args.maxHistoryRechecks,2,8)]];
  const queues=specs.map(([key,kind,limit])=>roundRobin(plans.map(({month,plan})=>plan[key].map(item=>

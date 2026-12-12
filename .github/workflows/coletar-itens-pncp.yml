@@ -45,6 +45,7 @@ jobs:
       - name: Coletar itens e resultados PNCP
         env:
           PNCP_TENDER_ITEMS_LIMIT: '10'
+          PNCP_NORMALIZE_LAYOUT: ${{ vars.PNCP_NORMALIZE_LAYOUT != 'false' && 'true' || 'false' }}
           PNCP_RESULT_LIMIT: '60'
           PNCP_RESULT_STATE_PATH: ${{ runner.temp }}/observatorio-pncp-results.json
         run: |
