@@ -167,3 +167,12 @@ Recuperacao automatica 49005424844, disparada pelo merge, concluiu com sucesso n
 Consequencia: a etapa A06.2 teve **execucao real de sua reconsulta priorizada**, mas **eficacia de enriquecimento ainda nula** nessa data. Manter a reserva estrita e checkpoints/cooldown ja definidos; nao insistir na mesma data no mesmo intervalo, nao ampliar lote ou inventar processo. Para avaliar efetividade, confrontar outras datas elegiveis apos cooldown e, separadamente, investigar as 45 NEs/114 itens de processo em outro formato e 209 NEs/485 itens sem alvo PNCP, mantendo classificacoes de bloqueio e sem criar arestas. A01 sem ensaio CSV verificado, A04 sem rodada de 60 pagamentos identificada, e declaracao de atualidade CGU ate 30/11 sem confirmacao autenticada integral continuam pendencias distintas.
 
 Checkpoint de codigo: main observada apos a rodada em 82fede37e014b32368a0da88655f7df2c5dfcad4. Confirmar HEAD, CI e Pages da revisao efetiva na proxima retomada; nunca tomar o estado desta nota por descricao garantida de producao.
+
+## A06.3 — resultado empirico confirmado (12/12/2026)
+
+PR #387 integrado em 0bbc3d43d099ae199b9d969178db2001bae16eab; CI 49008915130, job 150743045738: 1214/1214 testes Node, zero falhas e ignorados. CI main 49009407750 e Pages 49009407724 aprovadas. A auditoria canonica processDiagnostics conserva os grupos:
+- Outro formato com CNPJ: 26 NEs/56 itens numericos com separadores; 15/53 somente digitos de comprimento diferente de 15; 4/5 quinze digitos com separadores alternativos. Total 45/114, nenhuma coincidencia literal de processo com instrumento PNCP.
+- Processo nao observado no catalogo de instrumentos: 206 NEs/482 itens sem publicacao correspondente observada; 3/3 com publicacao unica e nenhum instrumento associado por identidade de compra. Total 209/485; nenhuma publicacao concorrente nessa amostra.
+- Teste de conservacao, concorrencia, privacidade e invariancia das prioridades aprovado. Nenhum vinculo inferido. Ausencia no acervo nao prova inexistencia da contratacao.
+
+A06.4: comparar exclusivamente a representacao sintatica dos cinco itens, sem alterar processo, e investigar referencias oficiais de atas/instrumentos nas tres publicacoes unicas. Recuperacao direta exige identificador oficial de instrumento; nao fabricar a partir da identidade da compra. Manter limites, cooldown e rotinas atuais. Resultados empiricos A06.4 ainda pendentes.
