@@ -6,6 +6,7 @@ import {inScopeDate,inScopeMonth,inScopeNe} from './collection-scope.mjs';
 import {currentDateInBrazil} from './backfill.mjs';
 import {validateMonth} from './store.mjs';
 import {buildNdRelationReview} from './financial-relation-audit.mjs';
+import {localAdministrativeContext} from './contract-relation-recovery.mjs';
 import {effectiveDay,stateKey,validDay} from './operational-state.mjs';
 export const classificationKey=doc=>stateKey(['classification-v1',doc.id,doc.date,doc.phase,doc.cents,doc.nature||{},doc.natureCheckedAt||null]);
 const TARGET=['function','subfunction','economicCategory','applicationMode','locator','subtitle','budgetPlan'];
@@ -19,9 +20,11 @@ export function classificationAttemptCooling(date,phase,state,now){
 export function needsClassification(doc){
  return TARGET.some(key=>!doc.nature?.[key])||['missing','partial'].includes(documentNature(doc).status);
 }
-export function planClassificationReview(months,{now=new Date(),batch=6,exclude=[],state={},report=()=>{}}={}){
+export const administrativeContextKey=doc=>stateKey(['administrative-context-v1',doc.id,doc.date,doc.cents,doc.process??null,doc.partyRef??null,doc.cpfMasked??null]);
+const EMPTY_CONTEXT_PLAN={eligibleDates:0,eligibleNotes:0,eligibleItems:0,selectedDates:0,selectedNotes:0,selectedItems:0,replacedOrdinaryDates:0};
+export function planClassificationReview(months,{now=new Date(),batch=6,exclude=[],state={},contextPriority=new Map(),report=()=>{}}={}){
  if(!Array.isArray(months)||!Number.isSafeInteger(batch)||batch<0||batch>12)throw Error('Lote classificacao invalido');
- if(!batch){report({selectedDates:0,selectedNdPriorityDates:0,selectedDensityDates:0,selectedNdPendingDocuments:0,failedAttemptCooldownDates:0,financialCandidates:{dates:0,documents:0,reservedDates:0,selectedDates:0,selectedDocuments:0},relationalCandidates:{dates:0,documents:0,reservedDates:0,selectedDates:0,selectedDocuments:0},byPhase:{}});return [];}
+ if(!batch){report({selectedDates:0,selectedNdPriorityDates:0,selectedDensityDates:0,selectedNdPendingDocuments:0,failedAttemptCooldownDates:0,financialCandidates:{dates:0,documents:0,reservedDates:0,selectedDates:0,selectedDocuments:0},relationalCandidates:{dates:0,documents:0,reservedDates:0,selectedDates:0,selectedDocuments:0},administrativeContext:{...EMPTY_CONTEXT_PLAN},byPhase:{}});return [];}
  const today=currentDateInBrazil(now),excluded=new Set(exclude),keys=new Set(),priority=new Set(),ndPending=new Map();
  const financialPriority=new Map(),owners=new Map(),observations=new Map(),coolingDates=new Set();
  const relational=buildNdRelationReview(months),relationalPriority=new Map();
@@ -90,6 +93,39 @@ export function planClassificationReview(months,{now=new Date(),batch=6,exclude=
  const denseSet=new Set(density);
  const rest=[...rotate(general,batch-reserved).filter(k=>!denseSet.has(k)),...rotate(priority,batch).filter(k=>!preferred.includes(k))];
  const selected=[...preferred,...density,...rest].slice(0,batch),byPhase={},pendingIds=new Set();
+ // Uma data existente ou uma unica vaga geral, sem deslocar reservas ND
+ // e densidade. Cache por documento e contexto, sem chamadas adicionais.
+ const contextDates=new Map();
+ if(batch>=4&&contextPriority.size){
+  for(const month of months)for(const doc of month.documents||[]){
+   const count=contextPriority.get(doc.id),key=doc.date+'/1';
+   if(!Number.isSafeInteger(count)||count<1||doc.phase!==1||owners.get(doc.id)!==1||
+    !inScopeNe(doc.id)||!inScopeDate(doc.date)||doc.date>=today||excluded.has(key)||
+    !localAdministrativeContext(doc).eligible||observations.has(doc.id)||
+    month.phaseObservations?.some(o=>o.id===doc.id)||
+    !month.coverage?.some(c=>c.date===doc.date&&c.phase===1&&c.complete===true&&c.invalid===0)||
+    classificationAttemptCooling(doc.date,1,state,now))continue;
+   const stamp=state[administrativeContextKey(doc)];
+   if(validDay(stamp)&&stamp<=today&&Date.parse(today)-Date.parse(stamp)<30*DAY)continue;
+   const group=contextDates.get(key)||{notes:0,items:0};group.notes++;group.items+=count;contextDates.set(key,group);
+  }
+ }
+ const protectedDates=new Set([...preferred,...density]);
+ const ordinary=selected.filter(k=>!protectedDates.has(k));
+ const canReplace=ordinary.length>=2;
+ const rankedContext=rotate(new Set(contextDates.keys()),1)
+  .sort((a,b)=>contextDates.get(b).items-contextDates.get(a).items);
+ const contextDate=rankedContext.find(k=>selected.includes(k)||selected.length<batch||canReplace);
+ let replaced=0;
+ if(contextDate&&!selected.includes(contextDate)){
+  if(selected.length<batch)selected.push(contextDate);
+  else{selected[selected.lastIndexOf(ordinary.at(-1))]=contextDate;replaced=1;}
+ }
+ const contextReport={eligibleDates:contextDates.size,
+  eligibleNotes:[...contextDates.values()].reduce((n,x)=>n+x.notes,0),
+  eligibleItems:[...contextDates.values()].reduce((n,x)=>n+x.items,0),
+  selectedDates:Number(Boolean(contextDate)),selectedNotes:contextDates.get(contextDate)?.notes||0,
+  selectedItems:contextDates.get(contextDate)?.items||0,replacedOrdinaryDates:replaced};
  for(const key of selected){
   const phase=key.split('/')[1],stats=byPhase[phase]??={dates:0,ndPendingDocuments:0};
   stats.dates++;
@@ -107,9 +143,9 @@ export function planClassificationReview(months,{now=new Date(),batch=6,exclude=
    reservedDates:financial.length,selectedDates:selectedFinancial.length,selectedDocuments:countFinancial(selectedFinancial)
   },relationalContext:relational.report,relationalCandidates:{dates:relationalPriority.size,
    documents:countRelational([...relationalPriority.keys()]),reservedDates:directed.length,
-   selectedDates:selectedRelational.length,selectedDocuments:countRelational(selectedRelational)},byPhase});
+   selectedDates:selectedRelational.length,selectedDocuments:countRelational(selectedRelational)},administrativeContext:contextReport,byPhase});
  return selected.map(key=>{
-  const [date,phase]=key.split('/');return {date,phase:Number(phase)};
+  const [date,phase]=key.split('/');return {date,phase:Number(phase),...(key===contextDate?{contextReview:true}:{})};
  });
 }
 export function mergeObservedNature(previous,incoming){
@@ -157,4 +193,62 @@ export function applyClassificationPatch(month,patch,{now=new Date(),state}={}){
  if(JSON.stringify(next)===JSON.stringify(month))return {changed:false,data:month,matched,updated,skipped,ndRecovered,ndConflicts};
  next.updated_at=now.toISOString();
  return {changed:true,data:next,matched,updated,skipped,ndRecovered,ndConflicts};
+}
+
+/** Somente processo ausente/equivalente e CNPJ ausente observados na mesma
+ * listagem oficial. Nenhum dado de outra nota ou instrumento. */
+export function applyAdministrativeContextPatch(month,patch,{now=new Date(),targets=new Map()}={}){
+ validateMonth(month);
+ const c=patch?.coverage;
+ if(!c||c.complete!==true||c.invalid!==0||c.phase!==1||!inScopeDate(c.date)||
+  !c.date.startsWith(month.month)||c.date>=currentDateInBrazil(now)||
+  !month.coverage.some(x=>x.date===c.date&&x.phase===1&&x.complete===true&&x.invalid===0)||
+  !Array.isArray(patch.documents)||patch.documents.length!==c.count)
+  throw Error('Reconsulta de contexto incompleta');
+ const rows=new Map();
+ for(const row of patch.documents){
+  if(row.date!==c.date||row.phase!==1||!/^158459\d{5}20\d{2}[A-Z]{2}\d{6}$/.test(row.id||'')||rows.has(row.id))
+   throw Error('Identidade de contexto divergente');
+  rows.set(row.id,row);
+ }
+ const expected=[...month.documents.filter(d=>d.date===c.date&&d.phase===1),
+  ...(month.phaseObservations||[]).filter(d=>d.date===c.date&&d.phase===1),
+  ...(month.commitmentObservations||[]).filter(d=>d.date===c.date)];
+ if(expected.some(d=>!rows.has(d.id)))throw Error('Documento anteriormente observado ausente');
+ const next=structuredClone(month),checkpoints={},today=currentDateInBrazil(now);
+ const stats={targeted:0,matched:0,conflicts:0,processRecovered:0,creditorRecovered:0,documentsRecovered:0,eligibleAfter:0};
+ const formatted=/^\d{5}\.\d{6}\/20\d{2}-\d{2}$/;
+ for(const d of next.documents){
+  if(d.phase!==1||d.date!==c.date||!inScopeNe(d.id)||!targets.has(d.id)||!localAdministrativeContext(d).eligible||
+   next.commitmentObservations?.some(o=>o.id===d.id)||next.phaseObservations?.some(o=>o.id===d.id))continue;
+  stats.targeted++;
+  const originalKey=administrativeContextKey(d),row=rows.get(d.id),status=localAdministrativeContext(d);
+  checkpoints[originalKey]=today;
+  if(!row||!Number.isSafeInteger(row.cents)||!Number.isSafeInteger(d.cents)||row.cents!==d.cents){
+   stats.conflicts++;stats.eligibleAfter++;continue;
+  }
+  const sourceProcess=formatted.test(row.process||'')?row.process:null;
+  const sourceParty=row.beneficiary?.type==='pj'&&/^\d{14}$/.test(row.beneficiary.id||'')?row.beneficiary.id:null;
+  if((sourceProcess&&status.process==='formatted'&&sourceProcess!==d.process)||
+   (sourceProcess&&status.process==='unformatted'&&sourceProcess.replace(/\D/g,'')!==d.process)||
+   (sourceParty&&status.creditor==='corporate'&&sourceParty!==d.partyRef)||
+   row.beneficiary?.type==='pf'){
+   stats.conflicts++;stats.eligibleAfter++;continue;
+  }
+  stats.matched++;let changed=false;
+  if(sourceProcess&&['missing','unformatted'].includes(status.process)){
+   d.process=sourceProcess;stats.processRecovered++;changed=true;
+  }
+  if(sourceParty&&status.creditor==='missing'){
+   next.beneficiaries||={};next.beneficiaries[sourceParty]??='';
+   d.partyRef=sourceParty;stats.creditorRecovered++;changed=true;
+  }
+  if(changed)stats.documentsRecovered++;
+  if(localAdministrativeContext(d).eligible)stats.eligibleAfter++;
+  checkpoints[administrativeContextKey(d)]=today;
+ }
+ if(!stats.documentsRecovered)return {changed:false,data:month,checkpoints,stats};
+ if(next.beneficiaries)next.beneficiaries=Object.fromEntries(Object.entries(next.beneficiaries).sort(([a],[b])=>a.localeCompare(b)));
+ next.updated_at=now.toISOString();validateMonth(next);
+ return {changed:true,data:next,checkpoints,stats};
 }

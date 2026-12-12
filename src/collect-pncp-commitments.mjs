@@ -16,7 +16,7 @@ function integer(value,fallback,max){
   return n;
 }
 export function planCommitmentChecks(catalog,{
-  count=8,now=new Date(),recheck=false,state={},refreshDetails=false,refreshContext=false,documents=[],relationPriority=new Map(),itemPriority=new Map(),report=()=>{}
+  count=8,now=new Date(),recheck=false,state={},refreshDetails=false,refreshContext=false,documents=[],relationPriority=new Map(),itemPriority=new Map(),itemHintPriority=new Map(),report=()=>{}
 }={}){
   const limit=integer(count,8,25);
   const due=(contract)=>{
@@ -93,7 +93,11 @@ export function planCommitmentChecks(catalog,{
   // Sem retirar assinatura, revisao ou exploracao, nem promover vinculo.
   const freshItemReserve=directed.some(c=>itemPriority.has(c.id))||free-explore<=directed.length?[]:
    itemRanked(pending.filter(c=>!c.commitmentStatus&&!directed.includes(c))).slice(0,1);
-  const reserved=[...directed,...freshItemReserve];
+  // Pista parcial nunca desloca alvo de contexto completo.
+  const freshHintReserve=directed.some(c=>itemPriority.has(c.id))||freshItemReserve.length||free-explore<=directed.length?[]:
+   rotate(pending.filter(c=>!c.commitmentStatus&&!directed.includes(c)&&itemHintPriority.has(c.id)))
+    .sort((a,b)=>itemHintPriority.get(b.id)-itemHintPriority.get(a.id)).slice(0,1);
+  const reserved=[...directed,...freshItemReserve,...freshHintReserve];
   const selected=[...reserved,...pending.filter(c=>!reserved.includes(c))].slice(0,free-explore);
   const selectedIds=new Set(selected.map(c=>c.id));
   selected.push(...rotate(pending.filter(c=>!selectedIds.has(c.id))).slice(0,free-selected.length));
@@ -106,7 +110,8 @@ export function planCommitmentChecks(catalog,{
     relationSelected:selected.filter(c=>relationPriority.has(c.id)).length,directed:directed.length,reviewDirected:reviewDirected.length,
     itemEligible:eligible.filter(c=>itemPriority.has(c.id)).length,itemSelected:selected.filter(c=>itemPriority.has(c.id)).length,
     itemDirected:directed.filter(c=>itemPriority.has(c.id)).length,itemReviewDirected:reviewDirected.filter(c=>itemPriority.has(c.id)).length,
-    freshItemReserve:freshItemReserve.length});
+    freshItemReserve:freshItemReserve.length,hintEligible:eligible.filter(c=>itemHintPriority.has(c.id)).length,
+    hintSelected:selected.filter(c=>itemHintPriority.has(c.id)).length,freshHintReserve:freshHintReserve.length});
   return selected.map(c=>({id:c.id,pncpId:c.pncpId}));
 }
 async function main(){
@@ -123,7 +128,7 @@ async function main(){
   const recovery=buildContractRelationRecovery(buildIntegratedIndex({months,contracts:catalog.contracts,cguContracts}),catalog.contracts);
   console.log('R6: lacunas de identidade contratual (somente contagens): '+JSON.stringify(recovery.report));
   const batch=planCommitmentChecks(catalog,{
-    state,refreshDetails:true,refreshContext:true,documents,relationPriority:recovery.priority,itemPriority:recovery.itemPriority,
+    state,refreshDetails:true,refreshContext:true,documents,relationPriority:recovery.priority,itemPriority:recovery.itemPriority,itemHintPriority:recovery.itemHintPriority,
     report:r=>console.log('R6: plano de recuperação contratual (somente contagens): '+JSON.stringify(r)),
     count:process.env.PNCP_COMMITMENT_BATCH||8,
     recheck:process.env.PNCP_COMMITMENT_RECHECK==='true'

@@ -14,13 +14,36 @@ const explicitItem=i=>/^\d{1,8}$/.test(String(i.purchaseItem??''))&&Number(i.pur
 const qualifiedPurchase=c=>IFC_PURCHASE.test(c.procurementId||'')&&inScopePurchaseId(c.procurementId);
 const key=(process,party)=>process+'|'+party;
 function append(map,k,c){if(!map.has(k))map.set(k,[]);map.get(k).push(c);}
+const absent=value=>value===undefined||value===null||typeof value==='string'&&!value.trim();
+/** Pessoa fisica mascarada nao e CNPJ ausente. */
+export function localAdministrativeContext(doc){
+ const p=doc?.process,party=doc?.partyRef;
+ const process=PROC.test(p||'')?'formatted':absent(p)?'missing':
+  /^\d{11}20\d{4}$/.test(p)?'unformatted':'other_format';
+ const creditor=doc?.cpfMasked?'masked_person':CNPJ.test(party||'')?'corporate':
+  absent(party)?'missing':'other_format';
+ const eligible=['formatted','missing','unformatted'].includes(process)&&
+  ['corporate','missing'].includes(creditor)&&(process!=='formatted'||creditor!=='corporate');
+ return {process,creditor,eligible};
+}
+function gapCounts(){return {notes:0,items:0,byReason:{},itemsByReason:{}};}
+function markGap(report,reason,items){report.notes++;report.items+=items;inc(report.byReason,reason);report.itemsByReason[reason]=(report.itemsByReason[reason]||0)+items;}
+function sumCounts(o){return Object.values(o).reduce((a,b)=>a+b,0);}
 /** D1: triagem de NEs com itens explícitos, ainda sem instrumento qualificado.
  * Coincidência identifica somente alvo de consulta, nunca uma nova aresta. */
 export function planBlockedItemInstruments(index,contracts){
  const byContext=new Map(),byShort=new Map(),priority=new Map(),byId=new Map();
- const report={notes:0,items:0,byReason:{},itemsByReason:{},targets:0,byQueryStatus:{}};
+ const allByProcess=new Map(),allByShort=new Map(),allByContext=new Map();
+ const contextPriority=new Map(),hintPriority=new Map();
+ const report={notes:0,items:0,byReason:{},itemsByReason:{},targets:0,byQueryStatus:{},
+  localContextGaps:{...gapCounts(),requeryEligibleNotes:0,requeryEligibleItems:0},
+  catalogTargetGaps:{...gapCounts(),shortHints:gapCounts(),hintTargets:0}};
  for(const c of contracts){
-  if(c.source!=='pncp'||!c.id||!PROC.test(c.process||'')||!CNPJ.test(c.supplierCnpj||''))continue;
+  if(c.source!=='pncp'||!c.id)continue;
+  if(PROC.test(c.process||''))append(allByProcess,c.process,c);
+  if(SHORT.test(c.number||''))append(allByShort,c.number,c);
+  if(!PROC.test(c.process||'')||!CNPJ.test(c.supplierCnpj||''))continue;
+  append(allByContext,key(c.process,c.supplierCnpj),c);
   byId.set(c.id,c);
   const context=key(c.process,c.supplierCnpj),kind=classifyPncpInstrument(c);
   if(kind==='formal_contract')append(byContext,context,c);
@@ -36,11 +59,39 @@ export function planBlockedItemInstruments(index,contracts){
    report.itemsByReason[reason]=(report.itemsByReason[reason]||0)+items;
   };
   const d=entry.document;
-  if(!PROC.test(d?.process||'')||!CNPJ.test(d?.partyRef||'')){mark('local_context_missing');continue;}
+  if(!PROC.test(d?.process||'')||!CNPJ.test(d?.partyRef||'')){
+   mark('local_context_missing');
+   const status=localAdministrativeContext(d);
+   markGap(report.localContextGaps,status.process+'+'+status.creditor,items);
+   if(status.eligible){
+    contextPriority.set(entry.id,items);
+    report.localContextGaps.requeryEligibleNotes++;report.localContextGaps.requeryEligibleItems+=items;
+   }
+   continue;
+  }
   const context=key(d.process,d.partyRef),short=byShort.get(context+'|'+entry.id.slice(-12))||[],formal=byContext.get(context)||[];
   // Não preferir um formal a um substitutivo concorrente.
   const candidates=[...short,...formal];
-  if(!candidates.length){mark('no_administrative_target');continue;}
+  if(!candidates.length){
+   mark('no_administrative_target');
+   const sameProcess=allByProcess.get(d.process)||[],sameContext=allByContext.get(context)||[];
+   const gap=sameContext.length?sameContext.some(c=>classifyPncpInstrument(c)==='commitment_substitute')?
+    'substitute_number_missing_or_different':'nonqualifying_instrument_kind':
+    !sameProcess.length?'process_not_observed':
+    sameProcess.some(c=>CNPJ.test(c.supplierCnpj||''))?'different_or_missing_supplier_for_process':'supplier_not_observed_for_process';
+   markGap(report.catalogTargetGaps,gap,items);
+   // NE curta exata, instrumento unico, um campo coincidente e outro
+   // realmente ausente. Pista de consulta, nao aresta ou atribuicao.
+   const shortRows=allByShort.get(entry.id.slice(-12))||[];
+   const c=shortRows.length===1?shortRows[0]:null;
+   const compatible=c&&classifyPncpInstrument(c)==='commitment_substitute'&&qualifiedPurchase(c)&&
+    ((c.process===d.process&&absent(c.supplierCnpj))||(c.supplierCnpj===d.partyRef&&absent(c.process)));
+   const hint=compatible?'unique_short_partial_context':!shortRows.length?'short_not_observed':
+    shortRows.length>1?'competing_short_instruments':'short_context_incompatible';
+   markGap(report.catalogTargetGaps.shortHints,hint,items);
+   if(compatible)hintPriority.set(c.id,(hintPriority.get(c.id)||0)+items);
+   continue;
+  }
   if(candidates.length!==1){mark('competing_targets');continue;}
   const c=candidates[0];
   if(!qualifiedPurchase(c)){mark('purchase_outside_scope_or_missing');continue;}
@@ -48,10 +99,19 @@ export function planBlockedItemInstruments(index,contracts){
   priority.set(c.id,(priority.get(c.id)||0)+items);
  }
  for(const id of priority.keys())inc(report.byQueryStatus,byId.get(id).commitmentStatus||'not_collected');
- report.targets=priority.size;
+ report.targets=priority.size;report.catalogTargetGaps.hintTargets=hintPriority.size;
+ for(const [reason,gap] of [['local_context_missing',report.localContextGaps],['no_administrative_target',report.catalogTargetGaps]]){
+  if(gap.notes!==(report.byReason[reason]||0)||gap.items!==(report.itemsByReason[reason]||0)||
+     sumCounts(gap.byReason)!==gap.notes||sumCounts(gap.itemsByReason)!==gap.items)
+   throw Error('Administrative gap conservation failure');
+ }
+ const hints=report.catalogTargetGaps.shortHints;
+ if(hints.notes!==report.catalogTargetGaps.notes||hints.items!==report.catalogTargetGaps.items||
+   sumCounts(hints.byReason)!==hints.notes||sumCounts(hints.itemsByReason)!==hints.items)
+  throw Error('Administrative short hint coverage failure');
  if(Object.values(report.byReason).reduce((a,b)=>a+b,0)!==report.notes||
     Object.values(report.itemsByReason).reduce((a,b)=>a+b,0)!==report.items)throw Error('Blocked item instrument coverage failure');
- return {priority,report};
+ return {priority,contextPriority,hintPriority,report};
 }
 export function buildContractRelationRecovery(index,contracts){
  const report={byKind:{},cgu:index.cguEvidence.diagnostics,priorityFormalContracts:0,priorityCguSignature:0};
@@ -80,5 +140,5 @@ export function buildContractRelationRecovery(index,contracts){
   if(Object.values(b.queries).reduce((n,v)=>n+v,0)!==b.instruments)throw Error('Contract relation coverage failure');
  const itemTargets=planBlockedItemInstruments(index,contracts);
  report.blockedItemInstruments=itemTargets.report;
- return {priority,itemPriority:itemTargets.priority,report};
+ return {priority,itemPriority:itemTargets.priority,contextPriority:itemTargets.contextPriority,itemHintPriority:itemTargets.hintPriority,report};
 }
