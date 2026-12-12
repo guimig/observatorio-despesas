@@ -109,3 +109,26 @@ test('A06.3 conserva grupos, diferencia concorrencia e nao promove arestas',()=>
  for(const secret of [p,q,raw,cnpj,id(1),purchase])assert.ok(!serialized.includes(secret));
  assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
 });
+
+test('A06.4 compara sintaxe e referencias oficiais sem promover prioridades ou arestas',()=>{
+ const formatted='03349.000001/2026-01',raw='03349-000001-2026-01',q='23349.000002/2026-02';
+ const docs=[d(1,{process:raw,partyRef:cnpj}),d(2,{process:q,partyRef:cnpj})];
+ const contracts=[c(8,{process:formatted,supplierCnpj:cnpj,procurementId:'10635424000186-1-000003/2026'})];
+ const notices=[{id:'n1',pncpId:purchase,source:'pncp',process:q}];
+ const ata={id:purchase+':ata:1',procurementId:purchase};
+ const missing='10635424000186-2-000099/2026';
+ const months=[{unit:'158459',month:'2026-11',documents:docs,relations:[],itemsByDocument:Object.fromEntries(docs.map(x=>[x.id,[{seq:1,purchaseItem:'1',cents:100}]]))}];
+ const index=buildIntegratedIndex({months,contracts});
+ const prior=buildContractRelationRecovery(index,contracts,{notices});
+ const r=buildContractRelationRecovery(index,contracts,{notices,atas:[ata],arpDetails:[{ataId:ata.id,instruments:[{pncpId:missing},{pncpId:missing}]}]});
+ const g=r.report.blockedItemInstruments.processDiagnostics;
+ assert.equal(g.syntacticComparison.itemsByReason.notice_none_instrument_unique_creditor_observed,1);
+ assert.equal(g.officialReferences.itemsByReason.missing_eligible_unique,1);
+ assert.equal(prior.report.blockedItemInstruments.processDiagnostics.officialReferences.itemsByReason.ata_catalog_not_supplied,1);
+ assert.deepEqual(r.contextPriority,prior.contextPriority);
+ assert.deepEqual(r.itemPriority,prior.itemPriority);
+ assert.deepEqual(r.itemHintPriority,prior.itemHintPriority);
+ assert.equal(docs[0].process,raw);
+ for(const secret of [raw,formatted,q,cnpj,missing,purchase,id(1)])assert.ok(!JSON.stringify(g).includes(secret));
+ assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
+});
