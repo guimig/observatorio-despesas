@@ -1,5 +1,6 @@
 import {readFile,writeFile,rename,unlink} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
+import {requestPublicJSON} from './procurement.mjs';
 import {fetchTenderItems,tenderCatalogFailureReason,validPublishedTenderDescription} from './pncp-tender-items.mjs';
 import {readProcurement} from './procurement-store.mjs';
 import {inScopePurchaseId} from './collection-scope.mjs';
@@ -107,6 +108,35 @@ export function applyTenderCatalogRevision(previous,items,checkedAt,{cacheAvaila
  const changed=material||!cacheAvailable&&previous.checkedAt!==checkedAt;
  return {data:changed?{...previous,checkedAt,items:merged}:previous,changed,material,itemsAdded,metadataChanged};
 }
+/** A07: conta tentativas reais do transporte, inclusive retries do mesmo JSON.
+ * Sem armazenar URL, corpo, identificador ou mensagem de erro. Nao muda
+ * requestPublicJSON, retry, timeout, concorrencia ou politica de interrupcao. */
+export function createTenderRequestTelemetry({transport=fetch,wait,clock=()=>performance.now()}={}){
+ const blank=()=>({queries:0,attempts:0,responses:{},elapsedMs:0});
+ const phases={catalog:blank(),result:blank()},start=clock();
+ const request=kind=>{
+  if(!Object.hasOwn(phases,kind))throw Error('Fase PNCP invalida');
+  const p=phases[kind];
+  return async url=>{
+   p.queries++;const began=clock();
+   const mark=key=>{p.responses[key]=(p.responses[key]||0)+1};
+   try{return await requestPublicJSON(url,{...(wait?{wait}:{}),fetcher:async(...args)=>{
+    p.attempts++;
+    try{const response=await transport(...args);const code=response.status;
+     mark(Number.isInteger(code)&&code>=100&&code<=599?String(code):'other');return response;
+    }catch(error){mark('transport');throw error;}
+   }});}finally{p.elapsedMs+=Math.max(0,clock()-began);}
+  };
+ };
+ return {request,snapshot:()=>({elapsedMs:Math.round(Math.max(0,clock()-start)),phases:Object.fromEntries(Object.entries(phases).map(([k,p])=>[k,{...p,elapsedMs:Math.round(p.elapsedMs),responses:{...p.responses}}]))})};
+}
+/** Estoque exclusivamente observado; resultado vazio e consultado, nao pendente. */
+export function summarizeTenderStock(data){
+ const items=data.procedures.flatMap(p=>p.items);
+ const checked=items.filter(i=>Object.hasOwn(i,'results'));
+ return {catalogs:data.procedures.length,items:items.length,resultsChecked:checked.length,
+  resultsPending:items.length-checked.length,resultsWithRows:checked.filter(i=>i.results.length>0).length};
+}
 /** Executa as duas filas dentro dos limites já existentes. Uma restrição
  * da fonte interrompe AMBAS as filas; sucessos anteriores são preservados. */
 export async function collectTenderEvidence(data,plan,{state={},planResults,fetchTender=fetchTenderItems,
@@ -188,7 +218,7 @@ async function main(){
  const focalMode=process.argv.includes('--r51-focal');
  const target=focalMode?focalPurchase({notices,atas,details:arpDetails,contracts}):null;
  const plan=prioritizeFocalCatalog(planTenderItems(notices,data.procedures,Number(process.env.PNCP_TENDER_ITEMS_LIMIT||5),slot,priorityPurchases,before.priorityPurchases,{state,reviewTargets:before.catalogReviews,report:r=>catalogPlanning=r}),data.procedures,target,{state});
- const planResults=relation=>prioritizeFocalResults(planItemResults(data.procedures,{state,limit:Number(process.env.PNCP_RESULT_LIMIT||15),slot,priorityTargets:relation.priorityResults,report:r=>resultPlanning=r}),data.procedures,target,{state});
+ const planResults=relation=>prioritizeFocalResults(planItemResults(data.procedures,{state,limit:Number(process.env.PNCP_RESULT_LIMIT||15),slot,priorityTargets:relation.priorityResults,priorityLimit:8,report:r=>resultPlanning=r}),data.procedures,target,{state});
  const preview=planResults(before);
  if(focalMode)console.log('R51: planejamento focal (somente contagens): '+JSON.stringify(focalReport(target,data.procedures,plan,preview)));
  console.log('R13: controle de tentativas PNCP (somente contagens): '+JSON.stringify({catalogPlanning,resultPlanning}));
@@ -199,10 +229,12 @@ async function main(){
  console.log('Itens licitados: '+JSON.stringify({totalNotices:notices.length,srpNotices:notices.filter(n=>n.srp===true).length,already:data.procedures.length,selected:plan.length,remaining:notices.filter(n=>inScopePurchaseId(n.pncpId)&&!data.procedures.some(p=>p.pncpId===n.pncpId)).length}));
  if(process.argv.includes('--dry-run'))return;
  let updated=before;
+ const stockBefore=summarizeTenderStock(data),telemetry=createTenderRequestTelemetry();
  const normalizeLayout=process.env.PNCP_NORMALIZE_LAYOUT==='true';
  let layoutAcceptedItems=0,layoutAcceptedCatalogs=0;
  const collected=await collectTenderEvidence(data,plan,{state,cacheAvailable:Boolean(statePath),focalPurchaseId:target?.pncpId??null,
-  fetchTender:id=>fetchTenderItems(id,{normalizeLayout,onLayoutNormalized:count=>{layoutAcceptedItems+=count;layoutAcceptedCatalogs++;}}),planResults:()=>{
+  fetchTender:id=>fetchTenderItems(id,{fetcher:telemetry.request('catalog'),normalizeLayout,onLayoutNormalized:count=>{layoutAcceptedItems+=count;layoutAcceptedCatalogs++;}}),
+  fetchResults:item=>fetchItemResults(item,{fetcher:telemetry.request('result')}),planResults:()=>{
    updated=recovery();return planResults(updated);
  }});
  const {success,failed,resultPlan,resultSuccess,resultFailed,resultChanged,resultRows,stopReason}=collected;
@@ -219,6 +251,12 @@ async function main(){
  }
  await saveOperationalState(statePath,state);
  const after=recovery();
+ const stockAfter=summarizeTenderStock(data);
+ console.log('A07: produtividade PNCP (somente contagens): '+JSON.stringify({before:stockBefore,after:stockAfter,
+  delta:Object.fromEntries(Object.keys(stockBefore).map(k=>[k,stockAfter[k]-stockBefore[k]])),
+  newCatalogs:collected.newCatalogs,revisedCatalogs:collected.revisedCatalogs,
+  selectedRelationalResults:resultPlan.filter(i=>updated.priorityResults.has(tenderResultTarget(i.pncpId,i.number))).length,
+  stopReason,...telemetry.snapshot(),frequencyIncreaseAuthorized:false}));
  if(focalMode)console.log('R51: estado focal apos coleta (somente contagens): '+JSON.stringify(focalReport(target,data.procedures,plan,resultPlan)));
  console.log('R5: resultado relacional (somente contagens): '+JSON.stringify({before:before.report,after:after.report,
   selectedResults:resultPlan.filter(i=>updated.priorityResults.has(tenderResultTarget(i.pncpId,i.number))).length}));

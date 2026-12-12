@@ -88,7 +88,13 @@ export function planCommitmentChecks(catalog,{
    if(directed.length<directedLimit)directed.push(itemTarget);
    else if(directedLimit>1&&relationPriority.get(directed.at(-1).id)!==2)directed[directed.length-1]=itemTarget;
   }
-  const selected=[...directed,...pending.filter(c=>!directed.includes(c))].slice(0,free-explore);
+  // A06: quando assinaturas CGU ocupam todas as vagas dirigidas, reservar
+  // uma vaga ordinaria JA existente ao melhor alvo de itens nunca consultado.
+  // Sem retirar assinatura, revisao ou exploracao, nem promover vinculo.
+  const freshItemReserve=directed.some(c=>itemPriority.has(c.id))||free-explore<=directed.length?[]:
+   itemRanked(pending.filter(c=>!c.commitmentStatus&&!directed.includes(c))).slice(0,1);
+  const reserved=[...directed,...freshItemReserve];
+  const selected=[...reserved,...pending.filter(c=>!reserved.includes(c))].slice(0,free-explore);
   const selectedIds=new Set(selected.map(c=>c.id));
   selected.push(...rotate(pending.filter(c=>!selectedIds.has(c.id))).slice(0,free-selected.length));
   const reviewLimit=Math.min(1,Math.floor(quota/2));
@@ -99,7 +105,8 @@ export function planCommitmentChecks(catalog,{
   report({eligible:eligible.length,pending:pending.length,review:review.length,relationEligible:eligible.filter(c=>relationPriority.has(c.id)).length,
     relationSelected:selected.filter(c=>relationPriority.has(c.id)).length,directed:directed.length,reviewDirected:reviewDirected.length,
     itemEligible:eligible.filter(c=>itemPriority.has(c.id)).length,itemSelected:selected.filter(c=>itemPriority.has(c.id)).length,
-    itemDirected:directed.filter(c=>itemPriority.has(c.id)).length,itemReviewDirected:reviewDirected.filter(c=>itemPriority.has(c.id)).length});
+    itemDirected:directed.filter(c=>itemPriority.has(c.id)).length,itemReviewDirected:reviewDirected.filter(c=>itemPriority.has(c.id)).length,
+    freshItemReserve:freshItemReserve.length});
   return selected.map(c=>({id:c.id,pncpId:c.pncpId}));
 }
 async function main(){
