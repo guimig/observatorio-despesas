@@ -91,6 +91,43 @@ export async function refreshNarratives({
     validateProcurement(nextContracts);
     await atomicJson(join(root,'data','procurement','contracts.json'),nextContracts);
   }
+  // Uma unica data administrativa qualificada deve ter chance real antes de
+  // reconsultas narrativas extensas consumirem o limite HTTP compartilhado.
+  // Mantem as oito datas planejadas, o mesmo teto e todos os gates existentes.
+  const reviewClassification=async item=>{
+  try{
+    const patch=await collect(brDate(item.date),item.phase,{token,maxPages:30,deferLiquidationValues:true,...(budget?{budget}:{})});
+    const path=join(root,'data','months',item.date.slice(0,7)+'.json');
+    const month=validateMonth(JSON.parse(await readFile(path,'utf8')));
+    const context=item.contextReview?applyAdministrativeContextPatch(month,patch,{now,targets:contextPriority}):null;
+    const outcome=applyClassificationPatch(context?.data||month,patch,{now,state:statePath?state:undefined});
+    if(context?.changed||outcome.changed)await atomicJson(path,outcome.data);
+    if(context){
+      Object.assign(state,context.checkpoints);
+      report.administrativeContext.reviewedDates++;
+      for(const [k,n] of Object.entries(context.stats))report.administrativeContext[k]+=n;
+    }
+    report.reviewedClassificationDates++;report.classifiedDocuments+=outcome.updated;
+    report.classificationSkipped+=outcome.skipped;
+    report.ndRecovered+=outcome.ndRecovered;
+    report.ndConflicts+=outcome.ndConflicts;
+    const key=classificationAttemptKey(item.date,item.phase);
+    // Uma resposta que não pôde reencontrar documentos não confirma
+    // ausência nem justifica insistir na mesma data em toda rodada.
+    if(outcome.skipped>0){state[key]=currentDateInBrazil(now);report.classificationUnmatchedDates++;}
+    else delete state[key];
+  }catch(e){
+    report.failures++;
+    if(item.contextReview)report.administrativeContext.failedDates++;
+    // Não penalizar adiamento por orçamento/restrição global.
+    if(e?.code!=='CGU_BUDGET_STOP'&&!budget?.stopped()){
+     state[classificationAttemptKey(item.date,item.phase)]=currentDateInBrazil(now);
+     report.classificationFailedAttempts++;
+    }
+  }
+  };
+  const contextReview=classificationPlan.find(item=>item.contextReview);
+  if(contextReview&&!budget?.stopped())await reviewClassification(contextReview);
   for(const date of commitmentPlan){
     if(budget?.stopped())break;
     try{
@@ -116,37 +153,9 @@ export async function refreshNarratives({
     }catch{report.failures++;}
   }
   for(const item of classificationPlan){
+    if(item===contextReview)continue;
     if(budget?.stopped())break;
-    try{
-      const patch=await collect(brDate(item.date),item.phase,{token,maxPages:30,deferLiquidationValues:true,...(budget?{budget}:{})});
-      const path=join(root,'data','months',item.date.slice(0,7)+'.json');
-      const month=validateMonth(JSON.parse(await readFile(path,'utf8')));
-      const context=item.contextReview?applyAdministrativeContextPatch(month,patch,{now,targets:contextPriority}):null;
-      const outcome=applyClassificationPatch(context?.data||month,patch,{now,state:statePath?state:undefined});
-      if(context?.changed||outcome.changed)await atomicJson(path,outcome.data);
-      if(context){
-        Object.assign(state,context.checkpoints);
-        report.administrativeContext.reviewedDates++;
-        for(const [k,n] of Object.entries(context.stats))report.administrativeContext[k]+=n;
-      }
-      report.reviewedClassificationDates++;report.classifiedDocuments+=outcome.updated;
-      report.classificationSkipped+=outcome.skipped;
-      report.ndRecovered+=outcome.ndRecovered;
-      report.ndConflicts+=outcome.ndConflicts;
-      const key=classificationAttemptKey(item.date,item.phase);
-      // Uma resposta que não pôde reencontrar documentos não confirma
-      // ausência nem justifica insistir na mesma data em toda rodada.
-      if(outcome.skipped>0){state[key]=currentDateInBrazil(now);report.classificationUnmatchedDates++;}
-      else delete state[key];
-    }catch(e){
-      report.failures++;
-      if(item.contextReview)report.administrativeContext.failedDates++;
-      // Não penalizar adiamento por orçamento/restrição global.
-      if(e?.code!=='CGU_BUDGET_STOP'&&!budget?.stopped()){
-       state[classificationAttemptKey(item.date,item.phase)]=currentDateInBrazil(now);
-       report.classificationFailedAttempts++;
-      }
-    }
+    await reviewClassification(item);
   }
   await validatePublishedData(root);
   await saveOperationalState(statePath,state,{now});
