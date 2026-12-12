@@ -199,10 +199,14 @@ async function main(){
  console.log('Itens licitados: '+JSON.stringify({totalNotices:notices.length,srpNotices:notices.filter(n=>n.srp===true).length,already:data.procedures.length,selected:plan.length,remaining:notices.filter(n=>inScopePurchaseId(n.pncpId)&&!data.procedures.some(p=>p.pncpId===n.pncpId)).length}));
  if(process.argv.includes('--dry-run'))return;
  let updated=before;
- const collected=await collectTenderEvidence(data,plan,{state,cacheAvailable:Boolean(statePath),focalPurchaseId:target?.pncpId??null,planResults:()=>{
+ const normalizeLayout=process.env.PNCP_NORMALIZE_LAYOUT==='true';
+ let layoutAcceptedItems=0,layoutAcceptedCatalogs=0;
+ const collected=await collectTenderEvidence(data,plan,{state,cacheAvailable:Boolean(statePath),focalPurchaseId:target?.pncpId??null,
+  fetchTender:id=>fetchTenderItems(id,{normalizeLayout,onLayoutNormalized:count=>{layoutAcceptedItems+=count;layoutAcceptedCatalogs++;}}),planResults:()=>{
    updated=recovery();return planResults(updated);
  }});
  const {success,failed,resultPlan,resultSuccess,resultFailed,resultChanged,resultRows,stopReason}=collected;
+ console.log('A05: layout em catalogos integralmente consultados (somente contagens): '+JSON.stringify({enabled:normalizeLayout,layoutAcceptedItems,layoutAcceptedCatalogs}));
  console.log('R13: execução PNCP (somente contagens): '+JSON.stringify({stopReason,catalogFailedAttempts:collected.catalogFailedAttempts,resultFailedAttempts:collected.resultFailedAttempts,resultsDeferred:collected.resultsDeferred}));
  console.log('R52: diagnostico de catalogos (categorias fechadas): '+JSON.stringify({catalogFailureReasons:collected.catalogFailureReasons,
   ...(focalMode?{focalCatalogOutcome:collected.focalCatalogOutcome,focalCooling:Boolean(target&&pncpAttemptCooling(state,pncpAttemptKey('catalog',target.pncpId),new Date()))}:{})}));

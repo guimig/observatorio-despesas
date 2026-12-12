@@ -34,3 +34,28 @@ Checkpoint: baseline acima; implementação em branch feat/aceleracao-completude
 ## Critérios de acompanhamento
 
 Usar auditoria de cobertura e comparador de revisões já existentes, mais logs agregados de cada workflow. Reportar estoque inicial/final e redução líquida separadamente do número de consultas; não apresentar redução líquida como quantidade resolvida quando surgirem novas pendências. Não contar testes, commits ou execuções verdes como dados adquiridos. Se houver bloqueio ou baixo retorno repetido, registrar motivo e interromper novas sondagens automáticas daquela hipótese, sem descartar a lacuna.
+
+## Checkpoint A01/A04/A05 — 12/12/2026
+
+A01 integrado via PR #381, merge 6145c6ab0d09953e61933307fe3d782d2b8886cc. CI 48980618474: 1197/1197 Node, 7/7 novos testes Python; CI main 48981667173 e Pages 48981667059 concluídas com sucesso. Dry-run real: 4721 pagamentos elegíveis (espécies suportadas, proprietário único) em 245 datas; primeira 2025-11-11, 211 pendentes, 83 controles. Nenhum ensaio payment-pilot identificado na listagem de 30 execuções recentes após o merge. Não contabilizar recuperação CSV. A02/A03 continuam dependentes de amostra real do arquivo, confronto com API e avaliação de completude; não existe ação de dispatch no conector atual. Usar exclusivamente o workflow manual existente, sem automações novas.
+
+### A04 — calibração conservadora de tarefas CGU
+
+Passivo geral observado 5284 → 4784 (redução líquida, não inferência de cobertura da fonte). Evidências de seis rodadas de enriquecimento:
+
+| Job | Requisições HTTP200 | Tempo (ms) | Redução líquida da fila pagamentos |
+| --- | ---: | ---: | ---: |
+| 149875794322 | 114 | 169981 | 50 |
+| 150100889364 | 116 | 172731 | 50 |
+| 150319357181 | 113 | 168532 | 50 |
+| 150454348805 | 128 | 190861 | 50 |
+| 150562768269 | 115 | 171661 | 50 |
+| 150623717773 | 116 | 172725 | 50 |
+
+Todos com 100% de respostas HTTP200 e sem stopReason; 47,1–53,3% do limite de 240 chamadas, 35,1–39,8% do limite de 480s. Última rodada: 50 novos pagamentos vinculados, 50 novos pares com NE conhecida, zero pares perdidos. Limites internos não equivalem a quota oficial; não foi possível confirmar a quota atual do token na página oficial. Mantidos intervalo 1500ms, orçamento HTTP e duração, agenda de seis janelas, concorrência, cooldown, reservas de NE/NS/históricos e parada em restrição. Alteração exclusivamente de teto de tarefas comuns 50→60, +20% planejado, sem novo agendamento, nova infraestrutura ou ampliação de orçamento máximo. A hipótese de rendimento 60/rodada precisa ser medida; não é resultado. Manual padrão continua 15. Rollback operacional: variável de repositório CGU_AUTO_PAYMENT_LIMIT=50; escolha manual 50 ou revert deste PR. Não alterar frequência; avaliar franquia de Actions antes de ampliar novamente.
+
+### A05 — normalização conservadora de layout PNCP
+
+Quatro execuções 48515957552, 48601813747, 48849668720, 48971688735: 6/10, 10/10, 10/10, 7/10 (33/40); falhas de layout e política. Mantidos limites de 10 catálogos e 60 resultados, cooldown, restrições HTTP e validação integral de páginas. A05 habilita no workflow existente apenas o candidato R59 (até seis grupos TAB/CR/LF, todas as combinações de junção/separação passam a política original). Publica somente a versão que substitui layout por espaço, validada integralmente de novo. Controles mistos, inclusive bordas, textos sensíveis, excesso de comprimento ou diagnóstico inconclusivo continuam recusados. Biblioteca conserva comportamento antigo por padrão; variável PNCP_NORMALIZE_LAYOUT=false desabilita o novo ingresso. Contagem de normalizações de consultas integrais, não equivale a novos catálogos persistidos. Sem texto original, IDs, valores, logs brutos ou artefatos. Reversão de configuração não apaga catálogos já validados; revisar eventual dado problemático individualmente, não excluir automaticamente.
+
+Estado: branch feat/aceleracao-a04-a05, alterações propostas para CI; nenhuma rodada externa nova foi disparada manualmente. Verificar CI, avaliar os primeiros resultados das rotinas existentes e comparar novas aquisições (não revisões), falhas, perda de vínculos, orçamento e custo. Só considerar ampliação PNCP após telemetria de requisições e duração adequada; não mudar dois parâmetros de capacidade da mesma fonte simultaneamente.

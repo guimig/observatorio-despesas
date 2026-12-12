@@ -33,16 +33,16 @@ export function validPublishedTenderDescription(value){
  return typeof value==='string'&&value.length>0&&value.length<=MAX_TENDER_DESCRIPTION&&
   publicItemDescription(value,MAX_TENDER_DESCRIPTION)===value;
 }
-// Subdivide apenas rejeicoes ja ocorridas; a politica compartilhada continua
-// sendo a unica autoridade de aceitacao. Nunca retornar o texto ou seu tamanho.
+// Classificacao conservadora de layout: todos os modos de separar ou unir
+// ate seis grupos precisam satisfazer a politica integral. Nunca registrar texto.
 function rejectedDescriptionReason(value){
  if(typeof value!=='string')return 'description_not_string';
  const raw=value.trim();
  if(!raw)return 'description_empty';
  if(raw.length>MAX_SOURCE_DESCRIPTION)return 'description_raw_length';
  if(/[\u0000-\u001f\u007f]/.test(raw)){
-  // R59: somente diagnostico apos rejeicao. Nao aceitar nem persistir
-  // nenhuma das variantes; a politica de ingresso permanece inalterada.
+  // R59: preservar o diagnostico fechado; A05 usa somente o candidato
+  // integralmente qualificado, quando a normalizacao estiver habilitada.
   // Verificar a entrada original: trim() remove VT/FF nas extremidades.
   // Um controle misto nao deve ser classificado como somente TAB/CR/LF.
   if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value))
@@ -55,7 +55,7 @@ function rejectedDescriptionReason(value){
     return 'description_layout_control_policy_blocked';
    if(groups>MAX_LAYOUT_DIAGNOSTIC_GROUPS)return 'description_layout_control_diagnostic_limit';
    // R59.4: explorar as combinacoes mistas somente em memoria.
-   // Nenhuma variante e texto publicavel. Custo limitado a 64 verificacoes.
+   // Todas as variantes precisam passar. Custo limitado a 64 verificacoes.
    for(let mask=1;mask<(1<<groups)-1;mask++){
     let variant=parts[0];
     for(let i=0;i<groups;i++)variant+=((mask&(1<<i))?' ':'')+parts[i+1];
@@ -67,7 +67,7 @@ function rejectedDescriptionReason(value){
  }
  return 'description_public_policy';
 }
-function normalizeTenderRow(row,pncpId){
+function normalizeTenderRow(row,pncpId,{normalizeLayout=false}={}){
  const invalid=reason=>({item:null,reason});
  if(!ID.test(pncpId)||!row||typeof row!=='object'||
   (row.numeroControlePNCPCompra&&row.numeroControlePNCPCompra!==pncpId))return invalid('invalid_item_identity');
@@ -77,18 +77,29 @@ function normalizeTenderRow(row,pncpId){
  const number=Number(row.numeroItem),quantity=Number(row.quantidade);
  if(!Number.isSafeInteger(number)||number<1)return invalid('invalid_item_number');
  if(!Number.isFinite(quantity)||quantity<0||quantity>1e12)return invalid('invalid_item_quantity');
- const description=publicItemDescription(row.descricao,MAX_SOURCE_DESCRIPTION);
- if(!description)return invalid(rejectedDescriptionReason(row.descricao));
+ // A05: rejeitar tambem controles mistos nas bordas, antes de trim().
+ if(normalizeLayout&&typeof row.descricao==='string'&&/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(row.descricao))
+  return invalid('description_other_control_character');
+ let description=publicItemDescription(row.descricao,MAX_SOURCE_DESCRIPTION),layoutNormalized=false;
+ if(!description){
+  const reason=rejectedDescriptionReason(row.descricao);
+  if(!normalizeLayout||reason!=='description_layout_control_candidate')return invalid(reason);
+  // Preservar cada palavra: uma quebra de layout vira separador, nunca
+  // concatena fragmentos, trunca texto ou aceita uma variante bloqueada.
+  description=publicItemDescription(row.descricao.replace(/[\t\r\n]+/g,' '),MAX_SOURCE_DESCRIPTION);
+  if(!description||!validPublishedTenderDescription(description))return invalid('description_layout_control_policy_blocked');
+  layoutNormalized=true;
+ }
  const item={pncpId,number,description,quantity,scope:'ifc_tendered'};
- return {item:assertPublicSafe(item),reason:null};
+ return {item:assertPublicSafe(item),reason:null,layoutNormalized};
 }
-export function normalizeTenderItem(row,pncpId){
- return normalizeTenderRow(row,pncpId).item;
+export function normalizeTenderItem(row,pncpId,options){
+ return normalizeTenderRow(row,pncpId,options).item;
 }
-export async function fetchTenderItems(pncpId,{fetcher=requestPublicJSON,maxPages=100}={}){
+export async function fetchTenderItems(pncpId,{fetcher=requestPublicJSON,maxPages=100,normalizeLayout=false,onLayoutNormalized=()=>{}}={}){
  if(!ID.test(pncpId)||!inScopePurchaseId(pncpId)||!Number.isSafeInteger(maxPages)||maxPages<1||maxPages>100)
   throw failure('invalid_request','Consulta de itens invalida');
- const records=[],seen=new Set();let total=null,expectedRows=null,declaredCount=false;
+ const records=[],seen=new Set();let total=null,expectedRows=null,declaredCount=false,layoutCount=0;
  for(let page=1;page<=maxPages;page++){
   const body=await fetcher(procurementItemsUrl(pncpId,page));
   const rows=Array.isArray(body?.data)?body.data:Array.isArray(body?.dados)?body.dados:
@@ -110,15 +121,16 @@ export async function fetchTenderItems(pncpId,{fetcher=requestPublicJSON,maxPage
   if(!rows.length||page>pages)throw failure('empty_or_excess_page','Pagina de itens vazia ou excedente');
   for(const row of rows){
    let normalized;
-   try{normalized=normalizeTenderRow(row,pncpId)}catch{throw failure('item_normalization_or_privacy','Item invalido; coleta incompleta');}
-   const {item,reason}=normalized;
+   try{normalized=normalizeTenderRow(row,pncpId,{normalizeLayout})}catch{throw failure('item_normalization_or_privacy','Item invalido; coleta incompleta');}
+   const {item,reason,layoutNormalized}=normalized;
    if(!item)throw failure(reason,'Item invalido; coleta incompleta');
    if(seen.has(item.number))throw failure('duplicate_item_number','Item duplicado; coleta incompleta');
-   seen.add(item.number);records.push(item);
+   seen.add(item.number);records.push(item);if(layoutNormalized)layoutCount++;
   }
   if(expectedRows!==null&&records.length>expectedRows)throw failure('declared_total_exceeded','Total de itens excedido');
   if(page===pages){
    if(expectedRows!==null&&records.length!==expectedRows)throw failure('declared_total_mismatch','Total de itens divergente');
+   if(layoutCount)onLayoutNormalized(layoutCount);
    return records.sort((a,b)=>a.number-b.number);
   }
  }

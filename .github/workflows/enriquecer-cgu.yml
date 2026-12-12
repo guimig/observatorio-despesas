@@ -26,7 +26,7 @@ on:
         required: false
         type: choice
         default: '15'
-        options: ['5','10','15','30','36','50']
+        options: ['5','10','15','30','36','50','60']
       items:
         description: 'Empenhos para detalhar por lote'
         required: false
@@ -131,7 +131,7 @@ jobs:
           ENRICH_INTENSIVE: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery || inputs.intensive) && 'true' || 'false' }}
           ENRICH_PAYMENT_BACKLOG_PRIORITY: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && 'true' || 'false' }}
           ENRICH_LIQUIDATIONS: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && '40' || inputs.liquidations || '12' }}
-          ENRICH_PAYMENTS: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && '50' || inputs.payments || '15' }}
+          ENRICH_PAYMENTS: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && (vars.CGU_AUTO_PAYMENT_LIMIT == '50' && '50' || '60') || inputs.payments || '15' }}
           ENRICH_ITEMS: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && '20' || inputs.items || '7' }}
           ENRICH_HISTORY_ITEMS: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery || inputs.intensive) && '30' || '10' }}
           ENRICH_DIVERGENCE_CADENCE: ${{ (github.event_name != 'workflow_dispatch' || inputs.scheduled_recovery) && 'daily' || 'always' }}

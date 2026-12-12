@@ -86,7 +86,7 @@ jobs:
           ENRICH_INTENSIVE: 'true'
           ENRICH_PAYMENT_BACKLOG_PRIORITY: 'true'
           ENRICH_LIQUIDATIONS: '40'
-          ENRICH_PAYMENTS: '50'
+          ENRICH_PAYMENTS: '60'
           ENRICH_ITEMS: '20'
           ENRICH_HISTORY_ITEMS: '30'
         run: npm run enrich:plan
