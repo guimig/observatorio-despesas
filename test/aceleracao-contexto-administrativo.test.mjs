@@ -85,3 +85,27 @@ test('A06 pista de metadado só usa reserva ordinária quando não há alvo comp
  const a=run(new Map());assert.equal(a.plan.length,20);assert.equal(a.report.freshHintReserve,1);assert.equal(a.plan[2].id,hint.id);
  const b=run(new Map([[target.id,1]]));assert.equal(b.report.freshHintReserve,0);assert.equal(b.report.freshItemReserve,1);assert.equal(b.plan[2].id,target.id);
 });
+
+test('A06.3 conserva grupos, diferencia concorrencia e nao promove arestas',()=>{
+ const q='23349.000002/2026-02',raw='123/2026';
+ const docs=[d(1,{process:raw,partyRef:cnpj}),d(2,{process:p,partyRef:cnpj}),d(3,{process:q,partyRef:cnpj})];
+ const contracts=[c(8,{process:raw,supplierCnpj:cnpj}),c(9,{process:q+'X',supplierCnpj:cnpj})];
+ const notices=[{id:'n1',pncpId:purchase,source:'pncp',process:p},{id:'n2',pncpId:'10635424000186-1-000002/2026',source:'pncp',process:p}];
+ const months=[{unit:'158459',month:'2026-11',documents:docs,relations:[],itemsByDocument:Object.fromEntries(docs.map(x=>[x.id,[{seq:1,purchaseItem:'1',cents:100}]]))}];
+ const index=buildIntegratedIndex({months,contracts});
+ const prior=buildContractRelationRecovery(index,contracts);
+ const r=buildContractRelationRecovery(index,contracts,{notices});
+ const g=r.report.blockedItemInstruments.processDiagnostics;
+ assert.equal(g.otherFormatCorporate.notes,1);
+ assert.equal(g.otherFormatCorporate.itemsByReason.numeric_with_separators_raw_instrument_unique,1);
+ assert.equal(g.missingInstrumentProcess.notes,2);
+ assert.deepEqual(g.missingInstrumentProcess.byReason,{multiple:1,none:1});
+ assert.equal(g.missingInstrumentProcess.noticeMatches.itemsByReason.multiple_instrument_multiple_creditor_observed,1);
+ assert.equal(prior.report.blockedItemInstruments.processDiagnostics.missingInstrumentProcess.byReason.catalog_not_supplied,2);
+ assert.deepEqual(r.itemPriority,prior.itemPriority);
+ assert.deepEqual(r.contextPriority,prior.contextPriority);
+ assert.deepEqual(r.itemHintPriority,prior.itemHintPriority);
+ const serialized=JSON.stringify(g);
+ for(const secret of [p,q,raw,cnpj,id(1),purchase])assert.ok(!serialized.includes(secret));
+ assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
+});
