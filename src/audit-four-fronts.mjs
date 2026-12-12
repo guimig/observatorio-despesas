@@ -98,7 +98,7 @@ export function auditFourFronts({months,contracts,notices,atas,arpDetails,ataChe
  const index=buildIntegratedIndex({months,contracts,notices,atas,arpDetails,tender,cguContracts,totalMonths:months.length});
  const integration=summarizeIntegratedCoverage(index);
  const itemRelationRecovery=buildItemRelationRecovery(index);
- const contractRelationRecovery=buildContractRelationRecovery(index,contracts);
+ const contractRelationRecovery=buildContractRelationRecovery(index,contracts,{notices});
  const coverageByYear={};
  for(const m of auditBaseline(financial).months){
   const year=m.month.slice(0,4),c=coverageByYear[year]??={closedDays:0,completeDays:0,partialDays:0,missingDays:0};

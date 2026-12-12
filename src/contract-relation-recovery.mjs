@@ -26,20 +26,39 @@ export function localAdministrativeContext(doc){
   ['corporate','missing'].includes(creditor)&&(process!=='formatted'||creditor!=='corporate');
  return {process,creditor,eligible};
 }
+
+/** Forma sintatica somente: nunca normaliza, corrige ou revela o processo. */
+export function alternativeProcessShape(value){
+ const p=String(value??'').trim();
+ if(/^\d+$/.test(p))return p.length===15?'digits_15':'digits_other_length';
+ if(/^[0-9./ -]+$/.test(p)){
+  if(/^\d{15}$/.test(p.replace(/[./ -]/g,'')))return 'separated_15_digits';
+  return 'numeric_with_separators';
+ }
+ return /[a-zA-Z]/.test(p)?'alphanumeric':'other';
+}
+function distinctCount(rows){return new Set(rows.map(r=>r.id||r.pncpId)).size;}
+function cardinality(n){return n===0?'none':n===1?'unique':'multiple';}
+
 function gapCounts(){return {notes:0,items:0,byReason:{},itemsByReason:{}};}
 function markGap(report,reason,items){report.notes++;report.items+=items;inc(report.byReason,reason);report.itemsByReason[reason]=(report.itemsByReason[reason]||0)+items;}
 function sumCounts(o){return Object.values(o).reduce((a,b)=>a+b,0);}
 /** D1: triagem de NEs com itens explícitos, ainda sem instrumento qualificado.
  * Coincidência identifica somente alvo de consulta, nunca uma nova aresta. */
-export function planBlockedItemInstruments(index,contracts){
+export function planBlockedItemInstruments(index,contracts,{notices}={}){
  const byContext=new Map(),byShort=new Map(),priority=new Map(),byId=new Map();
  const allByProcess=new Map(),allByShort=new Map(),allByContext=new Map();
  const contextPriority=new Map(),hintPriority=new Map();
+ const noticesByProcess=new Map(),rawInstrumentProcesses=new Map(),instrumentsByPurchase=new Map();
+ if(Array.isArray(notices))for(const n of notices)if(n.source==='pncp'&&n.id&&PROC.test(n.process||''))append(noticesByProcess,n.process,n);
  const report={notes:0,items:0,byReason:{},itemsByReason:{},targets:0,byQueryStatus:{},
   localContextGaps:{...gapCounts(),requeryEligibleNotes:0,requeryEligibleItems:0},
-  catalogTargetGaps:{...gapCounts(),shortHints:gapCounts(),hintTargets:0}};
+  catalogTargetGaps:{...gapCounts(),shortHints:gapCounts(),hintTargets:0},
+  processDiagnostics:{otherFormatCorporate:gapCounts(),missingInstrumentProcess:{...gapCounts(),noticeCatalogAvailable:Array.isArray(notices),noticeMatches:gapCounts()}}};
  for(const c of contracts){
   if(c.source!=='pncp'||!c.id)continue;
+  if(!absent(c.process))append(rawInstrumentProcesses,c.process,c);
+  if(qualifiedPurchase(c))append(instrumentsByPurchase,c.procurementId,c);
   if(PROC.test(c.process||''))append(allByProcess,c.process,c);
   if(SHORT.test(c.number||''))append(allByShort,c.number,c);
   if(!PROC.test(c.process||'')||!CNPJ.test(c.supplierCnpj||''))continue;
@@ -63,6 +82,10 @@ export function planBlockedItemInstruments(index,contracts){
    mark('local_context_missing');
    const status=localAdministrativeContext(d);
    markGap(report.localContextGaps,status.process+'+'+status.creditor,items);
+   if(status.process==='other_format'&&status.creditor==='corporate'){
+    const exact=distinctCount(rawInstrumentProcesses.get(d.process)||[]);
+    markGap(report.processDiagnostics.otherFormatCorporate,alternativeProcessShape(d.process)+'_raw_instrument_'+cardinality(exact),items);
+   }
    if(status.eligible){
     contextPriority.set(entry.id,items);
     report.localContextGaps.requeryEligibleNotes++;report.localContextGaps.requeryEligibleItems+=items;
@@ -80,6 +103,18 @@ export function planBlockedItemInstruments(index,contracts){
     !sameProcess.length?'process_not_observed':
     sameProcess.some(c=>CNPJ.test(c.supplierCnpj||''))?'different_or_missing_supplier_for_process':'supplier_not_observed_for_process';
    markGap(report.catalogTargetGaps,gap,items);
+   if(gap==='process_not_observed'){
+    const diagnostic=report.processDiagnostics.missingInstrumentProcess;
+    const matches=noticesByProcess.get(d.process)||[];
+    const n=distinctCount(matches);
+    markGap(diagnostic,Array.isArray(notices)?cardinality(n):'catalog_not_supplied',items);
+    if(Array.isArray(notices)&&n){
+     const linked=matches.flatMap(x=>instrumentsByPurchase.get(x.pncpId)||[]);
+     const count=distinctCount(linked);
+     const creditor=linked.some(x=>x.supplierCnpj===d.partyRef);
+     markGap(diagnostic.noticeMatches,cardinality(n)+'_instrument_'+cardinality(count)+(count?(creditor?'_creditor_observed':'_creditor_not_observed'):''),items);
+    }
+   }
    // NE curta exata, instrumento unico, um campo coincidente e outro
    // realmente ausente. Pista de consulta, nao aresta ou atribuicao.
    const shortRows=allByShort.get(entry.id.slice(-12))||[];
@@ -105,6 +140,11 @@ export function planBlockedItemInstruments(index,contracts){
      sumCounts(gap.byReason)!==gap.notes||sumCounts(gap.itemsByReason)!==gap.items)
    throw Error('Administrative gap conservation failure');
  }
+ const {otherFormatCorporate:formats,missingInstrumentProcess:missing}=report.processDiagnostics;
+ const local=report.localContextGaps,catalog=report.catalogTargetGaps;
+ for(const [group,notes,items] of [[formats,local.byReason['other_format+corporate']||0,local.itemsByReason['other_format+corporate']||0],[missing,catalog.byReason.process_not_observed||0,catalog.itemsByReason.process_not_observed||0],[missing.noticeMatches,(missing.byReason.unique||0)+(missing.byReason.multiple||0),(missing.itemsByReason.unique||0)+(missing.itemsByReason.multiple||0)]]){
+  if(group.notes!==notes||group.items!==items||sumCounts(group.byReason)!==notes||sumCounts(group.itemsByReason)!==items)throw Error('Process diagnostic conservation failure');
+ }
  const hints=report.catalogTargetGaps.shortHints;
  if(hints.notes!==report.catalogTargetGaps.notes||hints.items!==report.catalogTargetGaps.items||
    sumCounts(hints.byReason)!==hints.notes||sumCounts(hints.itemsByReason)!==hints.items)
@@ -113,7 +153,7 @@ export function planBlockedItemInstruments(index,contracts){
     Object.values(report.itemsByReason).reduce((a,b)=>a+b,0)!==report.items)throw Error('Blocked item instrument coverage failure');
  return {priority,contextPriority,hintPriority,report};
 }
-export function buildContractRelationRecovery(index,contracts){
+export function buildContractRelationRecovery(index,contracts,options={}){
  const report={byKind:{},cgu:index.cguEvidence.diagnostics,priorityFormalContracts:0,priorityCguSignature:0};
  const priority=new Map(),contexts=new Set();
  for(const doc of index.docs.values())if(doc.phase===1&&inScopeNe(doc.id)&&index.owners.get(doc.id)?.length===1&&
@@ -138,7 +178,7 @@ export function buildContractRelationRecovery(index,contracts){
  report.priorityFormalContracts=priority.size;
  for(const b of Object.values(report.byKind))
   if(Object.values(b.queries).reduce((n,v)=>n+v,0)!==b.instruments)throw Error('Contract relation coverage failure');
- const itemTargets=planBlockedItemInstruments(index,contracts);
+ const itemTargets=planBlockedItemInstruments(index,contracts,options);
  report.blockedItemInstruments=itemTargets.report;
  return {priority,itemPriority:itemTargets.priority,contextPriority:itemTargets.contextPriority,itemHintPriority:itemTargets.hintPriority,report};
 }
