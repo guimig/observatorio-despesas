@@ -201,3 +201,50 @@ test('revisao textual sem texto novo usa cache, preserva primeira evidencia e pu
  assert.equal(planNarrativeReviews(first,{kind:'notice',now:next,state:{[narrativeKey('notice',old)]:'2026-11-26'}}).length,0);
  assert.equal(applyNarrativeReview(first,id,'Fornecimento de materiais de consumo',{kind:'notice',now:next,operational:true}).changed,true);
 });
+
+test('A06.2: reserva uma reconsulta de contexto antes de narrativas esgotarem orçamento CGU',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'observatorio-a062-budget-'));
+ try{
+  await mkdir(join(root,'data','months'),{recursive:true});
+  await mkdir(join(root,'data','procurement'),{recursive:true});
+  const contextId='158459264222026NE000321',narrativeId='158459264222026NE000322';
+  const contextDate='2026-11-01',narrativeDate='2026-11-02';
+  const contextDoc={id:contextId,date:contextDate,phase:1,cents:100,description:'Material administrativo'};
+  const narrativeDoc={id:narrativeId,date:narrativeDate,phase:1,cents:200};
+  const makePatch=(doc)=>({documents:[doc],links:[],
+   coverage:{date:doc.date,phase:1,complete:true,count:1,invalid:0}});
+  const month=mergeMonth(emptyMonth('2026-11'),'2026-11',
+   [makePatch(contextDoc),makePatch(narrativeDoc)],new Date('2026-11-03T12:00:00Z')).data;
+  month.itemsByDocument={[contextId]:[{seq:1,purchaseItem:'1',cents:100}]};
+  validateMonth(month);
+  await writeFile(join(root,'data','manifest.json'),JSON.stringify({
+   schema_version:1,unit:'158459',status:'dados_publicados',months:['2026-11']
+  }));
+  await writeFile(join(root,'data','months','2026-11.json'),JSON.stringify(month));
+  await writeFile(join(root,'data','procurement','contracts.json'),JSON.stringify(blankProcurement()));
+  let calls=0;const observed=[];
+  const budget={stopped:()=>calls>=1,snapshot:()=>({requests:calls,stopReason:calls>=1?'request_budget':null})};
+  const result=await refreshNarratives({
+   root,now:new Date('2026-12-12T12:00:00Z'),token:'synthetic',scope:'cgu',
+   commitmentDays:1,otherPhaseDays:1,classificationDays:8,budget,
+   collect:async(date,phase)=>{
+    observed.push(date+'/'+phase);calls++;
+    const iso=date.split('/').reverse().join('-');
+    if(iso!==contextDate)throw Error('Narrativa consumiu a primeira consulta');
+    return makePatch({...contextDoc,process:'23349.000001/2026-01',
+     beneficiary:{type:'pj',id:'12345678000190'}});
+   }
+  });
+  assert.deepEqual(observed,['01/11/2026/1']);
+  assert.equal(result.administrativeContext.reviewedDates,1);
+  assert.equal(result.administrativeContext.documentsRecovered,1);
+  assert.equal(result.reviewedCommitmentDates,0);
+  assert.equal(result.telemetry.stopReason,'request_budget');
+  const after=JSON.parse(await readFile(join(root,'data','months','2026-11.json')));
+  assert.equal(after.documents.find(d=>d.id===contextId).process,'23349.000001/2026-01');
+  assert.equal(after.documents.find(d=>d.id===contextId).partyRef,'12345678000190');
+  assert.equal(after.documents.length,2);
+  assert.equal(after.documents.find(d=>d.id===narrativeId).description,undefined);
+  assert.doesNotThrow(()=>validateMonth(after));
+ }finally{await rm(root,{recursive:true,force:true});}
+});
