@@ -100,3 +100,57 @@ Relatório existente de contract-relation-recovery passa a separar contexto loca
 Para campos locais, aproveitar uma data já selecionada ou substituir uma vaga geral do lote existente de reconsulta classificatória (8 no workflow recuperar-descricoes), preservando reservas ND/densidade e pelo menos uma vaga geral. Hash por documento/contexto e 30 dias após tentativa integral, cooldown de falha existente, proprietários únicos sem observação conflitante e dia nominalmente completo. Conferir listagem integral, ausência de omissão, identidade, data, fase, valor exatamente igual e ausência de conflito de processo/credor. Preencher só processo ausente, formato de dígitos equivalente quando a fonte fornece formato oficial, e CNPJ ausente diretamente observado. Nunca inferir por outra nota, contrato ou coincidência; não converter CPF mascarado em CNPJ. Nome não importado (entrada vazia quando ainda não existe no catálogo de beneficiários). Cobertura, itens, valores, identidades e relações preservados. Gravação atômica existente, checkpoint de contexto após persistência. Sem novo arquivo canônico, dependência, workflow, frequência ou ampliação de lote. CI deve medir decomposição e plano real; recuperação empírica exige execução e comparação de revisões.
 
 Checkpoint de implementação: branch feat/aceleracao-contexto-administrativo, base 01a85ba7. Seis testes adicionais; CI e homologação empírica pendentes no momento do commit. Reversão por revert, sem apagar dados observados já validados. Próximo: conferir CI, registrar contagens reais das novas categorias e da reserva, comparar execução existente de descrições e empenhos; acompanhar primeiro lote CGU de 60 e piloto CSV.
+
+## Checkpoint empirico A06.2 — 12/12/2026
+
+Fonte: PR #384 integrado no merge dfe74b12; CI 49004140299 (1212/1212 Node) e CI main 49004297933 aprovadas; recuperacao 49004297987 (PNCP job 150728100570 e CGU job 150728100719) concluida; comparacao do catalogo contratual entre dfe74b12, c56f41b5 e 810f89d7. As contagens abaixo sao extraidas de logs e comparacoes efetivas, nao estimadas.
+
+### Decomposicao R6 no acervo
+
+915 NEs possuem 2.171 itens explicitos: 1.001 itens qualificados, 1.169 sem instrumento qualificado e um item com identidade de NE ambigua/ausente. Os 1.169 bloqueados distribuem-se em 533 NEs: sem alvo administrativo 321 NEs/797 itens; contexto local insuficiente 105/192; alvo unico sujeito a consulta 55/97; concorrentes 20/20; compra ausente/fora do escopo 32/63. Os 26 alvos unicos se distribuem entre 13 nunca consultados e 13 indisponiveis. Zero instrumentos confirmados por esta classificacao.
+
+| Lacuna de contexto local | NEs | Itens | Tratamento |
+| --- | ---: | ---: | --- |
+| Processo em outro formato e CNPJ | 45 | 114 | Nao converter em processo formatado sem observacao oficial |
+| Processo formatado e pessoa fisica mascarada | 40 | 40 | Nao converter CPF em CNPJ |
+| Processo em digitos e CNPJ | 15 | 31 | Confirmar equivalencia na propria nota |
+| Outro formato e pessoa fisica mascarada | 2 | 2 | Sem enriquecimento por CNPJ |
+| Processo ausente e pessoa fisica mascarada | 1 | 1 | Sem enriquecimento por CNPJ |
+| Processo ausente e CNPJ | 2 | 4 | Consulta direta sujeita aos gates |
+| Total | 105 | 192 | 17 NEs/35 itens elegiveis a reconsulta |
+
+| Sem alvo administrativo no catalogo PNCP | NEs | Itens |
+| --- | ---: | ---: |
+| Processo local nao observado no catalogo de instrumentos | 209 | 485 |
+| Credor ausente ou divergente para processo observado | 65 | 183 |
+| Numero do substitutivo ausente ou diferente | 47 | 129 |
+| Total | 321 | 797 |
+
+Pistas por NE curta nos 797 itens: 185 NEs/442 itens com instrumentos concorrentes, 80/191 com contexto incompativel e 56/164 sem referencia curta observada. Zero pistas parciais que atendam ao gate de reserva. Processo nao observado significa apenas ausencia de correspondencia no catalogo coletado; nao prova ausencia juridica ou irregularidade.
+
+Dry-run canonico A06.2: 10 datas, 17 NEs, 35 itens elegiveis; uma data, cinco NEs e 14 itens selecionados para reconsulta, substituindo uma vaga geral das oito datas classificatorias; preservadas quatro reservas ND e duas de densidade. Selecao nao equivale a recuperacao.
+
+### Resultado observado da execucao 49004297987
+
+- PNCP: 20 instrumentos selecionados, 14 consultas completas e 6 indisponiveis; 14 linhas de NE curta, todas com PI, nenhuma referencia integral explicita da UG 158459. O confronto com documentos locais encontrou 11 correspondencias por numero e oito contextos candidatos com numero, credor, data, processo e valor compativeis. Nenhum foi promovido a vinculo.
+- Comparacao por identidade no arquivo de contratos entre dfe74b12 e c56f41b5: 4.774 registros preservados, 27 para 35 linhas de contexto (+8), zero linha de contexto perdida, zero referencia integral adicionada ou perdida, status completo de 137 para 145 (+8), indisponivel de 263 para 267 (+4), 12 registros contratuais alterados. A main 810f89d7 preservava as 35 linhas e 4.774 registros. Esta comparacao nao equivale a auditoria contabil ou a validacao de novas arestas financeiras.
+- CGU: cinco datas de NE consultadas para narrativa, nenhuma data de documentos financeiros e nenhuma data classificatoria concluida, uma falha registrada. Telemetria: 120 requisicoes HTTP, todas com resposta 200, duracao 181624 ms, parada request_budget. Apesar da selecao planejada, a A06.2 efetivamente revisou zero datas e recuperou zero documentos, processos ou credores; zero conflitos administrativos observados. Os 120 HTTP200 demonstram resposta, nao completude ou sucesso administrativo. Job aprovado nao comprova ganho da etapa.
+- A comparacao B5 do job CGU aprovou tres arquivos modificados, preservando os 964 documentos e 683 pares financeiros da fatia analisada e sete referencias relacionadas, sem perda detectada. Isso nao demonstra preservacao de todos os indicadores de todo o acervo.
+- CI main 49004297933 e Pages 49004297975 aprovadas no merge; Pages conferiu os arquivos servidos daquela revisao. Os commits de dados posteriores nao sao automaticamente homologados pela implantacao anterior. O job publicar da execucao 49004297987 foi skipped por nao ser disparo manual.
+
+### Gargalo PNCP: 2084 para 2288
+
+Nas duas rodadas 49002277539 e 49002895256, 19 novos catalogos trouxeram 300 novos itens, 96 novas consultas completas de resultados e aumento liquido de 204 pendencias (2084 para 2315, depois 2288). Houve 70+71 tentativas HTTP de catalogos e resultados, incluindo um retry recuperado, sem stopReason. O crescimento de estoque se explica aritmeticamente pela entrada de novas demandas potencialmente consultaveis superior ao trabalho concluido: +300 -96 = +204. A equivalencia numerica nao prova mapeamento um-para-um entre item e consulta, nem que HTTP204 represente resultado positivo. Comparacao canonica anterior ja comprovou zero itens, catalogos, sequencias de resultado ou descricoes preexistentes perdidos. Sem justificativa para ampliar cotas antes de medir novas rodadas e ritmo de descoberta.
+
+### A01/A02/A03/A04 e atualidade da fonte
+
+- A01: sem execucao payment-pilot identificada na amostra das 200 execucoes recentes consultadas do repositorio. Dry-run anterior de 4.721 pagamentos e 245 datas e apenas plano. Nenhum CSV real confrontado. Nao executar dispatch adicional por conector que nao o oferece.
+- A02: checkpoint anterior da pagina de origem dos dados do Portal da Transparencia declara Tesouro Gerencial - Despesas Diarias atualizado ate 30/11/2026, carga ate 01/12 e previsao 02/12. Declaracao publica da fonte nao confirma disponibilidade de particionamento recente pela API nem dados completos da UG. Estado canonico CGU segue unknown/http_405. Datas 26 a 30/11 sao candidatas, nao cobertura homologada.
+- A03: arquitetura hibrida continua dependente de amostras reais e confronto de grupos e campos; nao importar por suposicao.
+- A04: planejamento com limite automatico de 60 pagamentos confirmado na CI anterior; nao identificada execucao efetiva do lote 60 apos integracao nas rodadas recentes. Permanecem seis janelas e demais limites. Nao extrapolar produtividade do lote de 50.
+
+### Correcao focal de prioridade A06.2 neste PR
+
+Constatado gargalo real: as narrativas consumiram todo o limite compartilhado de 120 HTTP antes da etapa classificatoria, anulando a oportunidade da unica data administrativa prevista. O codigo passa a tentar exatamente uma data administrativa ja selecionada pelo plano antes das narrativas; as demais datas classificatorias seguem na sua ordem apos narrativas. Mantidos planejamento de oito datas, controles de identidade/valor/fase, limites existentes, cooldown, privacidade, ausencia de novos workflows, jobs, quotas e frequencias. Teste sintetico de esgotamento de orcamento foi adicionado para verificar precedencia e conservacao. A CI e a proxima execucao ordinaria ainda precisam comprovar ausencia de regressao e efeito operacional; a mudanca nao garante recuperacao. Em caso de regressao, revert do PR sem apagar evidencias ja observadas.
+
+Proximo: comparar logs CGU da proxima execucao ordinaria, exigir ao menos uma data administrativa revisada antes de declarar A06.2 operacional, medir campos recuperados versus conflitos e verificar diffs canonicos sem perdas; seguir com as pistas de processo em formato alternativo e ausencia de catalogo sem inferir vinculos. Nao aumentar orcamento, frequencia ou recursos externos e nao disparar sondagens manuais desnecessarias.
