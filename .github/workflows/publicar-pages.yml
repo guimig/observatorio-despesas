@@ -24,7 +24,7 @@ on:
     branches: [main]
   # Consolidar os checkpoints da main; pushes do GITHUB_TOKEN nao disparam on:push.
   schedule:
-    - cron: '53 0,2,4,6,8,10,12,14,16,18,20,22 * * *'
+    - cron: '53 11,23 * * *'
 
 permissions:
   contents: read

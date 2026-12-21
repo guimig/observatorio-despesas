@@ -2,14 +2,6 @@ name: Auditar atribuicao documental
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'data/months/**'
-      - 'data/procurement/**'
-      - 'src/audit-attribution.mjs'
-      - 'src/arp-coverage-audit.mjs'
-      - '.github/workflows/auditar-atribuicao.yml'
 
 permissions:
   contents: read

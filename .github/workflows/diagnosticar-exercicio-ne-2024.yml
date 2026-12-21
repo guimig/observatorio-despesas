@@ -1,11 +1,6 @@
 name: Confrontar exercicio NE 2024 por favorecido CGU
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'src/diagnose-cgu-2024-beneficiary-year.mjs'
-      - '.github/workflows/diagnosticar-exercicio-ne-2024.yml'
 
 permissions:
   contents: read

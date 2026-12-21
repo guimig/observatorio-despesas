@@ -1,11 +1,6 @@
 name: Sondar dados oficiais PNCP e acesso Contratos.gov - somente leitura
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'src/probe-official-data.mjs'
-      - '.github/workflows/sondar-dados-oficiais.yml'
 permissions:
   contents: read
 jobs:

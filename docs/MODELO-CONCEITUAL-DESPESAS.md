@@ -97,7 +97,7 @@ Um **contrato formal** de Araquari pode não constar da janela CGU disponível, 
 
 ## Inspeção autenticada do esquema CGU (etapa experimental somente leitura)
 
-Criados `src/inspect-cgu-siafi.mjs` e `.github/workflows/diagnosticar-cgu-siafi.yml`. Selecionam uma amostra local de NE com item, NS com múltiplos vínculos confirmados e documentos OB/DF para consultar a **API CGU de despesas com `secrets.CGU_API_KEY`**, somente no runner do GitHub Actions. A saída contém **somente nomes/tipos de campos e contagens agregadas**; não publica identificadores, valores, documentos brutos nem resultados pessoais. A inspeção deve determinar se o esquema disponibiliza semântica suficiente para estorno/anulação/reversão e qual vínculo é retornado por `documentos-relacionados`. **Nenhuma classificação de cancelamento é adicionada aos JSONs antes dessa verificação.**
+Criado `src/inspect-cgu-siafi.mjs` (o workflow `diagnosticar-cgu-siafi.yml` foi aposentado; o script segue disponível para execução local com chave em ambiente seguro). Seleciona uma amostra local de NE com item, NS com múltiplos vínculos confirmados e documentos OB/DF para consultar a **API CGU de despesas com `secrets.CGU_API_KEY`**, somente no runner do GitHub Actions. A saída contém **somente nomes/tipos de campos e contagens agregadas**; não publica identificadores, valores, documentos brutos nem resultados pessoais. A inspeção deve determinar se o esquema disponibiliza semântica suficiente para estorno/anulação/reversão e qual vínculo é retornado por `documentos-relacionados`. **Nenhuma classificação de cancelamento é adicionada aos JSONs antes dessa verificação.**
 
 
 ## Incremento: vínculos de liquidações com empenhos (CGU)

@@ -6,11 +6,6 @@ on:
         description: 'Incluir metadados legados Contratos.gov e STA (sem consulta de dados)'
         type: boolean
         default: false
-  push:
-    branches: [main]
-    paths:
-      - 'src/probe-official-apis.mjs'
-      - '.github/workflows/sondar-fontes-oficiais.yml'
 permissions:
   contents: read
 jobs:
