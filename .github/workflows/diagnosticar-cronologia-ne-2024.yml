@@ -1,11 +1,6 @@
 name: Diagnosticar cronologia oficial de NE 2024 pela CGU
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'src/diagnose-cgu-2024-chronology.mjs'
-      - '.github/workflows/diagnosticar-cronologia-ne-2024.yml'
 
 permissions:
   contents: read

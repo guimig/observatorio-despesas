@@ -13,18 +13,6 @@ on:
         default: false
   schedule:
     - cron: '49 * * * *'
-  # Fallback quando o cron do proprio monitor atrasa. Apenas rotinas agendadas,
-  # nunca os disparos do watchdog (evita ciclos de workflow_run).
-  workflow_run:
-    workflows: ['Publicar Observatorio - GitHub Pages', 'Recuperar historico CGU - Observatorio']
-    types: [completed]
-    branches: [main]
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/monitorar-agenda.yml'
-      - 'src/watchdog-agenda.mjs'
-      - 'src/enrichment-agenda.mjs'
 permissions:
   contents: read
   actions: write
@@ -33,11 +21,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   monitorar:
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.event == 'schedule' &&
-        github.event.workflow_run.head_repository.full_name == github.repository))
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
@@ -52,7 +36,7 @@ jobs:
         env:
           WATCHDOG_SCOPE: ${{ inputs.scope || 'all' }}
           GH_TOKEN: ${{ github.token }}
-          WATCHDOG_DRY_RUN: ${{ (github.event_name == 'push' || inputs.dry_run) && 'true' || 'false' }}
+          WATCHDOG_DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
         run: |
           set -o pipefail
           node src/watchdog-agenda.mjs | tee -a "$GITHUB_STEP_SUMMARY"
