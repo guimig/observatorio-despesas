@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {buildIntegratedIndex} from '../assets/integrated-trajectory.js';
-import {buildContractRelationRecovery,localAdministrativeContext} from '../src/contract-relation-recovery.mjs';
+import {buildContractRelationRecovery,localAdministrativeContext,alternativeProcessShape,processComparisonKey} from '../src/contract-relation-recovery.mjs';
 import {planClassificationReview,applyAdministrativeContextPatch,administrativeContextKey} from '../src/cgu-classification-review.mjs';
 import {planCommitmentChecks} from '../src/collect-pncp-commitments.mjs';
 import {emptyMonth,mergeMonth,validateMonth} from '../src/store.mjs';
@@ -130,5 +130,47 @@ test('A06.4 compara sintaxe e referencias oficiais sem promover prioridades ou a
  assert.deepEqual(r.itemHintPriority,prior.itemHintPriority);
  assert.equal(docs[0].process,raw);
  for(const secret of [raw,formatted,q,cnpj,missing,purchase,id(1)])assert.ok(!JSON.stringify(g).includes(secret));
+ assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
+});
+
+test('A06.4 distingue 15 de 17 digitos sem completar ou perder zeros',()=>{
+ const canonical='03349.000001/2026-01',raw='03349-000001-2026-01',short='03349-0001-2026-01',invalidYear='03349-000001-1999-01';
+ assert.equal(alternativeProcessShape(short),'separated_15_digits');
+ assert.equal(alternativeProcessShape(raw),'separated_17_digits');
+ assert.equal(alternativeProcessShape('123/2026'),'numeric_with_separators');
+ assert.equal(processComparisonKey(canonical),'03349000001202601');
+ assert.equal(processComparisonKey(raw),processComparisonKey(canonical));
+ assert.equal(processComparisonKey(short),null);
+ assert.equal(processComparisonKey(invalidYear),null);
+ assert.equal(processComparisonKey('03349-000001-2026-0X'),null);
+ assert.notEqual(processComparisonKey('33349-000001-2026-01'),processComparisonKey(raw));
+ const docs=[d(1,{process:short,partyRef:cnpj}),d(2,{process:invalidYear,partyRef:cnpj})];
+ const contracts=[c(8,{process:canonical,supplierCnpj:cnpj})];
+ const months=[{unit:'158459',month:'2026-11',documents:docs,relations:[],itemsByDocument:Object.fromEntries(docs.map(x=>[x.id,[{seq:1,purchaseItem:'1',cents:100}]]))}];
+ const index=buildIntegratedIndex({months,contracts});
+ const r=buildContractRelationRecovery(index,contracts,{notices:[]}),g=r.report.blockedItemInstruments.processDiagnostics;
+ assert.equal(g.otherFormatCorporate.notes,2);
+ assert.equal(g.syntacticComparison.notes,2);
+ assert.equal(g.syntacticComparison.items,2);
+ assert.deepEqual(g.syntacticComparison.itemsByReason,{invalid_digit_length:1,invalid_year_structure:1});
+ assert.equal(r.contextPriority.size,0);assert.equal(r.itemPriority.size,0);assert.equal(r.itemHintPriority.size,0);
+ assert.deepEqual(docs.map(x=>x.process),[short,invalidYear]);
+ for(const secret of [canonical,raw,short,invalidYear,cnpj,id(1),purchase])assert.ok(!JSON.stringify(g).includes(secret));
+ assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
+});
+
+test('A06.4 concorrencia sintatica nao promove alvos, inclusive com credor observado',()=>{
+ const raw='03349-000001-2026-01',canonical='03349.000001/2026-01';
+ const doc=d(1,{process:raw,partyRef:cnpj});
+ const contracts=[c(8,{process:canonical,supplierCnpj:cnpj}),c(9,{process:raw,supplierCnpj:'98765432000100'})];
+ const notices=[{id:'n1',pncpId:purchase,source:'pncp',process:canonical},{id:'n2',pncpId:'10635424000186-1-000002/2026',source:'pncp',process:raw}];
+ const months=[{unit:'158459',month:'2026-11',documents:[doc],relations:[],itemsByDocument:{[doc.id]:[{seq:1,purchaseItem:'1',cents:100}]}}];
+ const index=buildIntegratedIndex({months,contracts});
+ const r=buildContractRelationRecovery(index,contracts,{notices}),g=r.report.blockedItemInstruments.processDiagnostics;
+ assert.equal(g.syntacticComparison.itemsByReason.notice_multiple_instrument_multiple_creditor_observed,1);
+ assert.equal(g.otherFormatCorporate.itemsByReason.separated_17_digits_raw_instrument_unique,1);
+ assert.equal(r.contextPriority.size,0);assert.equal(r.itemPriority.size,0);assert.equal(r.itemHintPriority.size,0);
+ assert.equal(doc.process,raw);
+ for(const secret of [raw,canonical,cnpj,'98765432000100',id(1),purchase])assert.ok(!JSON.stringify(g).includes(secret));
  assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
 });

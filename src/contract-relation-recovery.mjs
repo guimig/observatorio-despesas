@@ -32,7 +32,9 @@ export function alternativeProcessShape(value){
  const p=String(value??'').trim();
  if(/^\d+$/.test(p))return p.length===15?'digits_15':'digits_other_length';
  if(/^[0-9./ -]+$/.test(p)){
-  if(/^\d{15}$/.test(p.replace(/[./ -]/g,'')))return 'separated_15_digits';
+  const digits=p.replace(/[./ -]/g,'');
+  if(/^\d{15}$/.test(digits))return 'separated_15_digits';
+  if(/^\d{17}$/.test(digits))return 'separated_17_digits';
   return 'numeric_with_separators';
  }
  return /[a-zA-Z]/.test(p)?'alphanumeric':'other';
@@ -41,7 +43,7 @@ export function alternativeProcessShape(value){
 export function processComparisonKey(value){
  if(typeof value!=='string'||!/^[0-9./ -]+$/.test(value))return null;
  const digits=value.replace(/[./ -]/g,'');
- return /^\d{11}20\d{4}$/.test(digits)?digits:null;
+ return /^\d{5}\d{6}20\d{2}\d{2}$/.test(digits)?digits:null;
 }
 function distinctCount(rows){return new Set(rows.map(r=>r.id||r.pncpId)).size;}
 function cardinality(n){return n===0?'none':n===1?'unique':'multiple';}
@@ -96,12 +98,13 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
    markGap(report.localContextGaps,status.process+'+'+status.creditor,items);
    if(status.process==='other_format'&&status.creditor==='corporate'){
     const exact=distinctCount(rawInstrumentProcesses.get(d.process)||[]);
-    if(alternativeProcessShape(d.process)==='separated_15_digits'){
+    const shape=alternativeProcessShape(d.process);
+    if(shape==='separated_15_digits'||shape==='separated_17_digits'){
      const k=processComparisonKey(d.process),ns=k?syntacticNotices.get(k)||[]:[],cs=k?syntacticInstruments.get(k)||[]:[];
-     const reason=!k?'invalid_year_structure': 'notice_'+(Array.isArray(notices)?cardinality(distinctCount(ns)):'not_supplied')+'_instrument_'+cardinality(distinctCount(cs))+(cs.length?(cs.some(c=>c.supplierCnpj===d.partyRef)?'_creditor_observed':'_creditor_not_observed'):'');
+     const reason=shape==='separated_15_digits'?'invalid_digit_length':!k?'invalid_year_structure': 'notice_'+(Array.isArray(notices)?cardinality(distinctCount(ns)):'not_supplied')+'_instrument_'+cardinality(distinctCount(cs))+(cs.length?(cs.some(c=>c.supplierCnpj===d.partyRef)?'_creditor_observed':'_creditor_not_observed'):'');
      markGap(report.processDiagnostics.syntacticComparison,reason,items);
     }
-    markGap(report.processDiagnostics.otherFormatCorporate,alternativeProcessShape(d.process)+'_raw_instrument_'+cardinality(exact),items);
+    markGap(report.processDiagnostics.otherFormatCorporate,shape+'_raw_instrument_'+cardinality(exact),items);
    }
    if(status.eligible){
     contextPriority.set(entry.id,items);
@@ -171,7 +174,7 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
   if(group.notes!==notes||group.items!==items||sumCounts(group.byReason)!==notes||sumCounts(group.itemsByReason)!==items)throw Error('Process diagnostic conservation failure');
  }
  const syn=report.processDiagnostics.syntacticComparison,official=report.processDiagnostics.officialReferences;
- const shapeKeys=Object.keys(formats.byReason).filter(k=>k.startsWith('separated_15_digits_'));
+ const shapeKeys=Object.keys(formats.byReason).filter(k=>k.startsWith('separated_15_digits_')||k.startsWith('separated_17_digits_'));
  for(const [group,notes,items] of [[syn,shapeKeys.reduce((n,k)=>n+formats.byReason[k],0),shapeKeys.reduce((n,k)=>n+formats.itemsByReason[k],0)],[official,missing.noticeMatches.byReason.unique_instrument_none||0,missing.noticeMatches.itemsByReason.unique_instrument_none||0]]){
   if(group.notes!==notes||group.items!==items||sumCounts(group.byReason)!==notes||sumCounts(group.itemsByReason)!==items)throw Error('Focal diagnostic conservation failure');
  }
