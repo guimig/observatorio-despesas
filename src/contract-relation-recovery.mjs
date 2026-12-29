@@ -3,6 +3,8 @@
 import {classifyPncpInstrument,isFormalContract} from '../assets/instrument-types.js';
 import {inScopeNe,inScopePurchaseId} from './collection-scope.mjs';
 import {itemReferenceContext} from '../assets/integrated-trajectory.js';
+import {ataUrl} from './pncp-atas.mjs';
+import {planAtas} from './collect-pncp-atas.mjs';
 const inc=(o,k)=>{o[k]=(o[k]||0)+1;};
 const counts=()=>({instruments:0,queries:{},formats:{},withExplicitFullRef:0,withLocalFullRef:0,
  withContextCandidate:0,withLocalProcessCreditor:0,withCguSignatureTarget:0});
@@ -53,13 +55,14 @@ function markGap(report,reason,items){report.notes++;report.items+=items;inc(rep
 function sumCounts(o){return Object.values(o).reduce((a,b)=>a+b,0);}
 /** D1: triagem de NEs com itens explícitos, ainda sem instrumento qualificado.
  * Coincidência identifica somente alvo de consulta, nunca uma nova aresta. */
-export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDetails}={}){
+export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDetails,ataChecks,now=new Date()}={}){
  const byContext=new Map(),byShort=new Map(),priority=new Map(),byId=new Map();
  const allByProcess=new Map(),allByShort=new Map(),allByContext=new Map();
  const contextPriority=new Map(),hintPriority=new Map();
  const noticesByProcess=new Map(),rawInstrumentProcesses=new Map(),instrumentsByPurchase=new Map();
  if(Array.isArray(notices))for(const n of notices)if(n.source==='pncp'&&n.id&&PROC.test(n.process||''))append(noticesByProcess,n.process,n);
  const knownInstrumentIds=new Set(contracts.map(c=>c.pncpId));
+ const checkedPurchases=new Set((ataChecks||[]).map(c=>c.procurementId));
  const atasByPurchase=new Map(),detailsByAta=new Map(),syntacticNotices=new Map(),syntacticInstruments=new Map();
  for(const a of atas||[])append(atasByPurchase,a.procurementId,a);
  for(const d of arpDetails||[])append(detailsByAta,d.ataId,d);
@@ -67,7 +70,7 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
  const report={notes:0,items:0,byReason:{},itemsByReason:{},targets:0,byQueryStatus:{},
   localContextGaps:{...gapCounts(),requeryEligibleNotes:0,requeryEligibleItems:0},
   catalogTargetGaps:{...gapCounts(),shortHints:gapCounts(),hintTargets:0},
-  processDiagnostics:{syntacticComparison:gapCounts(),officialReferences:gapCounts(),otherFormatCorporate:gapCounts(),missingInstrumentProcess:{...gapCounts(),noticeCatalogAvailable:Array.isArray(notices),noticeMatches:gapCounts()}}};
+  processDiagnostics:{syntacticComparison:gapCounts(),syntacticCompetition:gapCounts(),officialReferences:gapCounts(),missingAtaCoverage:gapCounts(),otherFormatCorporate:gapCounts(),missingInstrumentProcess:{...gapCounts(),noticeCatalogAvailable:Array.isArray(notices),noticeMatches:gapCounts()}}};
  for(const c of contracts){
   if(c.source!=='pncp'||!c.id)continue;
   if(!absent(c.process))append(rawInstrumentProcesses,c.process,c);
@@ -103,6 +106,13 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
      const k=processComparisonKey(d.process),ns=k?syntacticNotices.get(k)||[]:[],cs=k?syntacticInstruments.get(k)||[]:[];
      const reason=shape==='separated_15_digits'?'invalid_digit_length':!k?'invalid_year_structure': 'notice_'+(Array.isArray(notices)?cardinality(distinctCount(ns)):'not_supplied')+'_instrument_'+cardinality(distinctCount(cs))+(cs.length?(cs.some(c=>c.supplierCnpj===d.partyRef)?'_creditor_observed':'_creditor_not_observed'):'');
      markGap(report.processDiagnostics.syntacticComparison,reason,items);
+     if(distinctCount(cs)>1){
+      const creditor=cs.filter(c=>c.supplierCnpj===d.partyRef);
+      const short=creditor.filter(c=>classifyPncpInstrument(c)==='commitment_substitute'&&c.number===entry.id.slice(-12));
+      const full=creditor.filter(c=>(c.commitmentRefs||[]).includes(entry.id));
+      const scope=creditor.filter(qualifiedPurchase);
+      markGap(report.processDiagnostics.syntacticCompetition,'creditor_'+cardinality(distinctCount(creditor))+'_short_'+cardinality(distinctCount(short))+'_full_'+cardinality(distinctCount(full))+'_purchase_'+cardinality(distinctCount(scope)),items);
+     }
     }
     markGap(report.processDiagnostics.otherFormatCorporate,shape+'_raw_instrument_'+cardinality(exact),items);
    }
@@ -139,6 +149,13 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
       const eligible=[...refs].filter(id=>/^(10635424000186|10635424000348)-2-\d{6}\/20\d{2}$/.test(id)&&Number(id.slice(-4))>=2024&&!knownInstrumentIds.has(id));
       const reason=!Array.isArray(atas)?'ata_catalog_not_supplied':!a.length?'no_ata_observed':!Array.isArray(arpDetails)?'detail_catalog_not_supplied':!ds.length?'no_detail_observed':!refs.size?'no_explicit_reference':eligible.length?'missing_eligible_'+cardinality(eligible.length):'known_or_outside_scope';
       markGap(report.processDiagnostics.officialReferences,reason,items);
+      if(reason==='no_ata_observed'){
+       const notice=matches[0];
+       let supported=false;
+       try{ataUrl(notice.pncpId);supported=inScopePurchaseId(notice.pncpId);}catch{}
+       const coverage=!supported?'outside_ata_route':notice.srp===false?'non_srp':notice.srp!==true?'srp_not_observed':!Array.isArray(ataChecks)?'checks_not_supplied':!checkedPurchases.has(notice.pncpId)?'srp_unchecked':planAtas([notice],ataChecks,now,1).length?'srp_checked_no_ata_due':'srp_checked_no_ata_recent';
+       markGap(report.processDiagnostics.missingAtaCoverage,coverage,items);
+      }
      }
      markGap(diagnostic.noticeMatches,cardinality(n)+'_instrument_'+cardinality(count)+(count?(creditor?'_creditor_observed':'_creditor_not_observed'):''),items);
     }
@@ -177,6 +194,11 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
  const shapeKeys=Object.keys(formats.byReason).filter(k=>k.startsWith('separated_15_digits_')||k.startsWith('separated_17_digits_'));
  for(const [group,notes,items] of [[syn,shapeKeys.reduce((n,k)=>n+formats.byReason[k],0),shapeKeys.reduce((n,k)=>n+formats.itemsByReason[k],0)],[official,missing.noticeMatches.byReason.unique_instrument_none||0,missing.noticeMatches.itemsByReason.unique_instrument_none||0]]){
   if(group.notes!==notes||group.items!==items||sumCounts(group.byReason)!==notes||sumCounts(group.itemsByReason)!==items)throw Error('Focal diagnostic conservation failure');
+ }
+ const competition=report.processDiagnostics.syntacticCompetition,ataCoverage=report.processDiagnostics.missingAtaCoverage;
+ const competitionKeys=Object.keys(syn.byReason).filter(k=>k.includes('_instrument_multiple_'));
+ for(const [group,notes,items] of [[competition,competitionKeys.reduce((n,k)=>n+syn.byReason[k],0),competitionKeys.reduce((n,k)=>n+syn.itemsByReason[k],0)],[ataCoverage,official.byReason.no_ata_observed||0,official.itemsByReason.no_ata_observed||0]]){
+  if(group.notes!==notes||group.items!==items||sumCounts(group.byReason)!==notes||sumCounts(group.itemsByReason)!==items)throw Error('A06.5/A06.6 conservation failure');
  }
  const hints=report.catalogTargetGaps.shortHints;
  if(hints.notes!==report.catalogTargetGaps.notes||hints.items!==report.catalogTargetGaps.items||

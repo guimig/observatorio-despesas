@@ -169,8 +169,45 @@ test('A06.4 concorrencia sintatica nao promove alvos, inclusive com credor obser
  const r=buildContractRelationRecovery(index,contracts,{notices}),g=r.report.blockedItemInstruments.processDiagnostics;
  assert.equal(g.syntacticComparison.itemsByReason.notice_multiple_instrument_multiple_creditor_observed,1);
  assert.equal(g.otherFormatCorporate.itemsByReason.separated_17_digits_raw_instrument_unique,1);
+ assert.equal(g.syntacticCompetition.itemsByReason.creditor_unique_short_none_full_none_purchase_unique,1);
  assert.equal(r.contextPriority.size,0);assert.equal(r.itemPriority.size,0);assert.equal(r.itemHintPriority.size,0);
  assert.equal(doc.process,raw);
  for(const secret of [raw,canonical,cnpj,'98765432000100',id(1),purchase])assert.ok(!JSON.stringify(g).includes(secret));
  assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
+});
+
+test('A06.5 separa cobertura SRP de ausencia de ata sem criar prioridades',()=>{
+ const doc=d(1,{process:p,partyRef:cnpj});
+ const months=[{unit:'158459',month:'2026-11',documents:[doc],relations:[],itemsByDocument:{[doc.id]:[{seq:1,purchaseItem:'1',cents:100}]}}];
+ const index=buildIntegratedIndex({months,contracts:[]});
+ const run=(srp,checks,pncpId=purchase)=>{
+  const notices=[{id:'n1',pncpId,source:'pncp',process:p,srp}];
+  const r=buildContractRelationRecovery(index,[],{notices,atas:[],arpDetails:[],ataChecks:checks,now});
+  assert.equal(r.itemPriority.size,0);assert.equal(r.contextPriority.size,0);assert.equal(r.itemHintPriority.size,0);
+  const g=r.report.blockedItemInstruments.processDiagnostics;
+  assert.equal(g.missingAtaCoverage.notes,1);assert.equal(g.missingAtaCoverage.items,1);
+  assert.equal(g.officialReferences.itemsByReason.no_ata_observed,1);
+  assert.ok(!JSON.stringify(g).includes(pncpId));
+  return Object.keys(g.missingAtaCoverage.byReason)[0];
+ };
+ assert.equal(run(false,[]),'non_srp');
+ assert.equal(run(undefined,[]),'srp_not_observed');
+ assert.equal(run(true,undefined),'checks_not_supplied');
+ assert.equal(run(true,[]),'srp_unchecked');
+ assert.equal(run(true,[{procurementId:purchase,checkedAt:'2026-12-11'}]),'srp_checked_no_ata_recent');
+ assert.equal(run(true,[{procurementId:purchase,checkedAt:'2026-11-01'}]),'srp_checked_no_ata_due');
+ assert.equal(run(true,[],'10635424000348-1-000001/2026'),'outside_ata_route');
+});
+
+test('A06.6 conta concorrentes por credor e NE curta sem desempate nem nova aresta',()=>{
+ const raw='03349-000001-2026-01',canonical='03349.000001/2026-01';
+ const doc=d(1,{process:raw,partyRef:cnpj});
+ const contracts=[c(1,{process:canonical,supplierCnpj:cnpj}),c(8,{process:canonical,supplierCnpj:cnpj})];
+ const months=[{unit:'158459',month:'2026-11',documents:[doc],relations:[],itemsByDocument:{[doc.id]:[{seq:1,purchaseItem:'1',cents:100}]}}];
+ const index=buildIntegratedIndex({months,contracts});
+ const r=buildContractRelationRecovery(index,contracts,{notices:[]}),g=r.report.blockedItemInstruments.processDiagnostics;
+ assert.equal(g.syntacticCompetition.itemsByReason.creditor_multiple_short_unique_full_none_purchase_multiple,1);
+ assert.equal(r.itemPriority.size,0);assert.equal(r.contextPriority.size,0);assert.equal(r.itemHintPriority.size,0);
+ assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
+ for(const secret of [raw,canonical,cnpj,purchase,id(1)])assert.ok(!JSON.stringify(g).includes(secret));
 });
