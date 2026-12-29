@@ -163,3 +163,16 @@ test('R59.4: limite de combinacoes nao se confunde com candidato ou rejeicao da 
  assert.equal(state[pncpAttemptKey('catalog',id)],'2026-12-05');
  assert.ok(!JSON.stringify([warnings,r.catalogFailureReasons]).includes(id));
 });
+
+test('A07 resultados focais distinguem vazio, erro e adiamento sem expor chaves',async()=>{
+ const {tenderResultTarget}=await import('../src/item-relation-recovery.mjs');
+ const items=[item(id,1),item(id,2),item(id,3),item(other,1)];
+ const data=catalog({pncpId:id,checkedAt:'2026-12-05',items:items.slice(0,3)},
+  {pncpId:other,checkedAt:'2026-12-05',items:[items[3]]});
+ const r=await collectTenderEvidence(data,[],{clock,warn:()=>{},planResults:()=>items,
+  getFocalResultTargets:()=>new Set(items.slice(0,3).map(i=>tenderResultTarget(i.pncpId,i.number))),
+  fetchResults:async i=>{if(i.number===2)throw new HttpFailure(429);return [];}});
+ assert.deepEqual(r.focalResultOutcome,{selected:3,successWithRows:0,successEmpty:1,failed:1,deferred:1});
+ assert.equal(r.resultSuccess,1);assert.equal(r.resultFailed,1);
+ assert.ok(!JSON.stringify(r.focalResultOutcome).includes(id));
+});
