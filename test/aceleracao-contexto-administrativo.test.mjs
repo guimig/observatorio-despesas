@@ -170,6 +170,7 @@ test('A06.4 concorrencia sintatica nao promove alvos, inclusive com credor obser
  assert.equal(g.syntacticComparison.itemsByReason.notice_multiple_instrument_multiple_creditor_observed,1);
  assert.equal(g.otherFormatCorporate.itemsByReason.separated_17_digits_raw_instrument_unique,1);
  assert.equal(g.syntacticCompetition.itemsByReason.creditor_unique_short_none_full_none_purchase_unique,1);
+ assert.equal(g.syntacticUniqueCreditor.itemsByReason.purchase_qualified_commitment_substitute_no_refs_observed,1);
  assert.equal(r.contextPriority.size,0);assert.equal(r.itemPriority.size,0);assert.equal(r.itemHintPriority.size,0);
  assert.equal(doc.process,raw);
  for(const secret of [raw,canonical,cnpj,'98765432000100',id(1),purchase])assert.ok(!JSON.stringify(g).includes(secret));
@@ -210,4 +211,20 @@ test('A06.6 conta concorrentes por credor e NE curta sem desempate nem nova ares
  assert.equal(r.itemPriority.size,0);assert.equal(r.contextPriority.size,0);assert.equal(r.itemHintPriority.size,0);
  assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
  for(const secret of [raw,canonical,cnpj,purchase,id(1)])assert.ok(!JSON.stringify(g).includes(secret));
+});
+
+test('A06.7 itens nao SRP conservam estados observados sem inferir instrumento',()=>{
+ const doc=d(1,{process:p,partyRef:cnpj});
+ const months=[{unit:'158459',month:'2026-11',documents:[doc],relations:[],itemsByDocument:{[doc.id]:Array.from({length:5},(_,n)=>({seq:n+1,purchaseItem:String(n+1),cents:20}))}}];
+ const notices=[{id:'n1',pncpId:purchase,source:'pncp',process:p,srp:false}];
+ const tender={procedures:[{pncpId:purchase,items:[{number:1},{number:2,results:[]},{number:3,results:[{supplierCnpj:cnpj}]},{number:4,results:[{supplierCnpj:'98765432000100'}]}]}]};
+ const index=buildIntegratedIndex({months,contracts:[],notices,tender});
+ const run=t=>buildContractRelationRecovery(index,[],{notices,atas:[],arpDetails:[],tender:t,now});
+ const r=run(tender),g=r.report.blockedItemInstruments.processDiagnostics.nonSrpItemCoverage;
+ assert.deepEqual(g,{items:5,byReason:{results_not_collected:1,results_checked_empty:1,creditor_observed:1,other_corporate_observed:1,item_not_observed:1}});
+ assert.equal(run(undefined).report.blockedItemInstruments.processDiagnostics.nonSrpItemCoverage.byReason.catalog_not_supplied,5);
+ assert.equal(run({procedures:[]}).report.blockedItemInstruments.processDiagnostics.nonSrpItemCoverage.byReason.catalog_not_observed,5);
+ assert.equal(r.itemPriority.size+r.contextPriority.size+r.itemHintPriority.size,0);
+ assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
+ for(const secret of [cnpj,p,purchase,id(1)])assert.ok(!JSON.stringify(g).includes(secret));
 });

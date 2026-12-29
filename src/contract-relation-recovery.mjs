@@ -52,10 +52,22 @@ function cardinality(n){return n===0?'none':n===1?'unique':'multiple';}
 
 function gapCounts(){return {notes:0,items:0,byReason:{},itemsByReason:{}};}
 function markGap(report,reason,items){report.notes++;report.items+=items;inc(report.byReason,reason);report.itemsByReason[reason]=(report.itemsByReason[reason]||0)+items;}
+function nonSrpItemReason(tender,purchase,item,creditor){
+ if(!Array.isArray(tender?.procedures))return 'catalog_not_supplied';
+ const rows=tender.procedures.filter(p=>p.pncpId===purchase);
+ if(rows.length!==1)return rows.length?'competing_catalogs':'catalog_not_observed';
+ const matches=(rows[0].items||[]).filter(i=>Number(i.number)===Number(item.purchaseItem));
+ if(matches.length!==1)return matches.length?'competing_items':'item_not_observed';
+ const results=matches[0].results;
+ if(!Array.isArray(results))return 'results_not_collected';
+ if(!results.length)return 'results_checked_empty';
+ if(results.some(r=>r.supplierCnpj===creditor))return 'creditor_observed';
+ return results.some(r=>CNPJ.test(r.supplierCnpj||''))?'other_corporate_observed':'corporate_not_observed';
+}
 function sumCounts(o){return Object.values(o).reduce((a,b)=>a+b,0);}
 /** D1: triagem de NEs com itens explícitos, ainda sem instrumento qualificado.
  * Coincidência identifica somente alvo de consulta, nunca uma nova aresta. */
-export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDetails,ataChecks,now=new Date()}={}){
+export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDetails,ataChecks,tender,now=new Date()}={}){
  const byContext=new Map(),byShort=new Map(),priority=new Map(),byId=new Map();
  const allByProcess=new Map(),allByShort=new Map(),allByContext=new Map();
  const contextPriority=new Map(),hintPriority=new Map();
@@ -70,7 +82,7 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
  const report={notes:0,items:0,byReason:{},itemsByReason:{},targets:0,byQueryStatus:{},
   localContextGaps:{...gapCounts(),requeryEligibleNotes:0,requeryEligibleItems:0},
   catalogTargetGaps:{...gapCounts(),shortHints:gapCounts(),hintTargets:0},
-  processDiagnostics:{syntacticComparison:gapCounts(),syntacticCompetition:gapCounts(),officialReferences:gapCounts(),missingAtaCoverage:gapCounts(),otherFormatCorporate:gapCounts(),missingInstrumentProcess:{...gapCounts(),noticeCatalogAvailable:Array.isArray(notices),noticeMatches:gapCounts()}}};
+  processDiagnostics:{syntacticComparison:gapCounts(),syntacticCompetition:gapCounts(),officialReferences:gapCounts(),missingAtaCoverage:gapCounts(),nonSrpItemCoverage:{items:0,byReason:{}},syntacticUniqueCreditor:gapCounts(),otherFormatCorporate:gapCounts(),missingInstrumentProcess:{...gapCounts(),noticeCatalogAvailable:Array.isArray(notices),noticeMatches:gapCounts()}}};
  for(const c of contracts){
   if(c.source!=='pncp'||!c.id)continue;
   if(!absent(c.process))append(rawInstrumentProcesses,c.process,c);
@@ -87,7 +99,7 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
  }
  for(const entry of index.entries){
   if(!inScopeNe(entry.id))continue;
-  const items=(entry.items||[]).filter(explicitItem).length;
+  const explicitItems=(entry.items||[]).filter(explicitItem),items=explicitItems.length;
   if(!items||itemReferenceContext(index,entry).status!=='no_qualified_instrument')continue;
   report.notes++;report.items+=items;
   const mark=reason=>{
@@ -112,6 +124,11 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
       const full=creditor.filter(c=>(c.commitmentRefs||[]).includes(entry.id));
       const scope=creditor.filter(qualifiedPurchase);
       markGap(report.processDiagnostics.syntacticCompetition,'creditor_'+cardinality(distinctCount(creditor))+'_short_'+cardinality(distinctCount(short))+'_full_'+cardinality(distinctCount(full))+'_purchase_'+cardinality(distinctCount(scope)),items);
+     if(distinctCount(creditor)===1&&!short.length&&!full.length){
+      const c=creditor[0],kind=classifyPncpInstrument(c);
+      const reference=creditor.some(c=>(c.commitmentRefs||[]).length)?'other_refs_observed':'no_refs_observed';
+      markGap(report.processDiagnostics.syntacticUniqueCreditor,(scope.length?'purchase_qualified':'purchase_not_qualified')+'_'+kind+'_'+reference,items);
+     }
      }
     }
     markGap(report.processDiagnostics.otherFormatCorporate,shape+'_raw_instrument_'+cardinality(exact),items);
@@ -155,6 +172,10 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
        try{ataUrl(notice.pncpId);supported=inScopePurchaseId(notice.pncpId);}catch{}
        const coverage=!supported?'outside_ata_route':notice.srp===false?'non_srp':notice.srp!==true?'srp_not_observed':!Array.isArray(ataChecks)?'checks_not_supplied':!checkedPurchases.has(notice.pncpId)?'srp_unchecked':planAtas([notice],ataChecks,now,1).length?'srp_checked_no_ata_due':'srp_checked_no_ata_recent';
        markGap(report.processDiagnostics.missingAtaCoverage,coverage,items);
+       if(coverage==='non_srp')for(const item of explicitItems){
+        const group=report.processDiagnostics.nonSrpItemCoverage;
+        group.items++;inc(group.byReason,nonSrpItemReason(tender,notice.pncpId,item,d.partyRef));
+       }
       }
      }
      markGap(diagnostic.noticeMatches,cardinality(n)+'_instrument_'+cardinality(count)+(count?(creditor?'_creditor_observed':'_creditor_not_observed'):''),items);
@@ -200,6 +221,10 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
  for(const [group,notes,items] of [[competition,competitionKeys.reduce((n,k)=>n+syn.byReason[k],0),competitionKeys.reduce((n,k)=>n+syn.itemsByReason[k],0)],[ataCoverage,official.byReason.no_ata_observed||0,official.itemsByReason.no_ata_observed||0]]){
   if(group.notes!==notes||group.items!==items||sumCounts(group.byReason)!==notes||sumCounts(group.itemsByReason)!==items)throw Error('A06.5/A06.6 conservation failure');
  }
+ const focal=report.processDiagnostics.nonSrpItemCoverage,unique=report.processDiagnostics.syntacticUniqueCreditor;
+ const uniqueKeys=Object.keys(competition.byReason).filter(k=>k.startsWith('creditor_unique_short_none_full_none_'));
+ if(focal.items!==(ataCoverage.itemsByReason.non_srp||0)||sumCounts(focal.byReason)!==focal.items||
+    unique.notes!==uniqueKeys.reduce((n,k)=>n+competition.byReason[k],0)||unique.items!==uniqueKeys.reduce((n,k)=>n+competition.itemsByReason[k],0)||sumCounts(unique.byReason)!==unique.notes||sumCounts(unique.itemsByReason)!==unique.items)throw Error('A06.7/A06.8 conservation failure');
  const hints=report.catalogTargetGaps.shortHints;
  if(hints.notes!==report.catalogTargetGaps.notes||hints.items!==report.catalogTargetGaps.items||
    sumCounts(hints.byReason)!==hints.notes||sumCounts(hints.itemsByReason)!==hints.items)

@@ -33,6 +33,20 @@ async function readMonths(root){
   return months;
 }
 const brDate=date=>date.slice(8,10)+'/'+date.slice(5,7)+'/'+date.slice(0,4);
+// Taxonomia fechada: nunca propaga mensagem, identificador ou data de erro.
+function failureReason(error,fallback){
+ if(error?.code==='CGU_BUDGET_STOP')return 'budget_stop';
+ if([401,403,404,429].includes(error?.status))return 'http_'+error.status;
+ if(Number.isInteger(error?.status)&&error.status>=500&&error.status<=599)return 'http_5xx';
+ if(Number.isInteger(error?.status)&&error.status>=100&&error.status<=599)return 'http_other';
+ return fallback;
+}
+function coverageFailure(coverage){
+ if(coverage.invalid!==0)return 'invalid_values';
+ if(coverage.reason==='pagina_repetida')return 'repeated_page';
+ if(coverage.reason==='limite_paginas')return 'page_limit';
+ return 'incomplete_coverage';
+}
 export async function refreshNarratives({
   root=process.cwd(),now=new Date(),token=process.env.CGU_API_KEY||'',
   noticeDetail=fetchNoticeDetail,contractDetail=async id=>
@@ -59,7 +73,8 @@ export async function refreshNarratives({
   const report={notices:noticePlan.length,contracts:contractPlan.length,
     commitmentDates:commitmentPlan.length,otherDocumentDates:otherPlan.length,
     reviewedNotices:0,reviewedContracts:0,
-    reviewedCommitmentDates:0,reviewedOtherDocumentDates:0,failures:0};
+    reviewedCommitmentDates:0,reviewedOtherDocumentDates:0,failures:0,failureReasons:{}};
+  const fail=(stage,reason)=>{report.failures++;const k=stage+'_'+reason;report.failureReasons[k]=(report.failureReasons[k]||0)+1;};
   if(classificationDays)Object.assign(report,{classificationSelection,classificationDates:classificationPlan.length,reviewedClassificationDates:0,classifiedDocuments:0,classificationSkipped:0,ndRecovered:0,ndConflicts:0,classificationFailedAttempts:0,classificationUnmatchedDates:0,administrativeContext:{reviewedDates:0,failedDates:0,targeted:0,matched:0,conflicts:0,processRecovered:0,creditorRecovered:0,documentsRecovered:0,eligibleAfter:0}});
   if(dryRun)return report;
   let nextNotices=notices,nextContracts=contracts;
@@ -71,7 +86,7 @@ export async function refreshNarratives({
         {kind:'notice',now,operational:Boolean(statePath)});
       nextNotices=result.data;report.reviewedNotices++;
       state[narrativeKey('notice',nextNotices.notices.find(n=>n.id===item.id))]=today;
-    }catch{report.failures++;}
+    }catch(e){fail('notice',failureReason(e,'source_or_validation_exception'));}
   }
   for(const item of contractPlan){
     try{
@@ -81,7 +96,7 @@ export async function refreshNarratives({
         {kind:'contract',now,operational:Boolean(statePath)});
       nextContracts=result.data;report.reviewedContracts++;
       state[narrativeKey('contract',nextContracts.contracts.find(n=>n.id===item.id))]=today;
-    }catch{report.failures++;}
+    }catch(e){fail('contract',failureReason(e,'source_or_validation_exception'));}
   }
   if(nextNotices && JSON.stringify(nextNotices)!==JSON.stringify(notices)){
     validateNotices(nextNotices);
@@ -95,12 +110,15 @@ export async function refreshNarratives({
   // reconsultas narrativas extensas consumirem o limite HTTP compartilhado.
   // Mantem as oito datas planejadas, o mesmo teto e todos os gates existentes.
   const reviewClassification=async item=>{
+  let stage='collection_exception';
   try{
     const patch=await collect(brDate(item.date),item.phase,{token,maxPages:30,deferLiquidationValues:true,...(budget?{budget}:{})});
+    stage='classification_exception';
     const path=join(root,'data','months',item.date.slice(0,7)+'.json');
     const month=validateMonth(JSON.parse(await readFile(path,'utf8')));
     const context=item.contextReview?applyAdministrativeContextPatch(month,patch,{now,targets:contextPriority}):null;
     const outcome=applyClassificationPatch(context?.data||month,patch,{now,state:statePath?state:undefined});
+    stage='persistence_exception';
     if(context?.changed||outcome.changed)await atomicJson(path,outcome.data);
     if(context){
       Object.assign(state,context.checkpoints);
@@ -117,7 +135,7 @@ export async function refreshNarratives({
     if(outcome.skipped>0){state[key]=currentDateInBrazil(now);report.classificationUnmatchedDates++;}
     else delete state[key];
   }catch(e){
-    report.failures++;
+    fail('classification',failureReason(e,stage));
     if(item.contextReview)report.administrativeContext.failedDates++;
     // Não penalizar adiamento por orçamento/restrição global.
     if(e?.code!=='CGU_BUDGET_STOP'&&!budget?.stopped()){
@@ -130,33 +148,38 @@ export async function refreshNarratives({
   if(contextReview&&!budget?.stopped())await reviewClassification(contextReview);
   for(const date of commitmentPlan){
     if(budget?.stopped())break;
+    let failureStage='collection_exception';
     try{
       const patch=await collect(brDate(date),1,{token,maxPages:30,maxImpactPages:8,...(budget?{budget}:{})});
       if(patch.coverage.complete!==true||patch.coverage.invalid!==0){
-        report.failures++;continue;
+        fail('commitment',coverageFailure(patch.coverage));continue;
       }
+      failureStage='persistence_exception';
       for(const doc of patch.documents)doc.descriptionCheckedAt=now.toISOString().slice(0,10);
       await persistWindow(root,[patch],now);
       report.reviewedCommitmentDates++;
-    }catch{report.failures++;}
+    }catch(e){fail('commitment',failureReason(e,failureStage));}
   }
   for(const item of otherPlan){
     if(budget?.stopped())break;
+    let failureStage='collection_exception';
     try{
       const patch=await collect(brDate(item.date),item.phase,{token,maxPages:30,maxImpactPages:8,...(budget?{budget}:{})});
       if(patch.coverage.complete!==true||patch.coverage.invalid!==0){
-        report.failures++;continue;
+        fail('financial',coverageFailure(patch.coverage));continue;
       }
+      failureStage='persistence_exception';
       for(const doc of patch.documents)doc.descriptionCheckedAt=now.toISOString().slice(0,10);
       await persistWindow(root,[patch],now);
       report.reviewedOtherDocumentDates++;
-    }catch{report.failures++;}
+    }catch(e){fail('financial',failureReason(e,failureStage));}
   }
   for(const item of classificationPlan){
     if(item===contextReview)continue;
     if(budget?.stopped())break;
     await reviewClassification(item);
   }
+  if(Object.values(report.failureReasons).reduce((n,v)=>n+v,0)!==report.failures)throw Error('Narrative failure conservation failure');
   await validatePublishedData(root);
   await saveOperationalState(statePath,state,{now});
   if(budget)report.telemetry=budget.snapshot();

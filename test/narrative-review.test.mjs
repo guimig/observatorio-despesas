@@ -248,3 +248,27 @@ test('A06.2: reserva uma reconsulta de contexto antes de narrativas esgotarem or
   assert.doesNotThrow(()=>validateMonth(after));
  }finally{await rm(root,{recursive:true,force:true});}
 });
+
+test('A06.2 conserva falhas e distingue pagina repetida, valores invalidos e parada sem expor dados',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'observatorio-a062-failures-'));
+ try{
+  await mkdir(join(root,'data','months'),{recursive:true});
+  const patches=[18,19,20].map(n=>({documents:[{id:'158459000012026NE0000'+n,date:'2026-11-'+n,phase:1,cents:100}],links:[],
+   coverage:{date:'2026-11-'+n,phase:1,complete:true,count:1,invalid:0}}));
+  const month=mergeMonth(emptyMonth('2026-11'),'2026-11',patches,now).data;
+  await writeFile(join(root,'data','manifest.json'),JSON.stringify({schema_version:1,unit:'158459',status:'dados_publicados',months:['2026-11']}));
+  const path=join(root,'data','months','2026-11.json'),before=JSON.stringify(month);
+  await writeFile(path,before);
+  const report=await refreshNarratives({root,now,token:'synthetic',scope:'cgu',commitmentDays:3,
+   collect:async date=>{
+    if(date.startsWith('20'))return {...patches[2],coverage:{...patches[2].coverage,complete:false,reason:'pagina_repetida'}};
+    if(date.startsWith('19'))return {...patches[1],coverage:{...patches[1].coverage,invalid:1}};
+    throw Object.assign(Error('private@example.com'),{code:'CGU_BUDGET_STOP'});
+   }});
+  assert.equal(report.failures,3);
+  assert.deepEqual(report.failureReasons,{commitment_repeated_page:1,commitment_invalid_values:1,commitment_budget_stop:1});
+  assert.equal(report.reviewedCommitmentDates,0);
+  assert.equal(await readFile(path,'utf8'),before);
+  assert.ok(!JSON.stringify(report).includes('private@example.com'));
+ }finally{await rm(root,{recursive:true,force:true});}
+});
