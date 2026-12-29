@@ -48,35 +48,41 @@ export function applyNarrativeReview(catalog,id,raw,{kind,now=new Date(),operati
   return {changed:JSON.stringify(next)!==previous,data:next};
 }
 
-/** Datas com NE presente e ainda sem descrição publicável, sem armazenar fila extra. */
-export function planCommitmentNarratives(months,{now=new Date(),batch=2}={}){
-  if(!Array.isArray(months)||!Number.isSafeInteger(batch)||batch<1||batch>7)
-    throw Error('Plano de descrições CGU inválido');
-  const days=new Set();
-  for(const month of months){
-    for(const doc of month.documents||[]){
-      if(doc.phase===1&&!doc.description&&reviewDue(doc.descriptionCheckedAt,now))
-        days.add(doc.date);
-    }
-  }
-  return [...days].sort().reverse().slice(0,batch);
-}
-
-/** Seleciona dias/fases CGU com documentos financeiros sem descricao segura. */
-export function planOtherDocumentNarratives(months,{now=new Date(),batch=1}={}){
- if(!Array.isArray(months)||!Number.isSafeInteger(batch)||batch<1||batch>5)
-   throw Error('Plano de documentos financeiros invalido');
- const keys=new Set();
- for(const month of months){
-   for(const doc of month.documents||[]){
-     if([2,3].includes(doc.phase)&&!doc.description&&reviewDue(doc.descriptionCheckedAt,now))
-       keys.add(doc.date+'/'+doc.phase);
-   }
+// A06.2.3: checkpoints descartaveis, apenas hash e data. Nao marcam
+// consulta canonica nem comprovam ausencia. Intervalo curto e reversivel.
+export const narrativeDayKey=(date,phase)=>stateKey(['cgu-narrative-day-v1',date,phase]);
+export const narrativeDetailKey=doc=>stateKey(['cgu-narrative-detail-v1',doc.id,doc.date,doc.phase,doc.cents]);
+export const NARRATIVE_RETRY_DAYS=7;
+const cooling=(state,key,now)=>!reviewDue(effectiveDay(undefined,state[key],now),now,NARRATIVE_RETRY_DAYS);
+export function planCguNarrativeWork(months,{now=new Date(),batch=2,phases=[1],state={},owners=narrativeOwnerCounts(months),allowDetail=false}={}){
+ if(!Array.isArray(months)||!Number.isSafeInteger(batch)||batch<1||batch>(phases.length===1&&phases[0]===1?7:5))
+  throw Error('Plano narrativo CGU invalido');
+ const days=new Map();let ambiguous=0,amountUnavailable=0;
+ for(const month of months)for(const doc of month.documents||[]){
+  if(!phases.includes(doc.phase)||doc.description||!reviewDue(doc.descriptionCheckedAt,now))continue;
+  if(owners.get(doc.id)!==1){ambiguous++;continue;}
+  if(!Number.isSafeInteger(doc.cents)){amountUnavailable++;continue;}
+  const key=doc.date+'/'+doc.phase;
+  if(!days.has(key))days.set(key,[]);
+  days.get(key).push(doc);
  }
- return [...keys].sort().reverse().slice(0,batch).map(value=>{
-   const [date,phase]=value.split('/');
-   return {date,phase:Number(phase)};
- });
+ const ordered=[...days.keys()].sort().reverse(),eligible=[],deferred=[];
+ for(const key of ordered){
+  const [date,phase]=key.split('/');
+  (cooling(state,narrativeDayKey(date,Number(phase)),now)?deferred:eligible).push(key);
+ }
+ // No maximo um detalhe por grupo; ocupa uma vaga da mesma fila, nunca
+ // abre outro lote. Somente NE/NS/OB/DF do proprio exercicio e proprietario unico.
+ const direct=allowDetail?deferred.flatMap(key=>days.get(key).slice().sort((a,b)=>a.id.localeCompare(b.id)))
+  .filter(d=>({NE:1,NS:2,OB:3,DF:3}[d.id.slice(15,17)]===d.phase)&&d.id.slice(11,15)===d.date.slice(0,4)&&!cooling(state,narrativeDetailKey(d),now)).slice(0,1):[];
+ const dates=eligible.slice(0,batch-direct.length).map(key=>{const [date,phase]=key.split('/');return {date,phase:Number(phase)};});
+ return {dates,details:direct,report:{eligibleDates:eligible.length,coolingDates:deferred.length,ambiguous,amountUnavailable,selectedDates:dates.length,selectedDetails:direct.length}};
+}
+export function planCommitmentNarratives(months,{now=new Date(),batch=2,state={}}={}){
+ return planCguNarrativeWork(months,{now,batch,state}).dates.map(x=>x.date);
+}
+export function planOtherDocumentNarratives(months,{now=new Date(),batch=1,state={}}={}){
+ return planCguNarrativeWork(months,{now,batch,state,phases:[2,3]}).dates;
 }
 
 /** A06.2: revisao exclusivamente textual. A cobertura da resposta e um gate
@@ -86,6 +92,31 @@ export function narrativeOwnerCounts(months){
  for(const month of months)for(const doc of month.documents||[])
   counts.set(doc.id,(counts.get(doc.id)||0)+1);
  return counts;
+}
+function narrativeMatch(doc,row){
+ if(!row)return 'notObserved';
+ if(!Number.isSafeInteger(doc.cents)||row.cents!==doc.cents)return 'amountConflict';
+ const party=row.beneficiary;
+ if((row.process&&doc.process&&row.process!==doc.process)||
+    (party?.type==='pj'&&(doc.cpfMasked||(doc.partyRef&&party.id!==doc.partyRef)))||
+    (party?.type==='pf'&&(doc.partyRef||(doc.cpfMasked&&party.id!==doc.cpfMasked))))return 'contextConflict';
+ return 'matched';
+}
+/** Detalhe oficial individual previamente normalizado. Nunca declara
+ * cobertura de uma listagem nem aplica valores/impactos de outra fonte. */
+export function applyIndividualNarrative(month,row,{target,now=new Date(),owners}={}){
+ validateMonth(month);
+ const doc=month.documents.find(d=>d.id===target?.id);
+ if(!doc||owners?.get(doc.id)!==1||doc.date!==target.date||doc.phase!==target.phase||
+    !row||row.id!==doc.id||row.date!==doc.date||row.phase!==doc.phase||
+    doc.description||!reviewDue(doc.descriptionCheckedAt,now))return {changed:false,data:month,status:'identity_unverified'};
+ const status=narrativeMatch(doc,row);
+ if(status!=='matched')return {changed:false,data:month,status};
+ const next=structuredClone(month),d=next.documents.find(d=>d.id===doc.id),text=publicNarrativeText(row.description);
+ if(text)d.description=text;
+ d.descriptionCheckedAt=now.toISOString().slice(0,10);next.updated_at=now.toISOString();
+ validateMonth(next);
+ return {changed:true,data:next,status:text?'recovered':'checked_without_text'};
 }
 export function applyDocumentNarrativePatch(month,patch,{date,phase,now=new Date(),owners}={}){
  validateMonth(month);
@@ -116,15 +147,8 @@ export function applyDocumentNarrativePatch(month,patch,{date,phase,now=new Date
   if(doc.date!==date||doc.phase!==phase||doc.description||!reviewDue(doc.descriptionCheckedAt,now))continue;
   stats.targeted++;
   if(owners.get(doc.id)!==1){stats.ambiguousOwner++;continue;}
-  const row=incoming.get(doc.id);
-  if(!row){stats.notObserved++;continue;}
-  if(!Number.isSafeInteger(doc.cents)||row.cents!==doc.cents){stats.amountConflict++;continue;}
-  const party=row.beneficiary;
-  if((row.process&&doc.process&&row.process!==doc.process)||
-     (party?.type==='pj'&&(doc.cpfMasked||(doc.partyRef&&party.id!==doc.partyRef)))||
-     (party?.type==='pf'&&(doc.partyRef||(doc.cpfMasked&&party.id!==doc.cpfMasked)))){
-    stats.contextConflict++;continue;
-  }
+  const row=incoming.get(doc.id),status=narrativeMatch(doc,row);
+  if(status!=='matched'){stats[status]++;continue;}
   stats.matched++;
   const text=publicNarrativeText(row.description);
   if(text){doc.description=text;stats.recovered++;}

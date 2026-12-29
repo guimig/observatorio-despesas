@@ -10,12 +10,13 @@ import {requestPublicJSON} from './procurement.mjs';
 import {createCguBudget} from './cgu-budget.mjs';
 import {currentDateInBrazil} from './backfill.mjs';
 import {collectDayPhase} from './cgu.mjs';
+import {fetchCguDocumentDetail,normalizeOriginalDetail,normalizeRelatedFinancialDetail} from './recover-cgu-originals.mjs';
 import {planClassificationReview,applyClassificationPatch,classificationAttemptKey,applyAdministrativeContextPatch} from './cgu-classification-review.mjs';
 import {buildIntegratedIndex} from '../assets/integrated-trajectory.js';
 import {buildContractRelationRecovery} from './contract-relation-recovery.mjs';
 import {readCguContractEvidence} from './cgu-contract-evidence.mjs';
 import {validateMonth,validatePublishedData} from './store.mjs';
-import {planNarrativeReviews,applyNarrativeReview,planCommitmentNarratives,planOtherDocumentNarratives,narrativeKey,narrativeOwnerCounts,applyDocumentNarrativePatch} from './narrative-review.mjs';
+import {planNarrativeReviews,applyNarrativeReview,planCguNarrativeWork,narrativeKey,narrativeOwnerCounts,applyDocumentNarrativePatch,narrativeDayKey,narrativeDetailKey,applyIndividualNarrative} from './narrative-review.mjs';
 import {readOperationalState,saveOperationalState} from './operational-state.mjs';
 
 async function atomicJson(path,object){
@@ -54,7 +55,7 @@ export async function refreshNarratives({
   root=process.cwd(),now=new Date(),token=process.env.CGU_API_KEY||'',
   noticeDetail=fetchNoticeDetail,contractDetail=async id=>
     requestPublicJSON(contractDetailUrl(id)),
-  collect=collectDayPhase,batch=5,commitmentDays=2,otherPhaseDays=1,classificationDays=0,dryRun=false,scope='all',budget,statePath
+  collect=collectDayPhase,documentDetail=fetchCguDocumentDetail,batch=5,commitmentDays=2,otherPhaseDays=1,classificationDays=0,dryRun=false,scope='all',budget,statePath
 }={}){
   if(!['all','cgu','pncp'].includes(scope))throw Error('Escopo narrativo invalido');
   const state=await readOperationalState(statePath,{now}),today=now.toISOString().slice(0,10);
@@ -62,8 +63,11 @@ export async function refreshNarratives({
   const months=scope==='pncp'?[]:await readMonths(root);
   const noticePlan=notices?planNarrativeReviews(notices,{kind:'notice',now,batch,state}):[];
   const contractPlan=contracts?planNarrativeReviews(contracts,{kind:'contract',now,batch,state}):[];
-  const commitmentPlan=token&&scope!=='pncp'?planCommitmentNarratives(months,{now,batch:commitmentDays}):[];
-  const otherPlan=token&&scope!=='pncp'?planOtherDocumentNarratives(months,{now,batch:otherPhaseDays}):[];
+  const owners=narrativeOwnerCounts(months),enabled=token&&scope!=='pncp';
+  const noWork={dates:[],details:[],report:null};
+  const commitmentWork=enabled?planCguNarrativeWork(months,{now,batch:commitmentDays,state,owners,allowDetail:Boolean(statePath&&budget)}):noWork;
+  const financialWork=enabled?planCguNarrativeWork(months,{now,batch:otherPhaseDays,state,owners,phases:[2,3],allowDetail:Boolean(statePath&&budget)}):noWork;
+  const commitmentPlan=commitmentWork.dates.map(x=>x.date),otherPlan=financialWork.dates;
   let contextPriority=new Map(),classificationSelection=null;
   if(token&&scope!=='pncp'&&classificationDays>=4){
     const catalog=contracts||await readProcurement(root);
@@ -76,12 +80,12 @@ export async function refreshNarratives({
   const report={notices:noticePlan.length,contracts:contractPlan.length,
     commitmentDates:commitmentPlan.length,otherDocumentDates:otherPlan.length,
     reviewedNotices:0,reviewedContracts:0,
-    reviewedCommitmentDates:0,reviewedOtherDocumentDates:0,failures:0,failureReasons:{}};
+    reviewedCommitmentDates:0,reviewedOtherDocumentDates:0,reviewedIndividualDocuments:0,failures:0,failureReasons:{},
+    narrativePlanning:{commitment:commitmentWork.report,financial:financialWork.report}};
   const fail=(stage,reason)=>{report.failures++;const k=stage+'_'+reason;report.failureReasons[k]=(report.failureReasons[k]||0)+1;};
   if(classificationDays)Object.assign(report,{classificationSelection,classificationDates:classificationPlan.length,reviewedClassificationDates:0,classifiedDocuments:0,classificationSkipped:0,ndRecovered:0,ndConflicts:0,classificationFailedAttempts:0,classificationUnmatchedDates:0,administrativeContext:{reviewedDates:0,failedDates:0,targeted:0,matched:0,conflicts:0,processRecovered:0,creditorRecovered:0,documentsRecovered:0,eligibleAfter:0}});
   if(dryRun)return report;
-  const owners=narrativeOwnerCounts(months);
-  report.narrativeReview={commitment:{},financial:{},invalidValueRows:{commitment:0,liquidation:0,payment:0}};
+  report.narrativeReview={commitment:{},financial:{},individual:{},cooldownRecorded:{commitment:0,financial:0},requestsByStage:{commitment:0,financial:0,individual:0},invalidValueRows:{commitment:0,liquidation:0,payment:0}};
   let nextNotices=notices,nextContracts=contracts;
   for(const item of noticePlan){
     try{
@@ -151,15 +155,18 @@ export async function refreshNarratives({
   };
   const contextReview=classificationPlan.find(item=>item.contextReview);
   if(contextReview&&!budget?.stopped())await reviewClassification(contextReview);
+  const requests=()=>budget?.snapshot()?.requests||0;
+  const markCooling=(date,phase,stage)=>{if(statePath){state[narrativeDayKey(date,phase)]=today;report.narrativeReview.cooldownRecorded[stage]++;}};
   const reviewText=async(date,phase,stage)=>{
-    let failureStage='collection_exception';
+    let failureStage='collection_exception';const before=requests();
     try{
-      const patch=await collect(brDate(date),phase,{token,maxPages:30,maxImpactPages:8,...(budget?{budget}:{})});
+      const patch=await collect(brDate(date),phase,{token,maxPages:30,maxImpactPages:8,deferLiquidationValues:phase===2,...(budget?{budget}:{})});
       if(patch.coverage.complete!==true||patch.coverage.invalid!==0){
         if(Number.isSafeInteger(patch.coverage.invalid)&&patch.coverage.invalid>0){
           const key=phase===1?'commitment':phase===2?'liquidation':'payment';
           report.narrativeReview.invalidValueRows[key]+=patch.coverage.invalid;
         }
+        if(patch.coverage.complete===true&&Number.isSafeInteger(patch.coverage.invalid)&&patch.coverage.invalid>0)markCooling(date,phase,stage);
         fail(stage,coverageFailure(patch.coverage));return;
       }
       const path=join(root,'data','months',date.slice(0,7)+'.json');
@@ -173,11 +180,36 @@ export async function refreshNarratives({
       if(outcome.changed)await atomicJson(path,outcome.data);
       for(const [key,n] of Object.entries(outcome.stats))
         report.narrativeReview[stage][key]=(report.narrativeReview[stage][key]||0)+n;
+      if(outcome.stats.targeted>outcome.stats.matched||!outcome.stats.matched)markCooling(date,phase,stage);
+      else delete state[narrativeDayKey(date,phase)];
       if(!outcome.stats.matched){fail(stage,'no_matched_targets');return;}
       if(stage==='commitment')report.reviewedCommitmentDates++;
       else report.reviewedOtherDocumentDates++;
     }catch(e){fail(stage,failureReason(e,failureStage));}
+    finally{report.narrativeReview.requestsByStage[stage]+=requests()-before;}
   };
+  const reviewIndividual=async target=>{
+    const before=requests();let status='detail_exception',attempted=false;
+    try{
+      const raw=await documentDetail(target.id,{token,budget});attempted=true;
+      const row=target.phase===1?normalizeOriginalDetail(target.id,raw,{now}):normalizeRelatedFinancialDetail(target.id,raw,{now});
+      const path=join(root,'data','months',target.date.slice(0,7)+'.json');
+      const month=validateMonth(JSON.parse(await readFile(path,'utf8')));
+      const outcome=applyIndividualNarrative(month,row,{target,now,owners});
+      status=outcome.status;
+      if(outcome.changed){await atomicJson(path,outcome.data);report.reviewedIndividualDocuments++;}
+      else fail('individual',status);
+    }catch(e){status=failureReason(e,'detail_exception');fail('individual',status);}
+    finally{
+      const used=requests()-before;report.narrativeReview.requestsByStage.individual+=used;
+      report.narrativeReview.individual[status]=(report.narrativeReview.individual[status]||0)+1;
+      if(statePath&&(attempted||used>0&&!budget?.stopped()))state[narrativeDetailKey(target)]=today;
+    }
+  };
+  for(const target of [...commitmentWork.details,...financialWork.details]){
+    if(budget?.stopped())break;
+    await reviewIndividual(target);
+  }
   for(const date of commitmentPlan){
     if(budget?.stopped())break;
     await reviewText(date,1,'commitment');
@@ -209,7 +241,7 @@ async function main(){
     '. Nenhum texto bruto, CPF, documento SIAFI, nome pessoal ou token nos logs.');
   if(!process.argv.includes('--dry-run') && report.failures &&
      !report.reviewedNotices&&!report.reviewedContracts&&
-     !report.reviewedCommitmentDates&&!report.reviewedOtherDocumentDates&&!report.reviewedClassificationDates)
+     !report.reviewedCommitmentDates&&!report.reviewedOtherDocumentDates&&!report.reviewedClassificationDates&&!report.reviewedIndividualDocuments)
     throw Error('Fontes de narrativa indisponiveis; dados anteriores preservados');
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1]){

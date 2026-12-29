@@ -70,7 +70,7 @@ function sumCounts(o){return Object.values(o).reduce((a,b)=>a+b,0);}
 export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDetails,ataChecks,tender,cguContracts,now=new Date()}={}){
  const byContext=new Map(),byShort=new Map(),priority=new Map(),byId=new Map();
  const allByProcess=new Map(),allByShort=new Map(),allByContext=new Map();
- const contextPriority=new Map(),hintPriority=new Map();
+ const contextPriority=new Map(),hintPriority=new Map(),focalCatalogPurchases=new Set();
  const noticesByProcess=new Map(),rawInstrumentProcesses=new Map(),instrumentsByPurchase=new Map();
  if(Array.isArray(notices))for(const n of notices)if(n.source==='pncp'&&n.id&&PROC.test(n.process||''))append(noticesByProcess,n.process,n);
  const knownInstrumentIds=new Set(contracts.map(c=>c.pncpId));
@@ -82,7 +82,7 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
  const report={notes:0,items:0,byReason:{},itemsByReason:{},targets:0,byQueryStatus:{},
   localContextGaps:{...gapCounts(),requeryEligibleNotes:0,requeryEligibleItems:0},
   catalogTargetGaps:{...gapCounts(),shortHints:gapCounts(),hintTargets:0},
-  processDiagnostics:{syntacticComparison:gapCounts(),syntacticCompetition:gapCounts(),officialReferences:gapCounts(),missingAtaCoverage:gapCounts(),nonSrpItemCoverage:{items:0,byReason:{}},nonSrpCreditorReferences:{items:0,byReason:{}},syntacticUniqueCreditor:gapCounts(),otherFormatCorporate:gapCounts(),missingInstrumentProcess:{...gapCounts(),noticeCatalogAvailable:Array.isArray(notices),noticeMatches:gapCounts()}}};
+  processDiagnostics:{syntacticComparison:gapCounts(),syntacticCompetition:gapCounts(),officialReferences:gapCounts(),missingAtaCoverage:gapCounts(),nonSrpItemCoverage:{items:0,byReason:{}},nonSrpCreditorReferences:{items:0,byReason:{}},syntacticUniqueCreditor:gapCounts(),syntacticInstrumentQuery:gapCounts(),focalCatalogPurchases:0,otherFormatCorporate:gapCounts(),missingInstrumentProcess:{...gapCounts(),noticeCatalogAvailable:Array.isArray(notices),noticeMatches:gapCounts()}}};
  for(const c of contracts){
   if(c.source!=='pncp'||!c.id)continue;
   if(!absent(c.process))append(rawInstrumentProcesses,c.process,c);
@@ -128,6 +128,8 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
       const c=creditor[0],kind=classifyPncpInstrument(c);
       const reference=creditor.some(c=>(c.commitmentRefs||[]).length)?'other_refs_observed':'no_refs_observed';
       markGap(report.processDiagnostics.syntacticUniqueCreditor,(scope.length?'purchase_qualified':'purchase_not_qualified')+'_'+kind+'_'+reference,items);
+      const query=['complete','unavailable','partial'].includes(c.commitmentStatus)?c.commitmentStatus:c.commitmentStatus?'other':'not_collected';
+      markGap(report.processDiagnostics.syntacticInstrumentQuery,(scope.length?'purchase_qualified':'purchase_not_qualified')+'_'+kind+'_'+query,items);
      }
      }
     }
@@ -176,6 +178,7 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
         const group=report.processDiagnostics.nonSrpItemCoverage;
         const itemReason=nonSrpItemReason(tender,notice.pncpId,item,d.partyRef);
         group.items++;inc(group.byReason,itemReason);
+        if(itemReason==='catalog_not_observed'&&IFC_PURCHASE.test(notice.pncpId||'')&&inScopePurchaseId(notice.pncpId))focalCatalogPurchases.add(notice.pncpId);
         if(itemReason==='creditor_observed'){
          const direct=contracts.filter(c=>c.source==='pncp'&&(c.commitmentRefs||[]).includes(entry.id));
          const cgu=index.cguEvidence.byNe.get(entry.id)||[];
@@ -233,6 +236,9 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
  const uniqueKeys=Object.keys(competition.byReason).filter(k=>k.startsWith('creditor_unique_short_none_full_none_'));
  if(focal.items!==(ataCoverage.itemsByReason.non_srp||0)||sumCounts(focal.byReason)!==focal.items||
     unique.notes!==uniqueKeys.reduce((n,k)=>n+competition.byReason[k],0)||unique.items!==uniqueKeys.reduce((n,k)=>n+competition.itemsByReason[k],0)||sumCounts(unique.byReason)!==unique.notes||sumCounts(unique.itemsByReason)!==unique.items)throw Error('A06.7/A06.8 conservation failure');
+ report.processDiagnostics.focalCatalogPurchases=focalCatalogPurchases.size;
+ const query=report.processDiagnostics.syntacticInstrumentQuery;
+ if(query.notes!==unique.notes||query.items!==unique.items||sumCounts(query.byReason)!==query.notes||sumCounts(query.itemsByReason)!==query.items||focalCatalogPurchases.size>(focal.byReason.catalog_not_observed||0))throw Error('A06.10 focal conservation failure');
  const refs=report.processDiagnostics.nonSrpCreditorReferences;
  if(refs.items!==(focal.byReason.creditor_observed||0)||sumCounts(refs.byReason)!==refs.items)throw Error('A06.9 conservation failure');
  const hints=report.catalogTargetGaps.shortHints;
@@ -241,7 +247,7 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
   throw Error('Administrative short hint coverage failure');
  if(Object.values(report.byReason).reduce((a,b)=>a+b,0)!==report.notes||
     Object.values(report.itemsByReason).reduce((a,b)=>a+b,0)!==report.items)throw Error('Blocked item instrument coverage failure');
- return {priority,contextPriority,hintPriority,report};
+ return {priority,contextPriority,hintPriority,focalCatalogPurchases,report};
 }
 export function buildContractRelationRecovery(index,contracts,options={}){
  const report={byKind:{},cgu:index.cguEvidence.diagnostics,priorityFormalContracts:0,priorityCguSignature:0};
@@ -270,5 +276,5 @@ export function buildContractRelationRecovery(index,contracts,options={}){
   if(Object.values(b.queries).reduce((n,v)=>n+v,0)!==b.instruments)throw Error('Contract relation coverage failure');
  const itemTargets=planBlockedItemInstruments(index,contracts,options);
  report.blockedItemInstruments=itemTargets.report;
- return {priority,itemPriority:itemTargets.priority,contextPriority:itemTargets.contextPriority,itemHintPriority:itemTargets.hintPriority,report};
+ return {priority,itemPriority:itemTargets.priority,contextPriority:itemTargets.contextPriority,itemHintPriority:itemTargets.hintPriority,focalCatalogPurchases:itemTargets.focalCatalogPurchases,report};
 }
