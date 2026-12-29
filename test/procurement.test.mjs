@@ -426,3 +426,28 @@ test('A06.11.1 detalhe de omissão único cabe no teto e não altera guarda ou p
  assert.equal((await diagnoseOmittedInstrument(previous,scan,conflict,{maxPages:14,fetcher})).status,'no_spare_slot');
  assert.equal(calls,1);assert.deepEqual(previous,before);
 });
+
+test('A06.11.2 HTTP410 usa cooldown por identidade, sem liberar a regressao ou gastar nova vaga',async()=>{
+ const old=normalizePncp(fixture()),current=normalizePncp(fixture(idCampus));
+ const previous={...blankProcurement(),contracts:[old],coverage:[{source:'pncp',month:'2026-11',status:'complete',count:1,skipped:0}]};
+ const scan={source:'pncp',month:'2026-11',status:'complete',records:[current],skipped:0,
+  scopeResults:[{scope:'reitoria',status:'complete',pagesUsed:14}]};
+ const outcome=mergeProcurement(previous,[scan]),conflict=outcome.rejected[0],state={};
+ let calls=0;const fetcher=async()=>{calls++;throw new HttpFailure(410);};
+ const first=await diagnoseOmittedInstrument(previous,scan,conflict,{state,fetcher,now:new Date('2026-12-01T12:00Z')});
+ assert.equal(first.httpStatus,410);assert.equal(first.requests,1);
+ const repeat=await diagnoseOmittedInstrument(previous,scan,conflict,{state,fetcher,now:new Date('2026-12-02T12:00Z')});
+ assert.deepEqual(repeat,{status:'cooldown',requests:0});assert.equal(calls,1);
+ assert.equal(Object.keys(state).length,1);assert.match(Object.keys(state)[0],/^[a-f0-9]{64}$/);
+ assert.ok(!JSON.stringify(state).includes(idReitoria));
+ const summary=summarizeContractScans([{...scan,omissionDiagnostic:repeat}],outcome.rejected);
+ assert.equal(summary.status,'partial');assert.deepEqual(outcome.data.contracts,[old]);
+ const due=await diagnoseOmittedInstrument(previous,scan,conflict,{state,fetcher,now:new Date('2026-12-03T12:00Z')});
+ assert.equal(due.httpStatus,410);assert.equal(calls,2);
+ const restricted={};await diagnoseOmittedInstrument(previous,scan,conflict,{state:restricted,fetcher:async()=>{throw new HttpFailure(429);}});
+ assert.deepEqual(restricted,{});
+ const otherOld=normalizePncp(fixture(REITORIA_CNPJ+'-2-000002/2026'));
+ const otherPrevious={...previous,contracts:[otherOld]};
+ const otherConflict=mergeProcurement(otherPrevious,[scan]).rejected[0];
+ assert.equal((await diagnoseOmittedInstrument(otherPrevious,scan,otherConflict,{state,fetcher,now:new Date('2026-12-03T12:00Z')})).requests,1);
+});
