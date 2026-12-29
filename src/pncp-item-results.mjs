@@ -83,7 +83,7 @@ export function applyItemResults(item,results){
  if(JSON.stringify(item.results)===JSON.stringify(results))return item;
  return {...item,results};
 }
-export function planItemResults(procedures,{state={},now=new Date(),limit=15,slot=Math.floor(now.getTime()/86400000),priorityTargets=new Set(),priorityLimit=4,report=()=>{}}={}){
+export function planItemResults(procedures,{state={},now=new Date(),limit=15,slot=Math.floor(now.getTime()/86400000),priorityTargets=new Set(),focalTargets=new Set(),priorityLimit=4,report=()=>{}}={}){
  if(!Number.isSafeInteger(limit)||limit<1||limit>60||!Number.isSafeInteger(slot)||slot<0)throw Error('Limite de resultados invalido');
  if(!Number.isSafeInteger(priorityLimit)||priorityLimit<0||priorityLimit>8)throw Error('Limite de prioridade relacional invalido');
  const today=now.toISOString().slice(0,10);
@@ -115,11 +115,16 @@ export function planItemResults(procedures,{state={},now=new Date(),limit=15,slo
  const guided=drain(pending.map(g=>g.filter(i=>priorityTargets.has(tenderResultTarget(i.pncpId,i.number)))),Math.min(priorityLimit,Math.floor(pendingQuota/4)));
  const selected=new Set(guided);
  const ordinary=pending.map(g=>g.filter(i=>!selected.has(i)));
- const first=guided.concat(drain(ordinary,pendingQuota-guided.length));
+ const focalEligible=pending.flat().filter(i=>focalTargets.has(tenderResultTarget(i.pncpId,i.number))).length;
+ // Uma vaga ordinária pendente, sem deslocar reservas relacionais ou revisões.
+ const focal=drain(ordinary.map(g=>g.filter(i=>focalTargets.has(tenderResultTarget(i.pncpId,i.number)))),Math.min(1,Math.max(0,pendingQuota-guided.length)));
+ const focalSet=new Set(focal);
+ for(let i=0;i<ordinary.length;i++)ordinary[i]=ordinary[i].filter(x=>!focalSet.has(x));
+ const first=guided.concat(focal,drain(ordinary,pendingQuota-guided.length-focal.length));
  // Usa a mesma fila após remover as vagas dirigidas e já drenadas.
  pending.splice(0,pending.length,...ordinary);
  const second=drain(reviews,limit-first.length);
  const tasks=first.concat(second,drain(pending,limit-first.length-second.length));
  report({pending:pendingCount,reviewDue:reviewCount,cooling,selected:tasks.length,
-  guidedSelected:guided.length,prioritySelected:tasks.filter(i=>!Object.hasOwn(i,'results')&&priorityTargets.has(tenderResultTarget(i.pncpId,i.number))).length});return tasks;
+  guidedSelected:guided.length,focalEligible,focalSelected:tasks.filter(i=>!Object.hasOwn(i,'results')&&focalTargets.has(tenderResultTarget(i.pncpId,i.number))).length,prioritySelected:tasks.filter(i=>!Object.hasOwn(i,'results')&&priorityTargets.has(tenderResultTarget(i.pncpId,i.number))).length});return tasks;
 }

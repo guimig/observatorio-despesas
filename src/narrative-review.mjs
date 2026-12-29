@@ -73,10 +73,18 @@ export function planCguNarrativeWork(months,{now=new Date(),batch=2,phases=[1],s
  }
  // No maximo um detalhe por grupo; ocupa uma vaga da mesma fila, nunca
  // abre outro lote. Somente NE/NS/OB/DF do proprio exercicio e proprietario unico.
- const direct=allowDetail?deferred.flatMap(key=>days.get(key).slice().sort((a,b)=>a.id.localeCompare(b.id)))
-  .filter(d=>({NE:1,NS:2,OB:3,DF:3}[d.id.slice(15,17)]===d.phase)&&d.id.slice(11,15)===d.date.slice(0,4)&&!cooling(state,narrativeDetailKey(d),now)).slice(0,1):[];
+ // Primeiro o checkpoint de data mais antigo; dentro dele, a data mais antiga.
+ // A proxima rodada percorre outros documentos, pois detalhe tentado descansa.
+ const deferredDocs=deferred.slice().sort((a,b)=>{
+  const stamp=k=>{const [date,phase]=k.split('/');return state[narrativeDayKey(date,Number(phase))]||'';};
+  return stamp(a).localeCompare(stamp(b))||a.localeCompare(b);
+ }).flatMap(key=>days.get(key).slice().sort((a,b)=>a.id.localeCompare(b.id)));
+ const supported=deferredDocs.filter(d=>({NE:1,NS:2,OB:3,DF:3}[d.id.slice(15,17)]===d.phase)&&d.id.slice(11,15)===d.date.slice(0,4));
+ const detailEligible=supported.filter(d=>!cooling(state,narrativeDetailKey(d),now));
+ const direct=allowDetail?detailEligible.slice(0,1):[];
  const dates=eligible.slice(0,batch-direct.length).map(key=>{const [date,phase]=key.split('/');return {date,phase:Number(phase)};});
- return {dates,details:direct,report:{eligibleDates:eligible.length,coolingDates:deferred.length,ambiguous,amountUnavailable,selectedDates:dates.length,selectedDetails:direct.length}};
+ return {dates,details:direct,report:{eligibleDates:eligible.length,coolingDates:deferred.length,ambiguous,amountUnavailable,selectedDates:dates.length,selectedDetails:direct.length,
+  detailCandidates:deferredDocs.length,detailUnsupported:deferredDocs.length-supported.length,detailCooling:supported.length-detailEligible.length,detailEligible:detailEligible.length}};
 }
 export function planCommitmentNarratives(months,{now=new Date(),batch=2,state={}}={}){
  return planCguNarrativeWork(months,{now,batch,state}).dates.map(x=>x.date);

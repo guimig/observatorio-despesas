@@ -16,7 +16,7 @@ function integer(value,fallback,max){
   return n;
 }
 export function planCommitmentChecks(catalog,{
-  count=8,now=new Date(),recheck=false,state={},refreshDetails=false,refreshContext=false,documents=[],relationPriority=new Map(),itemPriority=new Map(),itemHintPriority=new Map(),report=()=>{}
+  count=8,now=new Date(),recheck=false,state={},refreshDetails=false,refreshContext=false,documents=[],relationPriority=new Map(),itemPriority=new Map(),itemHintPriority=new Map(),syntacticQueryTargets=new Set(),report=()=>{}
 }={}){
   const limit=integer(count,8,25);
   const due=(contract)=>{
@@ -98,6 +98,12 @@ export function planCommitmentChecks(catalog,{
    rotate(pending.filter(c=>!c.commitmentStatus&&!directed.includes(c)&&itemHintPriority.has(c.id)))
     .sort((a,b)=>itemHintPriority.get(b.id)-itemHintPriority.get(a.id)).slice(0,1);
   const reserved=[...directed,...freshItemReserve,...freshHintReserve];
+  // A06.10: uma vaga ordinaria para consultar ID oficial preexistente.
+  // Prioriza nunca consultado, respeita cooldown, nao desloca outras reservas.
+  const syntacticReserve=free-explore>reserved.length?pending.filter(c=>syntacticQueryTargets.has(c.id)&&!reserved.includes(c)&&!c.commitmentStatus).slice(0,1):[];
+  if(!syntacticReserve.length&&free-explore>reserved.length)
+   syntacticReserve.push(...rotate(pending.filter(c=>syntacticQueryTargets.has(c.id)&&!reserved.includes(c)&&['unavailable','partial'].includes(c.commitmentStatus))).slice(0,1));
+  reserved.push(...syntacticReserve);
   const selected=[...reserved,...pending.filter(c=>!reserved.includes(c))].slice(0,free-explore);
   const selectedIds=new Set(selected.map(c=>c.id));
   selected.push(...rotate(pending.filter(c=>!selectedIds.has(c.id))).slice(0,free-selected.length));
@@ -111,7 +117,8 @@ export function planCommitmentChecks(catalog,{
     itemEligible:eligible.filter(c=>itemPriority.has(c.id)).length,itemSelected:selected.filter(c=>itemPriority.has(c.id)).length,
     itemDirected:directed.filter(c=>itemPriority.has(c.id)).length,itemReviewDirected:reviewDirected.filter(c=>itemPriority.has(c.id)).length,
     freshItemReserve:freshItemReserve.length,hintEligible:eligible.filter(c=>itemHintPriority.has(c.id)).length,
-    hintSelected:selected.filter(c=>itemHintPriority.has(c.id)).length,freshHintReserve:freshHintReserve.length});
+    hintSelected:selected.filter(c=>itemHintPriority.has(c.id)).length,freshHintReserve:freshHintReserve.length,
+    syntacticEligible:eligible.filter(c=>syntacticQueryTargets.has(c.id)).length,syntacticSelected:selected.filter(c=>syntacticQueryTargets.has(c.id)).length,syntacticReserve:syntacticReserve.length});
   return selected.map(c=>({id:c.id,pncpId:c.pncpId}));
 }
 async function main(){
@@ -128,7 +135,7 @@ async function main(){
   const recovery=buildContractRelationRecovery(buildIntegratedIndex({months,contracts:catalog.contracts,cguContracts}),catalog.contracts);
   console.log('R6: lacunas de identidade contratual (somente contagens): '+JSON.stringify(recovery.report));
   const batch=planCommitmentChecks(catalog,{
-    state,refreshDetails:true,refreshContext:true,documents,relationPriority:recovery.priority,itemPriority:recovery.itemPriority,itemHintPriority:recovery.itemHintPriority,
+    state,refreshDetails:true,refreshContext:true,documents,relationPriority:recovery.priority,itemPriority:recovery.itemPriority,itemHintPriority:recovery.itemHintPriority,syntacticQueryTargets:recovery.syntacticQueryTargets,
     report:r=>console.log('R6: plano de recuperação contratual (somente contagens): '+JSON.stringify(r)),
     count:process.env.PNCP_COMMITMENT_BATCH||8,
     recheck:process.env.PNCP_COMMITMENT_RECHECK==='true'
@@ -137,6 +144,7 @@ async function main(){
   if(process.argv.includes('--dry-run'))return;
   const shortIndex=indexLocalCommitments(documents),shortAudit=emptyShortAudit();
   let completed=0,unavailable=0,matched=0,rows=0,full=0,short=0,pi=0,fullPi=0,context=0;
+  const focal={selected:batch.filter(e=>recovery.syntacticQueryTargets.has(e.id)).length,completed:0,unavailable:0,officialRefs:0};
   for(const entry of batch){
     const record=catalog.contracts.find(c=>c.id===entry.id);
     try{
@@ -148,6 +156,7 @@ async function main(){
       delete state[stateKey(record)];
       state[stateKey(current)]=new Date().toISOString().slice(0,10);
       completed++;
+      if(recovery.syntacticQueryTargets.has(entry.id)){focal.completed++;focal.officialRefs+=result.refs.length;}
       matched+=result.refs.length;
       rows+=result.audit.rows;full+=result.audit.formats.fullCampus;
       short+=result.audit.formats.shortOnly+result.audit.formats.campusShort;
@@ -155,12 +164,15 @@ async function main(){
       addShortAudit(shortAudit,result.shortAudit);
     }catch{
       unavailable++;
+      if(recovery.syntacticQueryTargets.has(entry.id))focal.unavailable++;
       // Resposta inacessível não é equivalente à ausência de empenhos.
       await writeCommitmentResult(process.cwd(),entry.id,{status:'unavailable'});
       if(record.commitmentStatus==='complete'&&(!record.commitmentAudit||record.commitmentContext===undefined))
         state[stateKey(record)]=new Date().toISOString().slice(0,10);
     }
   }
+  if(focal.selected!==focal.completed+focal.unavailable)throw Error('A06.10 consultation conservation failure');
+  console.log('A06.10: consulta focal independente (somente contagens): '+JSON.stringify(focal));
   await saveOperationalState(statePath,state);
   console.log('NE abreviada PNCP: candidatos locais, nao vinculos comprovados: '+JSON.stringify(shortAudit));
   console.log('Auditoria PNCP de empenhos: '+JSON.stringify({completed,unavailable,rows,full,short,pi,fullPi,context}));

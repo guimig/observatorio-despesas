@@ -243,3 +243,14 @@ test('D3: teto conhecido encerra consulta sem requisições impossíveis de apro
  }}),/incompleta/);
  assert.equal(requests,1);
 });
+
+test('A06.10 usa vaga ordinaria para consulta oficial focal, sem ignorar descanso',()=>{
+ const now=new Date('2026-11-24T12:00:00Z');
+ const rows=Array.from({length:12},(_,i)=>{const pncpId='10635424000186-2-'+String(i+1).padStart(6,'0')+'/2026';return {...base(),pncpId,id:'pncp:'+pncpId};});
+ const focal=rows.at(-1),syntacticQueryTargets=new Set([focal.id]),relationPriority=new Map([[rows[0].id,2]]);
+ let report;const plan=planCommitmentChecks({contracts:rows},{now,count:6,syntacticQueryTargets,relationPriority,report:r=>report=r});
+ assert.equal(plan.length,6);assert.ok(plan.some(c=>c.id===focal.id));assert.ok(plan.some(c=>c.id===rows[0].id));assert.equal(report.syntacticReserve,1);
+ const cooling={...focal,commitmentStatus:'unavailable',commitmentAt:'2026-11-23'};
+ const next=planCommitmentChecks({contracts:[...rows.slice(0,-1),cooling]},{now,count:6,syntacticQueryTargets,relationPriority});
+ assert.ok(!next.some(c=>c.id===focal.id));
+});

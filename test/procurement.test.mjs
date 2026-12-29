@@ -371,6 +371,7 @@ test('R28: classificacao exclusiva das rejeicoes PNCP preserva limites e cobertu
  const report=summarizeContractScans([scan]);
  assert.equal(report.status,'partial');
  assert.equal(report.sources[0].scopeResults[1].skipped,9);
+ assert.deepEqual(report.sources[0].scopeResults[1].rejectionPartition,{beforeCutoff:1,otherRejected:8});
  assert.ok(!JSON.stringify(report).includes('private_marker'));assert.ok(!JSON.stringify(report).includes(idCampus));
  const data=mergeProcurement(null,[scan]).data;
  assert.equal(data.coverage[0].status,'partial');assert.equal(data.coverage[0].skipped,9);
@@ -389,4 +390,15 @@ test('R28: observador opcional nao altera contrato da funcao e classes arbitrari
  }});
  assert.deepEqual(result.scopeResults[1].skippedReasons,{unclassified:2});
  assert.equal(result.status,'partial');assert.ok(!JSON.stringify(result).includes('private_marker'));
+});
+
+test('A06.11 instrumentos anteriores ao recorte em publicação posterior permanecem excluídos e cobertura parcial',async()=>{
+ const rows=Array.from({length:6},(_,i)=>({...fixture(REITORIA_CNPJ+'-2-'+String(i+1).padStart(6,'0')+'/2023'),dataPublicacaoPncp:'2024-04-02'}));
+ const result=await scanPncpMonthly('2024-04',{fetcher:async url=>new URL(url).searchParams.get('cnpjOrgao')===CAMPUS_CNPJ?
+  {data:[],totalPaginas:0,totalRegistros:0}:{data:rows,totalPaginas:1,totalRegistros:6}});
+ assert.equal(result.status,'partial');assert.equal(result.records.length,0);assert.equal(result.skipped,6);
+ assert.deepEqual(result.scopeResults[1].rejectionPartition,{beforeCutoff:6,otherRejected:0});
+ assert.ok(!JSON.stringify(result.scopeResults).includes(rows[0].numeroControlePNCP));
+ const summary=summarizeContractScans([{source:'pncp',month:'2024-04',...result}]);
+ assert.equal(summary.status,'partial');
 });

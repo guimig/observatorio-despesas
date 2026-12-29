@@ -40,6 +40,8 @@ function failureReason(error,fallback){
  if(error?.code==='NARRATIVE_COVERAGE')return 'patch_coverage';
  if(error?.code==='NARRATIVE_IDENTITY')return 'patch_identity';
  if(error?.code==='NARRATIVE_CONSERVATION')return 'patch_conservation';
+ // Classes fechadas do normalizador oficial individual; nunca registrar a mensagem.
+ if(['detail_invalid','identity_mismatch','phase_unverified','issue_date_unverified','issue_date_conflict','normalization_invalid','normalization_mismatch','invalid_shape','too_large','network','invalid_json'].includes(error?.code))return error.code;
  if([401,403,404,429].includes(error?.status))return 'http_'+error.status;
  if(Number.isInteger(error?.status)&&error.status>=500&&error.status<=599)return 'http_5xx';
  if(Number.isInteger(error?.status)&&error.status>=100&&error.status<=599)return 'http_other';
@@ -223,6 +225,12 @@ export async function refreshNarratives({
     if(budget?.stopped())break;
     await reviewClassification(item);
   }
+  const selectedDetails=commitmentWork.details.length+financialWork.details.length;
+  const attemptedDetails=Object.values(report.narrativeReview.individual).reduce((n,v)=>n+v,0);
+  report.narrativeReview.individualDeferred=selectedDetails-attemptedDetails;
+  if(report.narrativeReview.individualDeferred<0||attemptedDetails!==report.reviewedIndividualDocuments+
+     Object.entries(report.failureReasons).filter(([k])=>k.startsWith('individual_')).reduce((n,[,v])=>n+v,0))
+   throw Error('Narrative individual conservation failure');
   if(Object.values(report.failureReasons).reduce((n,v)=>n+v,0)!==report.failures)throw Error('Narrative failure conservation failure');
   await validatePublishedData(root);
   await saveOperationalState(statePath,state,{now});
