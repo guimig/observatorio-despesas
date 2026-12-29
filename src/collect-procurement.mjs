@@ -3,7 +3,9 @@ import {readCguContractEvidence} from './cgu-contract-evidence.mjs';
 /** Coleta independente de PNCP e Compras.gov, sem chave ou documentos brutos. */
 import {fileURLToPath} from 'node:url';
 import {appendFile} from 'node:fs/promises';
-import {CAMPUS_UG,CAMPUS_CNPJ,REITORIA_CNPJ,monthBounds,scanPncpScope,scanCompras,describeCatalogFailure,PNCP_SKIPPED_REASONS} from './procurement.mjs';
+import {CAMPUS_UG,CAMPUS_CNPJ,REITORIA_CNPJ,monthBounds,scanPncpScope,scanCompras,describeCatalogFailure,PNCP_SKIPPED_REASONS,requestPublicJSON,normalizePncp} from './procurement.mjs';
+import {contractDetailUrl} from './pncp-contract-link.mjs';
+import {listingConflict} from './catalog-listing-integrity.mjs';
 import {pncpRestricted} from './pncp-recovery-control.mjs';
 import {writeProcurement,readProcurement} from './procurement-store.mjs';
 
@@ -15,12 +17,13 @@ function selectedMonth(){
 }
 export function summarizeContractScans(scans,rejected=[]){
   const status=scans.every(scan=>scan.status==='complete')&&!rejected.length?'complete':'partial';
-  return {status,mergeConflicts:rejected.length,sources:scans.map(({source,month,status,httpStatus,failureReason,failureScope,failurePage,scopeResults})=>{
+  return {status,mergeConflicts:rejected.length,sources:scans.map(({source,month,status,httpStatus,failureReason,failureScope,failurePage,scopeResults,omissionDiagnostic})=>{
     const conflict=rejected.find(r=>r.source===source&&r.month===month);
     return {source,month,status:conflict?'merge_conflict':status,
       ...(httpStatus!==undefined?{httpStatus,failureReason,
         ...(failureScope?{failureScope}:{}),...(failurePage?{failurePage}:{})}:{}),
       ...(scopeResults?{scopeResults}:{}),
+      ...(omissionDiagnostic?{omissionDiagnostic}:{}),
       ...(conflict?{mergeConflict:conflict}:{})};
   })};
 }
@@ -32,7 +35,7 @@ async function reportSourceStatus(scans,rejected=[]){
 }
 /** A coleta mensal pode aproveitar evidência explícita de um CNPJ mesmo
  * quando o outro falhar. A recuperação de checkpoint usa scanPncp integral. */
-export async function scanPncpMonthly(month,{maxPages=15,scanScope=scanPncpScope,fetcher}={}){
+export async function scanPncpMonthly(month,{maxPages=15,scanScope=scanPncpScope,fetcher=requestPublicJSON}={}){
  const scopes=[[CAMPUS_CNPJ,'campus'],[REITORIA_CNPJ,'reitoria']];
  const scopeResults=[],scopeEvidence=[],records=[];let skipped=0,stop=false;
  for(const [org,scope] of scopes){
@@ -43,12 +46,13 @@ export async function scanPncpMonthly(month,{maxPages=15,scanScope=scanPncpScope
     const key=PNCP_SKIPPED_REASONS.includes(reason)?reason:'unclassified';
     skippedReasons[key]=(skippedReasons[key]||0)+1;
    };
-   const result=await scanScope(month,org,{maxPages,requireOrgMatch:true,onSkipped,...(fetcher?{fetcher}:{})});
+   let pagesUsed=0;
+   const result=await scanScope(month,org,{maxPages,requireOrgMatch:true,onSkipped,fetcher:async url=>{pagesUsed++;return fetcher(url);}});
    const classified=Object.values(skippedReasons).reduce((n,x)=>n+x,0);
    if(!Number.isSafeInteger(result.skipped)||result.skipped<classified)throw Error('Contagem de rejeicoes PNCP invalida');
    if(result.skipped>classified)skippedReasons.unclassified=(skippedReasons.unclassified||0)+result.skipped-classified;
    scopeEvidence.push(org);records.push(...result.records);skipped+=result.skipped;
-   scopeResults.push({scope,status:result.skipped?'partial':'complete',count:result.records.length,skipped:result.skipped,
+   scopeResults.push({scope,status:result.skipped?'partial':'complete',count:result.records.length,skipped:result.skipped,pagesUsed,
     ...(result.skipped?{skippedReasons,rejectionPartition:{beforeCutoff:skippedReasons.identity_before_cutoff||0,
       otherRejected:result.skipped-(skippedReasons.identity_before_cutoff||0)}}:{})});
   }catch(error){
@@ -60,6 +64,32 @@ export async function scanPncpMonthly(month,{maxPages=15,scanScope=scanPncpScope
  const firstFailure=scopeResults.find(r=>r.status==='unavailable');
  const d=firstFailure?Object.fromEntries(Object.entries(firstFailure).filter(([k])=>k!=='scope'&&k!=='status')):{};
  return {status,records,skipped,scopeResults,...d,...(status==='partial'?{scopeEvidence}:{})};
+}
+/** Apenas diagnóstico de uma omissão em lote integral, sem alterar o acervo.
+ * Uma consulta lógica no saldo do teto preexistente do escopo; nunca publica ID. */
+export async function diagnoseOmittedInstrument(previous,scan,conflict,{maxPages=15,fetcher=requestPublicJSON}={}){
+ if(scan?.source!=='pncp'||scan.status!=='complete'||scan.skipped!==0||conflict?.reason!=='listing_regression'||conflict.omitted!==1)
+  return {status:'not_eligible',requests:0};
+ const all=previous?.contracts||[],inScope=r=>r.source==='pncp'&&r.publishedMonth===scan.month;
+ const verified=listingConflict(all,scan.records,inScope);
+ if(!verified||['reason','retained','received','omitted','invalid','duplicates'].some(k=>verified[k]!==conflict[k]))
+  return {status:'conflict_not_reproduced',requests:0};
+ const ids=new Set(scan.records.map(r=>r.id)),missing=all.filter(r=>inScope(r)&&!ids.has(r.id));
+ if(missing.length!==1)return {status:'conflict_not_reproduced',requests:0};
+ const target=missing[0],scope=target.orgCnpj===CAMPUS_CNPJ?'campus':target.orgCnpj===REITORIA_CNPJ?'reitoria':null;
+ if(!scope||target.id!=='pncp:'+target.pncpId||!target.pncpId?.startsWith(target.orgCnpj+'-2-')||Number(target.pncpId.slice(-4))<2024)
+  return {status:'identity_not_eligible',requests:0};
+ const slot=scan.scopeResults?.find(r=>r.scope===scope);
+ if(slot?.status!=='complete'||!Number.isSafeInteger(slot.pagesUsed)||slot.pagesUsed<1||slot.pagesUsed>=maxPages)
+  return {status:'no_spare_slot',requests:0};
+ let url;try{url=contractDetailUrl(target.pncpId);}catch{return {status:'identity_not_eligible',requests:0};}
+ try{
+  const raw=await fetcher(url);
+  if(raw?.numeroControlePNCP!==target.pncpId)return {status:'identity_unverified',requests:1};
+  const row=normalizePncp(raw);
+  if(!row||row.orgCnpj!==target.orgCnpj||row.id!==target.id)return {status:'detail_not_verified',requests:1};
+  return {status:row.publishedMonth===scan.month?'same_publication_month':'different_publication_month',requests:1};
+ }catch(error){return {status:'unavailable',requests:1,...describeCatalogFailure(error)};}
 }
 /** Uma rodada a cada quatro privilegia meses de assinatura CGU e seguintes ainda
  * sem cobertura PNCP. Assinatura nao e publicacao: trata-se de busca
@@ -116,6 +146,10 @@ async function main(){
     }
   }
   const outcome=await writeProcurement(process.cwd(),scans);
+  for(const scan of scans){
+    const conflict=(outcome.rejected||[]).find(r=>r.source===scan.source&&r.month===scan.month);
+    if(scan.source==='pncp'&&conflict)scan.omissionDiagnostic=await diagnoseOmittedInstrument(previous,scan,conflict);
+  }
   await reportSourceStatus(scans,outcome.rejected||[]);
   console.log('Catálogo contratual: '+outcome.data.contracts.length+
     ' registro(s) acumulado(s); arquivo '+(outcome.changed?'alterado':'inalterado')+

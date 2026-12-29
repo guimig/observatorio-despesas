@@ -10,7 +10,7 @@ import {requestPublicJSON} from './procurement.mjs';
 import {createCguBudget} from './cgu-budget.mjs';
 import {currentDateInBrazil} from './backfill.mjs';
 import {collectDayPhase} from './cgu.mjs';
-import {fetchCguDocumentDetail,normalizeOriginalDetail,normalizeRelatedFinancialDetail} from './recover-cgu-originals.mjs';
+import {fetchCguDocumentDetail,normalizeOriginalDetail,normalizeRelatedFinancialDetail,summarizeNarrativeDetailFields} from './recover-cgu-originals.mjs';
 import {planClassificationReview,applyClassificationPatch,classificationAttemptKey,applyAdministrativeContextPatch} from './cgu-classification-review.mjs';
 import {buildIntegratedIndex} from '../assets/integrated-trajectory.js';
 import {buildContractRelationRecovery} from './contract-relation-recovery.mjs';
@@ -87,7 +87,7 @@ export async function refreshNarratives({
   const fail=(stage,reason)=>{report.failures++;const k=stage+'_'+reason;report.failureReasons[k]=(report.failureReasons[k]||0)+1;};
   if(classificationDays)Object.assign(report,{classificationSelection,classificationDates:classificationPlan.length,reviewedClassificationDates:0,classifiedDocuments:0,classificationSkipped:0,ndRecovered:0,ndConflicts:0,classificationFailedAttempts:0,classificationUnmatchedDates:0,administrativeContext:{reviewedDates:0,failedDates:0,targeted:0,matched:0,conflicts:0,processRecovered:0,creditorRecovered:0,documentsRecovered:0,eligibleAfter:0}});
   if(dryRun)return report;
-  report.narrativeReview={commitment:{},financial:{},individual:{},cooldownRecorded:{commitment:0,financial:0},requestsByStage:{commitment:0,financial:0,individual:0},invalidValueRows:{commitment:0,liquidation:0,payment:0}};
+  report.narrativeReview={commitment:{},financial:{},individual:{},individualByGroup:{commitment:{statuses:{},identity:{},phase:{},patchReasons:{}},financial:{statuses:{},identity:{},phase:{},patchReasons:{}}},cooldownRecorded:{commitment:0,financial:0},requestsByStage:{commitment:0,financial:0,individual:0},invalidValueRows:{commitment:0,liquidation:0,payment:0}};
   let nextNotices=notices,nextContracts=contracts;
   for(const item of noticePlan){
     try{
@@ -192,19 +192,25 @@ export async function refreshNarratives({
   };
   const reviewIndividual=async target=>{
     const before=requests();let status='detail_exception',attempted=false;
+    const group=report.narrativeReview.individualByGroup[target.phase===1?'commitment':'financial'];
+    const count=(bucket,key)=>{bucket[key]=(bucket[key]||0)+1;};
     try{
       const raw=await documentDetail(target.id,{token,budget});attempted=true;
+      const fields=summarizeNarrativeDetailFields(target,raw);
+      count(group.identity,fields.identity);count(group.phase,fields.phase);
       const row=target.phase===1?normalizeOriginalDetail(target.id,raw,{now}):normalizeRelatedFinancialDetail(target.id,raw,{now});
       const path=join(root,'data','months',target.date.slice(0,7)+'.json');
       const month=validateMonth(JSON.parse(await readFile(path,'utf8')));
       const outcome=applyIndividualNarrative(month,row,{target,now,owners});
       status=outcome.status;
+      if(outcome.reason)count(group.patchReasons,outcome.reason);
       if(outcome.changed){await atomicJson(path,outcome.data);report.reviewedIndividualDocuments++;}
       else fail('individual',status);
     }catch(e){status=failureReason(e,'detail_exception');fail('individual',status);}
     finally{
       const used=requests()-before;report.narrativeReview.requestsByStage.individual+=used;
       report.narrativeReview.individual[status]=(report.narrativeReview.individual[status]||0)+1;
+      count(group.statuses,status);
       if(statePath&&(attempted||used>0&&!budget?.stopped()))state[narrativeDetailKey(target)]=today;
     }
   };
@@ -227,6 +233,12 @@ export async function refreshNarratives({
   }
   const selectedDetails=commitmentWork.details.length+financialWork.details.length;
   const attemptedDetails=Object.values(report.narrativeReview.individual).reduce((n,v)=>n+v,0);
+  const total=bucket=>Object.values(bucket).reduce((n,v)=>n+v,0);
+  const groups=Object.values(report.narrativeReview.individualByGroup);
+  if(groups.reduce((n,g)=>n+total(g.statuses),0)!==attemptedDetails||
+     groups.some(g=>total(g.identity)!==total(g.phase)||total(g.identity)>total(g.statuses)||
+       total(g.patchReasons)!==(g.statuses.identity_unverified||0)))
+   throw Error('Narrative individual diagnostic conservation failure');
   report.narrativeReview.individualDeferred=selectedDetails-attemptedDetails;
   if(report.narrativeReview.individualDeferred<0||attemptedDetails!==report.reviewedIndividualDocuments+
      Object.entries(report.failureReasons).filter(([k])=>k.startsWith('individual_')).reduce((n,[,v])=>n+v,0))
