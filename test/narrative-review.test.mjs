@@ -4,7 +4,7 @@ import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {planNarrativeReviews,applyNarrativeReview,reviewDue,narrativeKey,
-  planCommitmentNarratives,planOtherDocumentNarratives,applyDocumentNarrativePatch,narrativeOwnerCounts} from '../src/narrative-review.mjs';
+  planCommitmentNarratives,planOtherDocumentNarratives,applyDocumentNarrativePatch,narrativeOwnerCounts,planCguNarrativeWork,narrativeDayKey,narrativeDetailKey,applyIndividualNarrative} from '../src/narrative-review.mjs';
 import {refreshNarratives} from '../src/collect-public-narratives.mjs';
 import {normalizeNotice} from '../src/pncp-notices.mjs';
 import {mergeNotices,blankNotices,validateNotices} from '../src/pncp-notices-store.mjs';
@@ -330,5 +330,51 @@ test('A06.2.2 valores invalidos financeiros conservam documento e referencia, se
   assert.deepEqual(r.failureReasons,{financial_invalid_values:1});
   assert.deepEqual(r.narrativeReview.invalidValueRows,{commitment:0,liquidation:1,payment:0});
   assert.equal(await readFile(path,'utf8'),before);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('A06.2.3 descanso temporario substitui vaga por detalhe, ignora proprietario ambiguo e valor ausente',()=>{
+ const docs=[{id:'158459000012026NE000031',date:'2026-11-20',phase:1,cents:100},
+  {id:'158459000012026NE000032',date:'2026-11-19',phase:1,cents:200},
+  {id:'158459000012026NE000033',date:'2026-11-18',phase:1,cents:300},
+  {id:'158459000012026NE000034',date:'2026-11-17',phase:1,cents:null}];
+ const months=[{documents:docs},{documents:[{...docs[2],date:'2026-10-18'}]}];
+ const state={[narrativeDayKey(docs[0].date,1)]:'2026-11-22'};
+ const p=planCguNarrativeWork(months,{now,batch:1,state,allowDetail:true});
+ assert.deepEqual(p.dates,[]);assert.equal(p.details[0].id,docs[0].id);
+ assert.deepEqual(p.report,{eligibleDates:1,coolingDates:1,ambiguous:2,amountUnavailable:1,selectedDates:0,selectedDetails:1});
+ state[narrativeDetailKey(docs[0])]='2026-11-22';
+ assert.equal(planCguNarrativeWork(months,{now,batch:1,state,allowDetail:true}).dates[0].date,docs[1].date);
+ assert.equal(planCguNarrativeWork(months,{now:new Date('2026-11-29T18:00:00Z'),batch:1,state,allowDetail:true}).dates[0].date,docs[0].date);
+});
+
+test('A06.2.3/A06.2.4 liquidacao invalida descansa e detalhe oficial preserva valor e referencia',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'observatorio-narrative-cooldown-'));
+ try{
+  await mkdir(join(root,'data','months'),{recursive:true});
+  const date='2026-11-18',id='158459264222026NS000015';
+  const patch={documents:[{id,date,phase:2,cents:100,liquidationLinksChecked:true}],links:[{from:id,to:'158459264222026NE000015',cents:100}],coverage:{date,phase:2,complete:true,count:1,invalid:0}};
+  const month=mergeMonth(emptyMonth('2026-11'),'2026-11',[patch],now).data;
+  const path=join(root,'data','months','2026-11.json'),before=JSON.stringify(month),statePath=join(root,'cache.json');
+  await writeFile(path,before);await writeFile(join(root,'data','manifest.json'),JSON.stringify({schema_version:1,unit:'158459',status:'dados_publicados',months:['2026-11']}));
+  let calls=0;const budget={stopped:()=>false,snapshot:()=>({requests:calls})};
+  const base={root,now,token:'dummy',scope:'cgu',statePath,budget,otherPhaseDays:1};
+  const r=await refreshNarratives({...base,collect:async(date,phase,opts)=>{
+   calls++;assert.equal(opts.deferLiquidationValues,true);
+   return {...patch,documents:[{...patch.documents[0],cents:null}],coverage:{...patch.coverage,invalid:1}};
+  }});
+  assert.equal(r.narrativeReview.cooldownRecorded.financial,1);
+  assert.equal(r.narrativeReview.requestsByStage.financial,1);
+  assert.equal(await readFile(path,'utf8'),before);
+  const raw=JSON.parse(await readFile(statePath,'utf8'));assert.deepEqual(Object.keys(raw),[narrativeDayKey(date,2)]);
+  const second=await refreshNarratives({...base,collect:async()=>{throw Error('lista em cooldown')},
+   documentDetail:async target=>{calls++;assert.equal(target,id);return {documento:id,codigoUg:'158459',fase:'Liquidacao',data:'18/11/2026',valor:1,observacao:object};}});
+  assert.equal(second.otherDocumentDates,0);assert.equal(second.reviewedIndividualDocuments,1);
+  const saved=JSON.parse(await readFile(path,'utf8'));
+  assert.equal(saved.documents[0].description,object);assert.equal(saved.documents[0].cents,100);
+  assert.deepEqual(saved.relations,month.relations);assert.deepEqual(saved.coverage,month.coverage);
+  assert.equal(calls,2);
+  const wrong=applyIndividualNarrative(month,{...patch.documents[0],cents:101,description:object},{target:patch.documents[0],now,owners:narrativeOwnerCounts([month])});
+  assert.equal(wrong.status,'amountConflict');assert.equal(wrong.changed,false);
  }finally{await rm(root,{recursive:true,force:true});}
 });

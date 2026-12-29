@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {fetchTenderItems,normalizeTenderItem,tenderCatalogFailureReason,MAX_TENDER_DESCRIPTION} from '../src/pncp-tender-items.mjs';
+import {pncpAttemptKey} from '../src/pncp-recovery-control.mjs';
 import {planTenderItems,validateTenderCatalog} from '../src/collect-pncp-tender-items.mjs';
 const pncpId='10635424000186-1-000001/2026',notice={pncpId,srp:true};
 const row=(n)=>({numeroItem:n,descricao:'Material de consumo',quantidade:5});
@@ -100,4 +101,17 @@ test('R59.3: validacao de publicacao exige politica integral tambem para descric
  for(const description of ['Material contato@example.invalid','Material conta corrente','Material\npublico','  Material  publico  ','   ','A'.repeat(2049)]){
   assert.throws(()=>validateTenderCatalog(data(description),[notice]),/Item de licitacao invalido/);
  }
+});
+
+test('A07 usa no maximo uma vaga ordinaria focal sem deslocar reservas nem cooldown',()=>{
+ const notices=Array.from({length:10},(_,i)=>({pncpId:'10635424000186-1-'+String(i+1).padStart(6,'0')+'/2026'}));
+ const priority=new Set(notices.slice(0,2).map(n=>n.pncpId)),relation=new Set([notices[0].pncpId]);
+ const focalPurchases=new Set(notices.slice(-2).map(n=>n.pncpId));let report;
+ const plan=planTenderItems(notices,[],6,0,priority,relation,{focalPurchases,report:r=>report=r});
+ assert.equal(plan.length,6);assert.equal(report.focalSelected,1);
+ assert.ok(plan.includes(notices[0])&&plan.includes(notices[1])&&plan.includes(notices[8]));
+ const now=new Date('2026-12-29T12:00:00Z');
+ const state=Object.fromEntries([...focalPurchases].map(id=>[pncpAttemptKey('catalog',id),'2026-12-29']));
+ const cooled=planTenderItems(notices,[],6,0,priority,relation,{focalPurchases,state,now,report:r=>report=r});
+ assert.equal(cooled.length,6);assert.equal(report.focalEligible,0);assert.equal(report.focalSelected,0);
 });

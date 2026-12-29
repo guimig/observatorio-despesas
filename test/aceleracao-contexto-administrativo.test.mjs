@@ -224,6 +224,8 @@ test('A06.7 itens nao SRP conservam estados observados sem inferir instrumento',
  assert.deepEqual(g,{items:5,byReason:{results_not_collected:1,results_checked_empty:1,creditor_observed:1,other_corporate_observed:1,item_not_observed:1}});
  assert.equal(run(undefined).report.blockedItemInstruments.processDiagnostics.nonSrpItemCoverage.byReason.catalog_not_supplied,5);
  assert.equal(run({procedures:[]}).report.blockedItemInstruments.processDiagnostics.nonSrpItemCoverage.byReason.catalog_not_observed,5);
+ assert.deepEqual([...run({procedures:[]}).focalCatalogPurchases],[purchase]);
+ assert.equal(r.focalCatalogPurchases.size,0);
  assert.equal(r.itemPriority.size+r.contextPriority.size+r.itemHintPriority.size,0);
  assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
  for(const secret of [cnpj,p,purchase,id(1)])assert.ok(!JSON.stringify(g).includes(secret));

@@ -10,6 +10,7 @@ import {pncpRestricted,pncpAttemptKey,pncpAttemptCooling,recordPncpFailure} from
 import {assertPublicSafe} from './privacy.mjs';
 import {validatePublishedData} from './store.mjs';
 import {buildIntegratedIndex} from '../assets/integrated-trajectory.js';
+import {buildContractRelationRecovery} from './contract-relation-recovery.mjs';
 import {buildItemRelationRecovery,tenderResultTarget} from './item-relation-recovery.mjs';
 import {focalPurchase,prioritizeFocalCatalog,prioritizeFocalResults,focalReport} from './r51-focal-tender.mjs';
 const path='data/procurement/tender-items.json';
@@ -37,7 +38,7 @@ export function validateTenderCatalog(data,notices){
  }
  return data;
 }
-export function planTenderItems(notices,procedures,limit=5,slot=0,priorityPurchases=new Set(),relationPurchases=new Set(),{state={},now=new Date(),report=()=>{},reviewTargets=new Map()}={}){
+export function planTenderItems(notices,procedures,limit=5,slot=0,priorityPurchases=new Set(),relationPurchases=new Set(),{state={},now=new Date(),report=()=>{},reviewTargets=new Map(),focalPurchases=new Set()}={}){
  if(!Number.isSafeInteger(limit)||limit<1||limit>10||!Number.isSafeInteger(slot)||slot<0)throw Error('Limite ou rodada invalida');
  const known=new Set(procedures.map(p=>p.pncpId));
  const all=notices.filter(n=>inScopePurchaseId(n.pncpId)&&!known.has(n.pncpId));
@@ -77,14 +78,19 @@ export function planTenderItems(notices,procedures,limit=5,slot=0,priorityPurcha
  const reviewed=ranked.slice(0,reviewQuota).map(p=>byNotice.get(p.pncpId));
  const rotated=rotate(pending);
  const quota=Math.min(newLimit,Math.max(1,Math.floor(limit/2)));
+ const directed=rotated.filter(n=>relationPurchases.has(n.pncpId)).slice(0,Math.min(2,Math.floor(quota/2)));
+ const priority=[...directed,...rotated.filter(n=>priorityPurchases.has(n.pncpId)&&!directed.includes(n))].slice(0,quota);
+ // Uma vaga ordinaria ainda livre, nunca desloca reserva relacional,
+ // revisao, outro alvo prioritario ou cooldown. Identidade da compra apenas.
+ const focalEligible=rotated.filter(n=>focalPurchases.has(n.pncpId));
+ const focal=focalEligible.filter(n=>!priority.includes(n)).slice(0,Math.min(1,Math.max(0,newLimit-priority.length)));
  report({pending:all.length,eligible:pending.length,cooling:all.length-pending.length,
   reviewCandidates:reviewCandidates.length,reviewDue:due.length,reviewCooling:due.length-reviewEligible.length,reviewSelected:reviewed.length,
   emptyCatalogs:procedures.filter(p=>!p.items.length).length,
   reviewSourceChangedDue:due.filter(sourceChanged).length,reviewWithinRangeDue:due.filter(p=>within(p)>0).length,
-  reviewSourceChangedSelected:reviewed.filter(n=>sourceChanged(procedures.find(p=>p.pncpId===n.pncpId))).length});
- const directed=rotated.filter(n=>relationPurchases.has(n.pncpId)).slice(0,Math.min(2,Math.floor(quota/2)));
- const priority=[...directed,...rotated.filter(n=>priorityPurchases.has(n.pncpId)&&!directed.includes(n))].slice(0,quota);
- return [...priority,...rotated.filter(n=>!priority.includes(n))].slice(0,newLimit).concat(reviewed);
+  reviewSourceChangedSelected:reviewed.filter(n=>sourceChanged(procedures.find(p=>p.pncpId===n.pncpId))).length,
+  focalPending:all.filter(n=>focalPurchases.has(n.pncpId)).length,focalEligible:focalEligible.length,focalSelected:priority.concat(focal).filter(n=>focalPurchases.has(n.pncpId)).length});
+ return [...priority,...focal,...rotated.filter(n=>!priority.includes(n)&&!focal.includes(n))].slice(0,newLimit).concat(reviewed);
 }
 /** Checkpoint de revisão do catálogo não depende dos resultados dos itens. */
 export const catalogRevisionKey=p=>stateKey(['pncp-catalog-review-v1',p.pncpId,p.checkedAt,
@@ -212,12 +218,13 @@ async function main(){
  const [atas,arpDetails]=await Promise.all([optional('data/procurement/atas.json','atas'),optional('data/procurement/ata-participants.json','details')]);
  const recovery=()=>buildItemRelationRecovery(buildIntegratedIndex({months,contracts,notices,atas,arpDetails,tender:data}));
  const before=recovery();
+ const focalPurchases=buildContractRelationRecovery(buildIntegratedIndex({months,contracts,notices,atas,arpDetails,tender:data}),contracts,{notices,atas,arpDetails,tender:data}).focalCatalogPurchases;
  const statePath=process.env.PNCP_RESULT_STATE_PATH;
  const state=await readOperationalState(statePath);
  let catalogPlanning,resultPlanning;
  const focalMode=process.argv.includes('--r51-focal');
  const target=focalMode?focalPurchase({notices,atas,details:arpDetails,contracts}):null;
- const plan=prioritizeFocalCatalog(planTenderItems(notices,data.procedures,Number(process.env.PNCP_TENDER_ITEMS_LIMIT||5),slot,priorityPurchases,before.priorityPurchases,{state,reviewTargets:before.catalogReviews,report:r=>catalogPlanning=r}),data.procedures,target,{state});
+ const plan=prioritizeFocalCatalog(planTenderItems(notices,data.procedures,Number(process.env.PNCP_TENDER_ITEMS_LIMIT||5),slot,priorityPurchases,before.priorityPurchases,{state,reviewTargets:before.catalogReviews,focalPurchases,report:r=>catalogPlanning=r}),data.procedures,target,{state});
  const planResults=relation=>prioritizeFocalResults(planItemResults(data.procedures,{state,limit:Number(process.env.PNCP_RESULT_LIMIT||15),slot,priorityTargets:relation.priorityResults,priorityLimit:8,report:r=>resultPlanning=r}),data.procedures,target,{state});
  const preview=planResults(before);
  if(focalMode)console.log('R51: planejamento focal (somente contagens): '+JSON.stringify(focalReport(target,data.procedures,plan,preview)));
