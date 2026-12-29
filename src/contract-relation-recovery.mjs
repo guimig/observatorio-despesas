@@ -67,7 +67,7 @@ function nonSrpItemReason(tender,purchase,item,creditor){
 function sumCounts(o){return Object.values(o).reduce((a,b)=>a+b,0);}
 /** D1: triagem de NEs com itens explícitos, ainda sem instrumento qualificado.
  * Coincidência identifica somente alvo de consulta, nunca uma nova aresta. */
-export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDetails,ataChecks,tender,now=new Date()}={}){
+export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDetails,ataChecks,tender,cguContracts,now=new Date()}={}){
  const byContext=new Map(),byShort=new Map(),priority=new Map(),byId=new Map();
  const allByProcess=new Map(),allByShort=new Map(),allByContext=new Map();
  const contextPriority=new Map(),hintPriority=new Map();
@@ -82,7 +82,7 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
  const report={notes:0,items:0,byReason:{},itemsByReason:{},targets:0,byQueryStatus:{},
   localContextGaps:{...gapCounts(),requeryEligibleNotes:0,requeryEligibleItems:0},
   catalogTargetGaps:{...gapCounts(),shortHints:gapCounts(),hintTargets:0},
-  processDiagnostics:{syntacticComparison:gapCounts(),syntacticCompetition:gapCounts(),officialReferences:gapCounts(),missingAtaCoverage:gapCounts(),nonSrpItemCoverage:{items:0,byReason:{}},syntacticUniqueCreditor:gapCounts(),otherFormatCorporate:gapCounts(),missingInstrumentProcess:{...gapCounts(),noticeCatalogAvailable:Array.isArray(notices),noticeMatches:gapCounts()}}};
+  processDiagnostics:{syntacticComparison:gapCounts(),syntacticCompetition:gapCounts(),officialReferences:gapCounts(),missingAtaCoverage:gapCounts(),nonSrpItemCoverage:{items:0,byReason:{}},nonSrpCreditorReferences:{items:0,byReason:{}},syntacticUniqueCreditor:gapCounts(),otherFormatCorporate:gapCounts(),missingInstrumentProcess:{...gapCounts(),noticeCatalogAvailable:Array.isArray(notices),noticeMatches:gapCounts()}}};
  for(const c of contracts){
   if(c.source!=='pncp'||!c.id)continue;
   if(!absent(c.process))append(rawInstrumentProcesses,c.process,c);
@@ -174,7 +174,15 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
        markGap(report.processDiagnostics.missingAtaCoverage,coverage,items);
        if(coverage==='non_srp')for(const item of explicitItems){
         const group=report.processDiagnostics.nonSrpItemCoverage;
-        group.items++;inc(group.byReason,nonSrpItemReason(tender,notice.pncpId,item,d.partyRef));
+        const itemReason=nonSrpItemReason(tender,notice.pncpId,item,d.partyRef);
+        group.items++;inc(group.byReason,itemReason);
+        if(itemReason==='creditor_observed'){
+         const direct=contracts.filter(c=>c.source==='pncp'&&(c.commitmentRefs||[]).includes(entry.id));
+         const cgu=index.cguEvidence.byNe.get(entry.id)||[];
+         const refGroup=report.processDiagnostics.nonSrpCreditorReferences;
+         const cguReason=!Array.isArray(cguContracts)?'not_supplied':cardinality(distinctCount(cgu));
+         refGroup.items++;inc(refGroup.byReason,'pncp_full_'+cardinality(distinctCount(direct))+'_cgu_direct_'+cguReason);
+        }
        }
       }
      }
@@ -225,6 +233,8 @@ export function planBlockedItemInstruments(index,contracts,{notices,atas,arpDeta
  const uniqueKeys=Object.keys(competition.byReason).filter(k=>k.startsWith('creditor_unique_short_none_full_none_'));
  if(focal.items!==(ataCoverage.itemsByReason.non_srp||0)||sumCounts(focal.byReason)!==focal.items||
     unique.notes!==uniqueKeys.reduce((n,k)=>n+competition.byReason[k],0)||unique.items!==uniqueKeys.reduce((n,k)=>n+competition.itemsByReason[k],0)||sumCounts(unique.byReason)!==unique.notes||sumCounts(unique.itemsByReason)!==unique.items)throw Error('A06.7/A06.8 conservation failure');
+ const refs=report.processDiagnostics.nonSrpCreditorReferences;
+ if(refs.items!==(focal.byReason.creditor_observed||0)||sumCounts(refs.byReason)!==refs.items)throw Error('A06.9 conservation failure');
  const hints=report.catalogTargetGaps.shortHints;
  if(hints.notes!==report.catalogTargetGaps.notes||hints.items!==report.catalogTargetGaps.items||
    sumCounts(hints.byReason)!==hints.notes||sumCounts(hints.itemsByReason)!==hints.items)

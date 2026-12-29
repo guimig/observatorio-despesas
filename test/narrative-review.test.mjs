@@ -4,13 +4,13 @@ import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {planNarrativeReviews,applyNarrativeReview,reviewDue,narrativeKey,
-  planCommitmentNarratives,planOtherDocumentNarratives} from '../src/narrative-review.mjs';
+  planCommitmentNarratives,planOtherDocumentNarratives,applyDocumentNarrativePatch,narrativeOwnerCounts} from '../src/narrative-review.mjs';
 import {refreshNarratives} from '../src/collect-public-narratives.mjs';
 import {normalizeNotice} from '../src/pncp-notices.mjs';
 import {mergeNotices,blankNotices,validateNotices} from '../src/pncp-notices-store.mjs';
 import {normalizePncp} from '../src/procurement.mjs';
 import {mergeProcurement,blankProcurement,validateProcurement} from '../src/procurement-store.mjs';
-import {emptyMonth,mergeMonth,validateMonth} from '../src/store.mjs';
+import {emptyMonth,mergeMonth,validateMonth,indexCommitmentOwners} from '../src/store.mjs';
 
 const now=new Date('2026-11-22T18:00:00Z');
 const object='Fornecimento de materiais e equipamentos para atividades administrativas.\n\n'+
@@ -270,5 +270,65 @@ test('A06.2 conserva falhas e distingue pagina repetida, valores invalidos e par
   assert.equal(report.reviewedCommitmentDates,0);
   assert.equal(await readFile(path,'utf8'),before);
   assert.ok(!JSON.stringify(report).includes('private@example.com'));
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('A06.2.1 omissao de NE bloqueia merge integral mas nao patch textual conservativo',()=>{
+ const date='2026-11-18',a='158459000012026NE000011',b='158459000012026NE000012',ob='158459000012026OB000013';
+ const make=(phase,documents,links=[])=>({documents,links,coverage:{date,phase,complete:true,count:documents.length,invalid:0}});
+ const docs=[{id:a,date,phase:1,cents:100,process:'23349.000001/2026-01'},{id:b,date,phase:1,cents:200}];
+ const month=mergeMonth(emptyMonth('2026-11'),'2026-11',[
+  make(1,docs),make(3,[{id:ob,date,phase:3,cents:100,paymentLinksChecked:true}],[{from:ob,to:a,cents:100}])
+ ],now).data;
+ month.itemsByDocument={[a]:[{seq:1,purchaseItem:'1',cents:100}]};
+ const patch=make(1,[{...docs[0],description:object,nature:{nd:'339030'}},
+  {id:'158459000012026NE000014',date,phase:1,cents:900,description:object}]);
+ assert.throws(()=>mergeMonth(month,month.month,[patch],now,{commitmentOwners:indexCommitmentOwners([month])}),{code:'CGU_NE_LISTING_CHANGED'});
+ const owners=narrativeOwnerCounts([month]);
+ const r=applyDocumentNarrativePatch(month,patch,{date,phase:1,now,owners});
+ assert.equal(r.stats.matched,1);assert.equal(r.stats.notObserved,1);
+ assert.equal(r.stats.knownOmitted,1);assert.equal(r.stats.sourceOnly,1);
+ assert.equal(r.data.documents.find(d=>d.id===a).description,object);
+ assert.equal(r.data.documents.find(d=>d.id===b).descriptionCheckedAt,undefined);
+ const strip=data=>{const c=structuredClone(data);delete c.updated_at;for(const d of c.documents){delete d.description;delete d.descriptionCheckedAt;}return c;};
+ assert.deepEqual(strip(r.data),strip(month));
+ assert.equal(applyDocumentNarrativePatch(r.data,patch,{date,phase:1,now,owners}).changed,false);
+});
+
+test('A06.2.2 patch rejeita escopo, valor, concorrencia e contexto; texto inseguro nao vaza',()=>{
+ const date='2026-11-18',ids=[1,2,3,4,5].map(n=>'158459000012026NE00002'+n);
+ const docs=ids.map(id=>({id,date,phase:1,cents:100,process:'23349.000001/2026-01'}));
+ const patch=documents=>({documents,links:[],coverage:{date,phase:1,complete:true,count:documents.length,invalid:0}});
+ const month=mergeMonth(emptyMonth('2026-11'),'2026-11',[patch(docs)],now).data;
+ const owners=narrativeOwnerCounts([month]);owners.set(ids[2],2);
+ const incoming=docs.map(d=>({...d,description:object}));
+ incoming[0].cents=999;incoming[1].process='23349.000002/2026-01';
+ incoming[3].description='private@example.com';delete incoming[4].description;
+ const args={date,phase:1,now,owners};
+ const r=applyDocumentNarrativePatch(month,patch(incoming),args);
+ assert.equal(r.stats.amountConflict,1);assert.equal(r.stats.contextConflict,1);assert.equal(r.stats.ambiguousOwner,1);
+ assert.equal(r.stats.checkedWithoutText,2);assert.equal(r.stats.recovered,0);
+ assert.ok(!JSON.stringify(r.data).includes('private@example.com'));
+ assert.deepEqual(r.data.documents.map(d=>d.descriptionCheckedAt),[undefined,undefined,undefined,'2026-11-22','2026-11-22']);
+ assert.throws(()=>applyDocumentNarrativePatch(month,patch([incoming[0],incoming[0]]),args),{code:'NARRATIVE_IDENTITY'});
+ assert.throws(()=>applyDocumentNarrativePatch(month,patch(incoming),{...args,phase:2}),{code:'NARRATIVE_COVERAGE'});
+ assert.throws(()=>applyDocumentNarrativePatch(month,patch([{...incoming[0],cents:null}]),args),{code:'NARRATIVE_IDENTITY'});
+ assert.equal(month.documents.every(d=>!d.descriptionCheckedAt),true);
+});
+
+test('A06.2.2 valores invalidos financeiros conservam documento e referencia, sem publicar texto',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'observatorio-narrative-invalid-'));
+ try{
+  await mkdir(join(root,'data','months'),{recursive:true});
+  const date='2026-11-18',id='158459264222026NS000014';
+  const patch={documents:[{id,date,phase:2,cents:100,liquidationLinksChecked:true}],links:[{from:id,to:'158459264222026NE000014',cents:100}],coverage:{date,phase:2,complete:true,count:1,invalid:0}};
+  const month=mergeMonth(emptyMonth('2026-11'),'2026-11',[patch],now).data;
+  const path=join(root,'data','months','2026-11.json'),before=JSON.stringify(month);
+  await writeFile(path,before);
+  await writeFile(join(root,'data','manifest.json'),JSON.stringify({schema_version:1,unit:'158459',status:'dados_publicados',months:['2026-11']}));
+  const r=await refreshNarratives({root,now,token:'dummy',scope:'cgu',collect:async()=>({...patch,documents:[{...patch.documents[0],cents:null,description:object}],coverage:{...patch.coverage,invalid:1}})});
+  assert.deepEqual(r.failureReasons,{financial_invalid_values:1});
+  assert.deepEqual(r.narrativeReview.invalidValueRows,{commitment:0,liquidation:1,payment:0});
+  assert.equal(await readFile(path,'utf8'),before);
  }finally{await rm(root,{recursive:true,force:true});}
 });

@@ -228,3 +228,18 @@ test('A06.7 itens nao SRP conservam estados observados sem inferir instrumento',
  assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
  for(const secret of [cnpj,p,purchase,id(1)])assert.ok(!JSON.stringify(g).includes(secret));
 });
+
+test('A06.9 separa referencia CGU direta de referencia PNCP integral sem inferir identidade',()=>{
+ const doc=d(1,{process:p,partyRef:cnpj});
+ const months=[{unit:'158459',month:'2026-11',documents:[doc],relations:[],itemsByDocument:{[doc.id]:[{seq:1,purchaseItem:'1',cents:100}]}}];
+ const notices=[{id:'n1',pncpId:purchase,source:'pncp',process:p,srp:false}];
+ const tender={procedures:[{pncpId:purchase,items:[{number:1,results:[{supplierCnpj:cnpj}]}]}]};
+ const cguContracts=[{id:100,refs:[doc.id]}];
+ const index=buildIntegratedIndex({months,contracts:[],notices,tender,cguContracts});
+ const r=buildContractRelationRecovery(index,[],{notices,atas:[],arpDetails:[],tender,cguContracts,now});
+ const g=r.report.blockedItemInstruments.processDiagnostics.nonSrpCreditorReferences;
+ assert.deepEqual(g,{items:1,byReason:{pncp_full_none_cgu_direct_unique:1}});
+ assert.equal(r.itemPriority.size+r.contextPriority.size+r.itemHintPriority.size,0);
+ assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
+ assert.ok(!JSON.stringify(g).includes(doc.id));
+});
