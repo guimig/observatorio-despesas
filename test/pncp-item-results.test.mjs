@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {resultUrl,normalizeResult,fetchItemResults,applyItemResults,planItemResults,resultKey,validateResults} from '../src/pncp-item-results.mjs';
+import {pncpAttemptKey} from '../src/pncp-recovery-control.mjs';
 import {validateTenderCatalog,planTenderItems} from '../src/collect-pncp-tender-items.mjs';
 const id='10635424000186-1-000001/2026',item={pncpId:id,number:1,description:'Material',quantity:8,scope:'ifc_tendered'};
 const row={numeroItem:1,sequencialResultado:1,situacaoCompraItemResultadoId:1,dataResultado:'2026-11-20',quantidadeHomologada:3.125,valorUnitarioHomologado:1.234,valorTotalHomologado:3.85625,tipoPessoa:'PJ',niFornecedor:'12345678000190',ordemClassificacaoSrp:1,numeroControlePNCPCompra:id};
@@ -42,4 +43,19 @@ test('rejeita quantidade ou valor unitario ausente e envelope sem contagem valid
  assert.throws(()=>normalizeResult({...row,valorUnitarioHomologado:undefined},id,1));
  await assert.rejects(fetchItemResults(item,{fetcher:async()=>({data:[row],totalPaginas:'invalido'})}));
  await assert.rejects(fetchItemResults(item,{fetcher:async()=>({data:[row],totalPaginas:0})}));
+});
+
+test('A07 reserva resultado focal pendente sem deslocar revisão, prioridade relacional ou cooldown',()=>{
+ const now=new Date('2026-11-24T12:00:00Z');
+ const items=Array.from({length:12},(_,i)=>({...item,number:i+1}));
+ const reviewed={...item,number:13,results:[]};
+ const p=[{pncpId:id,items:[...items,reviewed]}];
+ const focalTargets=new Set([id+'/11',id+'/12']),priorityTargets=new Set([id+'/1']);
+ let report;const plan=planItemResults(p,{now,slot:0,limit:6,focalTargets,priorityTargets,report:r=>report=r});
+ assert.equal(plan.length,6);assert.equal(new Set(plan.map(i=>i.number)).size,6);
+ assert.ok(plan.some(i=>i.number===1));assert.ok(plan.some(i=>i.number===13));
+ assert.ok(plan.some(i=>i.number===11));assert.equal(report.focalEligible,2);assert.equal(report.focalSelected,1);
+ const state={[pncpAttemptKey('result',id,11)]:'2026-11-24'};
+ const cooled=planItemResults(p,{now,state,slot:0,limit:6,focalTargets,priorityTargets,report:r=>report=r});
+ assert.ok(!cooled.some(i=>i.number===11));assert.ok(cooled.some(i=>i.number===12));assert.equal(report.focalEligible,1);
 });

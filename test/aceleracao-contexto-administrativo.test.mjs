@@ -226,6 +226,8 @@ test('A06.7 itens nao SRP conservam estados observados sem inferir instrumento',
  assert.equal(run({procedures:[]}).report.blockedItemInstruments.processDiagnostics.nonSrpItemCoverage.byReason.catalog_not_observed,5);
  assert.deepEqual([...run({procedures:[]}).focalCatalogPurchases],[purchase]);
  assert.equal(r.focalCatalogPurchases.size,0);
+ assert.deepEqual([...r.focalResultTargets],[purchase+'/1']);
+ assert.equal(r.report.blockedItemInstruments.processDiagnostics.focalResultTargets,1);
  assert.equal(r.itemPriority.size+r.contextPriority.size+r.itemHintPriority.size,0);
  assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
  for(const secret of [cnpj,p,purchase,id(1)])assert.ok(!JSON.stringify(g).includes(secret));
@@ -244,4 +246,19 @@ test('A06.9 separa referencia CGU direta de referencia PNCP integral sem inferir
  assert.equal(r.itemPriority.size+r.contextPriority.size+r.itemHintPriority.size,0);
  assert.ok(![...index.neEdges.values()].flat().some(e=>e.level==='confirmed'));
  assert.ok(!JSON.stringify(g).includes(doc.id));
+});
+
+test('A06.10 somente ID oficial institucional único vira alvo de consulta independente',()=>{
+ const raw='03349-000001-2026-01',canonical='03349.000001/2026-01';
+ const doc=d(1,{process:raw,partyRef:cnpj});
+ const first=c(8,{process:canonical,supplierCnpj:cnpj});first.id='pncp:'+first.pncpId;
+ const other=c(9,{process:raw,supplierCnpj:'98765432000100'});other.id='pncp:'+other.pncpId;
+ const months=[{unit:'158459',month:'2026-11',documents:[doc],relations:[],itemsByDocument:{[doc.id]:[{seq:1,purchaseItem:'1',cents:100}]}}];
+ const check=contracts=>{const index=buildIntegratedIndex({months,contracts});return buildContractRelationRecovery(index,contracts);};
+ const r=check([first,other]);
+ assert.deepEqual([...r.syntacticQueryTargets],[first.id]);assert.equal(r.itemPriority.size,0);
+ assert.ok(!JSON.stringify(r.report).includes(first.id));
+ assert.equal(check([{...first,commitmentStatus:'complete'},other]).syntacticQueryTargets.size,0);
+ assert.equal(check([{...first,id:'not-official'},other]).syntacticQueryTargets.size,0);
+ assert.equal(check([first,{...other,supplierCnpj:cnpj}]).syntacticQueryTargets.size,0);
 });

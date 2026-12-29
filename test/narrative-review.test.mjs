@@ -342,7 +342,7 @@ test('A06.2.3 descanso temporario substitui vaga por detalhe, ignora proprietari
  const state={[narrativeDayKey(docs[0].date,1)]:'2026-11-22'};
  const p=planCguNarrativeWork(months,{now,batch:1,state,allowDetail:true});
  assert.deepEqual(p.dates,[]);assert.equal(p.details[0].id,docs[0].id);
- assert.deepEqual(p.report,{eligibleDates:1,coolingDates:1,ambiguous:2,amountUnavailable:1,selectedDates:0,selectedDetails:1});
+ assert.deepEqual(p.report,{eligibleDates:1,coolingDates:1,ambiguous:2,amountUnavailable:1,selectedDates:0,selectedDetails:1,detailCandidates:1,detailUnsupported:0,detailCooling:0,detailEligible:1});
  state[narrativeDetailKey(docs[0])]='2026-11-22';
  assert.equal(planCguNarrativeWork(months,{now,batch:1,state,allowDetail:true}).dates[0].date,docs[1].date);
  assert.equal(planCguNarrativeWork(months,{now:new Date('2026-11-29T18:00:00Z'),batch:1,state,allowDetail:true}).dates[0].date,docs[0].date);
@@ -377,4 +377,17 @@ test('A06.2.3/A06.2.4 liquidacao invalida descansa e detalhe oficial preserva va
   const wrong=applyIndividualNarrative(month,{...patch.documents[0],cents:101,description:object},{target:patch.documents[0],now,owners:narrativeOwnerCounts([month])});
   assert.equal(wrong.status,'amountConflict');assert.equal(wrong.changed,false);
  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('A06.2.4 detalhe prioriza checkpoint antigo e não repete identidade em cooldown',()=>{
+ const docs=[{id:'158459000012026NE000041',date:'2026-11-20',phase:1,cents:100},
+  {id:'158459000012026NE000042',date:'2026-11-19',phase:1,cents:200},
+  {id:'158459000012026NE000043',date:'2026-11-19',phase:1,cents:300}];
+ const state={[narrativeDayKey(docs[0].date,1)]:'2026-11-22',[narrativeDayKey(docs[1].date,1)]:'2026-11-21'};
+ const run=()=>planCguNarrativeWork([{documents:docs}],{now,batch:1,state,allowDetail:true});
+ assert.equal(run().details[0].id,docs[1].id);assert.equal(run().report.detailEligible,3);
+ state[narrativeDetailKey(docs[1])]='2026-11-22';
+ assert.equal(run().details[0].id,docs[2].id);assert.equal(run().report.detailCooling,1);
+ assert.equal(run().dates.length+run().details.length,1);
+ assert.ok(!JSON.stringify(run().report).includes(docs[1].id));
 });

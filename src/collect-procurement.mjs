@@ -49,7 +49,8 @@ export async function scanPncpMonthly(month,{maxPages=15,scanScope=scanPncpScope
    if(result.skipped>classified)skippedReasons.unclassified=(skippedReasons.unclassified||0)+result.skipped-classified;
    scopeEvidence.push(org);records.push(...result.records);skipped+=result.skipped;
    scopeResults.push({scope,status:result.skipped?'partial':'complete',count:result.records.length,skipped:result.skipped,
-    ...(result.skipped?{skippedReasons}:{})});
+    ...(result.skipped?{skippedReasons,rejectionPartition:{beforeCutoff:skippedReasons.identity_before_cutoff||0,
+      otherRejected:result.skipped-(skippedReasons.identity_before_cutoff||0)}}:{})});
   }catch(error){
    scopeResults.push({scope,status:'unavailable',...describeCatalogFailure(error)});
    stop=pncpRestricted(error);
@@ -107,7 +108,7 @@ async function main(){
       const status=result.status||(result.skipped?'partial':'complete');
       scans.push({source,month,...result,status,...(status==='complete'&&closedMonth?{closedMonth:true}:{})});
       console.log('Fonte '+source+': '+result.records.length+' contrato(s) normalizados; '+
-        result.skipped+' registro(s) fora do esquema; estado '+status+'.');
+        result.skipped+' registro(s) recusados pelo esquema ou escopo; estado '+status+'.');
     }catch(error){
       // Falha externa não apaga um mês anteriormente coletado e validado.
       scans.push({source,month,status:'unavailable',records:[],...describeCatalogFailure(error)});
