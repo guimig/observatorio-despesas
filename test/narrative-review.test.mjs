@@ -404,3 +404,26 @@ test('A06.2.4.1 diagnóstico individual fechado não aceita fase inferida e não
  assert.deepEqual(result,{identity:'document_mismatch',phase:'unrecognized'});
  assert.ok(!JSON.stringify(result).includes('privado'));
 });
+
+test('A06.2.4.2 divergencias individuais classificadas sem alterar documento nem divulgar valores',()=>{
+ const date='2026-11-18',id='158459264222026NS000015';
+ const patch={documents:[{id,date,phase:2,cents:100,liquidationLinksChecked:true}],links:[{from:id,to:'158459264222026NE000015',cents:100}],coverage:{date,phase:2,complete:true,count:1,invalid:0}};
+ const month=mergeMonth(emptyMonth('2026-11'),'2026-11',[patch],now).data;
+ const before=structuredClone(month),target=patch.documents[0],owners=narrativeOwnerCounts([month]);
+ for(const [fields,status,comparison] of [
+  [{date:'2026-11-17'},'identity_unverified','date_same_month'],
+  [{date:'2026-10-18'},'identity_unverified','date_other_month_same_year'],
+  [{date:'2025-11-18'},'identity_unverified','date_other_year'],
+  [{date:null},'identity_unverified','date_unavailable'],
+  [{cents:0},'amountConflict','amount_zero_vs_nonzero'],
+  [{cents:-100},'amountConflict','amount_opposite_same_magnitude'],
+  [{cents:-200},'amountConflict','amount_opposite_different_magnitude'],
+  [{cents:125},'amountConflict','amount_same_sign_different_magnitude'],
+  [{cents:null},'amountConflict','amount_unavailable']
+ ]){
+  const out=applyIndividualNarrative(month,{...target,...fields,description:object},{target,now,owners});
+  assert.equal(out.comparison,comparison);assert.equal(out.status,status);assert.equal(out.changed,false);
+  assert.deepEqual(out.data,before);assert.deepEqual(month,before);
+  assert.ok(!JSON.stringify(out.comparison).includes(id));
+ }
+});

@@ -119,9 +119,11 @@ export function applyIndividualNarrative(month,row,{target,now=new Date(),owners
   doc.phase!==target.phase?'local_phase_mismatch':!row?'detail_missing':row.id!==doc.id?'detail_identity_mismatch':
   row.date!==doc.date?'detail_date_mismatch':row.phase!==doc.phase?'detail_phase_mismatch':
   doc.description?'text_present':!reviewDue(doc.descriptionCheckedAt,now)?'review_not_due':null;
- if(reason)return {changed:false,data:month,status:'identity_unverified',reason};
+ if(reason)return {changed:false,data:month,status:'identity_unverified',reason,
+  ...(reason==='detail_date_mismatch'?{comparison:typeof row.date!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(row.date)?'date_unavailable':row.date.slice(0,7)===doc.date.slice(0,7)?'date_same_month':row.date.slice(0,4)===doc.date.slice(0,4)?'date_other_month_same_year':'date_other_year'}:{})};
  const status=narrativeMatch(doc,row);
- if(status!=='matched')return {changed:false,data:month,status};
+ if(status!=='matched')return {changed:false,data:month,status,
+  ...(status==='amountConflict'?{comparison:!Number.isSafeInteger(doc.cents)||!Number.isSafeInteger(row.cents)?'amount_unavailable':doc.cents===0||row.cents===0?'amount_zero_vs_nonzero':Math.sign(doc.cents)!==Math.sign(row.cents)?(doc.cents===-row.cents?'amount_opposite_same_magnitude':'amount_opposite_different_magnitude'):'amount_same_sign_different_magnitude'}:{})};
  const next=structuredClone(month),d=next.documents.find(d=>d.id===doc.id),text=publicNarrativeText(row.description);
  if(text)d.description=text;
  d.descriptionCheckedAt=now.toISOString().slice(0,10);next.updated_at=now.toISOString();

@@ -47,12 +47,37 @@ jobs:
         run: |
           npm test
           npm run check:data
+      - uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/observatorio-proc-omission.json
+          key: proc-omission-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: proc-omission-v1-
+      - name: Registrar checkpoint operacional anterior
+        id: omission-before
+        run: |
+          file="$RUNNER_TEMP/observatorio-proc-omission.json"
+          if [ -f "$file" ]; then echo "digest=$(sha256sum "$file" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"; else echo 'digest=missing' >> "$GITHUB_OUTPUT"; fi
       - name: Consultar fontes públicas (sem token)
         id: collect
         env:
+          PROC_OMISSION_STATE_PATH: ${{ runner.temp }}/observatorio-proc-omission.json
           PROC_MONTH: ${{ inputs.month }}
           PROC_HISTORICAL: ${{ (inputs.historical || github.event.schedule == '35 3,15,23 * * *') && 'true' || 'false' }}
         run: npm run collect:contracts
+      - name: Comparar checkpoint operacional
+        id: omission-after
+        env:
+          BEFORE: ${{ steps.omission-before.outputs.digest }}
+        run: |
+          file="$RUNNER_TEMP/observatorio-proc-omission.json"
+          if [ -f "$file" ] && [ "$(sha256sum "$file" | cut -d ' ' -f1)" != "$BEFORE" ]; then echo 'changed=true' >> "$GITHUB_OUTPUT"; else echo 'changed=false' >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/cache/save@v4
+        if: steps.omission-after.outputs.changed == 'true'
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/observatorio-proc-omission.json
+          key: proc-omission-v1-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Validar arquivo contratual normalizado
         run: npm run check:data
       - name: Versionar somente contrato JSON modificado

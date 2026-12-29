@@ -6,7 +6,8 @@ import {appendFile} from 'node:fs/promises';
 import {CAMPUS_UG,CAMPUS_CNPJ,REITORIA_CNPJ,monthBounds,scanPncpScope,scanCompras,describeCatalogFailure,PNCP_SKIPPED_REASONS,requestPublicJSON,normalizePncp} from './procurement.mjs';
 import {contractDetailUrl} from './pncp-contract-link.mjs';
 import {listingConflict} from './catalog-listing-integrity.mjs';
-import {pncpRestricted} from './pncp-recovery-control.mjs';
+import {readOperationalState,saveOperationalState} from './operational-state.mjs';
+import {pncpRestricted,pncpAttemptKey,pncpAttemptCooling} from './pncp-recovery-control.mjs';
 import {writeProcurement,readProcurement} from './procurement-store.mjs';
 
 function selectedMonth(){
@@ -67,7 +68,7 @@ export async function scanPncpMonthly(month,{maxPages=15,scanScope=scanPncpScope
 }
 /** Apenas diagnóstico de uma omissão em lote integral, sem alterar o acervo.
  * Uma consulta lógica no saldo do teto preexistente do escopo; nunca publica ID. */
-export async function diagnoseOmittedInstrument(previous,scan,conflict,{maxPages=15,fetcher=requestPublicJSON}={}){
+export async function diagnoseOmittedInstrument(previous,scan,conflict,{maxPages=15,fetcher=requestPublicJSON,state={},now=new Date()}={}){
  if(scan?.source!=='pncp'||scan.status!=='complete'||scan.skipped!==0||conflict?.reason!=='listing_regression'||conflict.omitted!==1)
   return {status:'not_eligible',requests:0};
  const all=previous?.contracts||[],inScope=r=>r.source==='pncp'&&r.publishedMonth===scan.month;
@@ -83,13 +84,16 @@ export async function diagnoseOmittedInstrument(previous,scan,conflict,{maxPages
  if(slot?.status!=='complete'||!Number.isSafeInteger(slot.pagesUsed)||slot.pagesUsed<1||slot.pagesUsed>=maxPages)
   return {status:'no_spare_slot',requests:0};
  let url;try{url=contractDetailUrl(target.pncpId);}catch{return {status:'identity_not_eligible',requests:0};}
+ const key=pncpAttemptKey('omission_detail',target.id);
+ if(pncpAttemptCooling(state,key,now))return {status:'cooldown',requests:0};
+ const mark=()=>{state[key]=now.toISOString().slice(0,10);};
  try{
-  const raw=await fetcher(url);
+  const raw=await fetcher(url);mark();
   if(raw?.numeroControlePNCP!==target.pncpId)return {status:'identity_unverified',requests:1};
   const row=normalizePncp(raw);
   if(!row||row.orgCnpj!==target.orgCnpj||row.id!==target.id)return {status:'detail_not_verified',requests:1};
   return {status:row.publishedMonth===scan.month?'same_publication_month':'different_publication_month',requests:1};
- }catch(error){return {status:'unavailable',requests:1,...describeCatalogFailure(error)};}
+ }catch(error){if(!pncpRestricted(error))mark();return {status:'unavailable',requests:1,...describeCatalogFailure(error)};}
 }
 /** Uma rodada a cada quatro privilegia meses de assinatura CGU e seguintes ainda
  * sem cobertura PNCP. Assinatura nao e publicacao: trata-se de busca
@@ -146,10 +150,13 @@ async function main(){
     }
   }
   const outcome=await writeProcurement(process.cwd(),scans);
+  const statePath=process.env.PROC_OMISSION_STATE_PATH;
+  const state=await readOperationalState(statePath);
   for(const scan of scans){
     const conflict=(outcome.rejected||[]).find(r=>r.source===scan.source&&r.month===scan.month);
-    if(scan.source==='pncp'&&conflict)scan.omissionDiagnostic=await diagnoseOmittedInstrument(previous,scan,conflict);
+    if(scan.source==='pncp'&&conflict)scan.omissionDiagnostic=await diagnoseOmittedInstrument(previous,scan,conflict,{state});
   }
+  await saveOperationalState(statePath,state);
   await reportSourceStatus(scans,outcome.rejected||[]);
   console.log('Catálogo contratual: '+outcome.data.contracts.length+
     ' registro(s) acumulado(s); arquivo '+(outcome.changed?'alterado':'inalterado')+
