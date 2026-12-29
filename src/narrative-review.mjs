@@ -115,9 +115,11 @@ function narrativeMatch(doc,row){
 export function applyIndividualNarrative(month,row,{target,now=new Date(),owners}={}){
  validateMonth(month);
  const doc=month.documents.find(d=>d.id===target?.id);
- if(!doc||owners?.get(doc.id)!==1||doc.date!==target.date||doc.phase!==target.phase||
-    !row||row.id!==doc.id||row.date!==doc.date||row.phase!==doc.phase||
-    doc.description||!reviewDue(doc.descriptionCheckedAt,now))return {changed:false,data:month,status:'identity_unverified'};
+ const reason=!doc?'local_missing':owners?.get(doc.id)!==1?'owner_unverified':doc.date!==target.date?'local_date_mismatch':
+  doc.phase!==target.phase?'local_phase_mismatch':!row?'detail_missing':row.id!==doc.id?'detail_identity_mismatch':
+  row.date!==doc.date?'detail_date_mismatch':row.phase!==doc.phase?'detail_phase_mismatch':
+  doc.description?'text_present':!reviewDue(doc.descriptionCheckedAt,now)?'review_not_due':null;
+ if(reason)return {changed:false,data:month,status:'identity_unverified',reason};
  const status=narrativeMatch(doc,row);
  if(status!=='matched')return {changed:false,data:month,status};
  const next=structuredClone(month),d=next.documents.find(d=>d.id===doc.id),text=publicNarrativeText(row.description);

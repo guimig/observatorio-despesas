@@ -6,7 +6,7 @@ import {
  paginate,requestPublicJSON,describeCatalogFailure,HttpFailure
 } from '../src/procurement.mjs';
 import {blankProcurement,mergeProcurement,validateProcurement} from '../src/procurement-store.mjs';
-import {scanPncpMonthly,summarizeContractScans} from '../src/collect-procurement.mjs';
+import {scanPncpMonthly,summarizeContractScans,diagnoseOmittedInstrument} from '../src/collect-procurement.mjs';
 
 const idReitoria=REITORIA_CNPJ+'-2-000001/2026';
 const idCampus=CAMPUS_CNPJ+'-2-000001/2026';
@@ -401,4 +401,28 @@ test('A06.11 instrumentos anteriores ao recorte em publicação posterior perman
  assert.ok(!JSON.stringify(result.scopeResults).includes(rows[0].numeroControlePNCP));
  const summary=summarizeContractScans([{source:'pncp',month:'2024-04',...result}]);
  assert.equal(summary.status,'partial');
+});
+
+test('A06.11.1 detalhe de omissão único cabe no teto e não altera guarda ou publica identidade',async()=>{
+ const old=normalizePncp(fixture()),current=normalizePncp(fixture(idCampus));
+ const previous={...blankProcurement(),contracts:[old],coverage:[{source:'pncp',month:'2026-11',status:'complete',count:1,skipped:0}]};
+ const before=structuredClone(previous);
+ const scan={source:'pncp',month:'2026-11',status:'complete',records:[current],skipped:0,
+  scopeResults:[{scope:'reitoria',status:'complete',pagesUsed:14}]};
+ const outcome=mergeProcurement(previous,[scan]);
+ const conflict=outcome.rejected[0];
+ assert.equal(conflict.reason,'listing_regression');assert.deepEqual(outcome.data.contracts,[old]);
+ let calls=0;
+ const fetcher=async url=>{calls++;assert.ok(url.endsWith('/contratos/2026/1'));return fixture();};
+ const result=await diagnoseOmittedInstrument(previous,scan,conflict,{fetcher});
+ assert.deepEqual(result,{status:'same_publication_month',requests:1});
+ assert.ok(!JSON.stringify(result).includes(idReitoria));
+ const moved=await diagnoseOmittedInstrument(previous,scan,conflict,{fetcher:async()=>({...fixture(),dataPublicacaoPncp:'2026-12-01'})});
+ assert.equal(moved.status,'different_publication_month');
+ const wrong=await diagnoseOmittedInstrument(previous,scan,conflict,{fetcher:async()=>fixture(idCampus)});
+ assert.equal(wrong.status,'identity_unverified');
+ assert.equal((await diagnoseOmittedInstrument(previous,scan,{...conflict,omitted:2},{fetcher})).requests,0);
+ assert.equal((await diagnoseOmittedInstrument(previous,scan,{...conflict,retained:2},{fetcher})).requests,0);
+ assert.equal((await diagnoseOmittedInstrument(previous,scan,conflict,{maxPages:14,fetcher})).status,'no_spare_slot');
+ assert.equal(calls,1);assert.deepEqual(previous,before);
 });

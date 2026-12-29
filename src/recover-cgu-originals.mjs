@@ -190,6 +190,18 @@ export function chooseNeBatch(targets,{limit=3,slot=0}={}){
  return ordered.slice(offset,offset+limit);
 }
 
+/** Diagnóstico fechado dos campos obrigatórios, sem valor, ID ou conteúdo bruto.
+ * Ausência de uma fase explícita continua sendo recusa, ainda que o ID sugira fase. */
+export function summarizeNarrativeDetailFields(target,payload){
+ if(!payload||typeof payload!=='object'||Array.isArray(payload))return {identity:'invalid_shape',phase:'invalid_shape'};
+ const missing=v=>v===undefined||v===null||v==='';
+ const identity=missing(payload.documento)?'document_not_provided':payload.documento!==target.id?'document_mismatch':
+  missing(payload.codigoUg)?'ug_not_provided':String(payload.codigoUg)!=='158459'?'ug_mismatch':'confirmed';
+ const phase=typeof payload.fase==='string'?payload.fase.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,''):payload.fase;
+ const accepted=[[1,'1','empenho','empenhos','1 - empenho'],[2,'2','liquidacao','liquidacoes','2 - liquidacao'],[3,'3','pagamento','pagamentos','3 - pagamento']];
+ const actual=accepted.findIndex(values=>values.includes(phase))+1;
+ return {identity,phase:missing(phase)?'not_provided':actual===target.phase?'confirmed':actual?'other_known_phase':'unrecognized'};
+}
 /** Falha fechada se data, UG, fase ou identidade do retorno nao coincidem. */
 export function normalizeOriginalDetail(id,payload,{now=new Date()}={}){
  if(!NOTE.test(id)||!payload||typeof payload!=='object'||

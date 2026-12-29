@@ -391,3 +391,16 @@ test('A06.2.4 detalhe prioriza checkpoint antigo e não repete identidade em coo
  assert.equal(run().dates.length+run().details.length,1);
  assert.ok(!JSON.stringify(run().report).includes(docs[1].id));
 });
+
+test('A06.2.4.1 diagnóstico individual fechado não aceita fase inferida e não divulga campos',async()=>{
+ const {summarizeNarrativeDetailFields,normalizeOriginalDetail}=await import('../src/recover-cgu-originals.mjs');
+ const id='158459000012026NE000041',target={id,phase:1};
+ const raw={documento:id,codigoUg:'158459',data:'18/11/2026',observacao:'texto privado sintético'};
+ assert.deepEqual(summarizeNarrativeDetailFields(target,raw),{identity:'confirmed',phase:'not_provided'});
+ assert.throws(()=>normalizeOriginalDetail(id,raw,{now}),{code:'phase_unverified'});
+ assert.deepEqual(summarizeNarrativeDetailFields(target,{...raw,fase:'Liquidação'}),{identity:'confirmed',phase:'other_known_phase'});
+ assert.deepEqual(summarizeNarrativeDetailFields(target,{...raw,fase:'Empenho',codigoUg:null}),{identity:'ug_not_provided',phase:'confirmed'});
+ const result=summarizeNarrativeDetailFields(target,{...raw,documento:'divergente',fase:'texto privado sintético'});
+ assert.deepEqual(result,{identity:'document_mismatch',phase:'unrecognized'});
+ assert.ok(!JSON.stringify(result).includes('privado'));
+});
