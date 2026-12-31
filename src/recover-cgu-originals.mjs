@@ -202,6 +202,36 @@ export function summarizeNarrativeDetailFields(target,payload){
  const actual=accepted.findIndex(values=>values.includes(phase))+1;
  return {identity,phase:missing(phase)?'not_provided':actual===target.phase?'confirmed':actual?'other_known_phase':'unrecognized'};
 }
+/** A06.2.4.3: diagnostico de proveniencia apenas para recusas ja verificadas.
+ * Datas observadas de listagem nao sao prova de emissao; nenhum valor bruto sai daqui. */
+export function summarizeNarrativeProvenance({target,payload,row,month,months=[],comparison}){
+ const local=month.documents.find(d=>d.id===target.id&&d.date===target.date&&d.phase===target.phase);
+ if(!local||!row||row.id!==local.id||row.phase!==local.phase||!payload||typeof payload!=='object')throw coded('detail_invalid');
+ const coverage=month.coverage.find(c=>c.date===local.date&&c.phase===local.phase);
+ const localCoverage=!coverage?'coverage_absent':coverage.complete===true?'listing_complete':
+  coverage.reason==='consulta_individual'?'partial_individual_marker':'partial_other';
+ if(comparison==='date_other_month_same_year'||comparison==='date_same_month'||comparison==='date_other_year'||comparison==='date_unavailable'){
+  const relation=value=>{
+   if(value===undefined||value===null||value==='')return 'not_provided';
+   const date=dateFromSource(value);
+   if(!date)return 'invalid';
+   if(date===local.date)return 'matches_local';
+   if(date===row.date)return 'matches_detail';
+   return 'different_from_both';
+  };
+  const observed=local.phase===1&&months.some(m=>m.commitmentObservations?.some(o=>o.id===local.id&&o.ownerDate===local.date&&o.date===row.date));
+  return {localCoverage,sourceData:relation(payload.data),sourceEmission:relation(payload.dataEmissao),sourceDocument:relation(payload.dataDocumento),
+   alternateListing:local.phase===1?(observed?'detail_date_observed':'detail_date_not_observed'):'not_applicable'};
+ }
+ if(comparison==='amount_unavailable'){
+  const localKnown=Number.isSafeInteger(local.cents),remoteKnown=Number.isSafeInteger(row.cents);
+  const raw=payload.valor;
+  return {localCoverage,amountSide:!localKnown&&!remoteKnown?'both_unavailable':localKnown&&!remoteKnown?'remote_unavailable':!localKnown&&remoteKnown?'local_unavailable':'both_available',
+   remoteValue:raw===undefined||raw===null||typeof raw==='string'&&!raw.trim()?'not_provided':remoteKnown?'normalized':'not_normalized',
+   localValueSource:local.valueSource==='impactos_cgu'?'impactos_cgu':'no_explicit_value_source'};
+ }
+ throw coded('detail_invalid');
+}
 /** Falha fechada se data, UG, fase ou identidade do retorno nao coincidem. */
 export function normalizeOriginalDetail(id,payload,{now=new Date()}={}){
  if(!NOTE.test(id)||!payload||typeof payload!=='object'||
