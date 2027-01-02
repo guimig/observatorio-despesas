@@ -451,3 +451,16 @@ test('A06.11.2 HTTP410 usa cooldown por identidade, sem liberar a regressao ou g
  const otherConflict=mergeProcurement(otherPrevious,[scan]).rejected[0];
  assert.equal((await diagnoseOmittedInstrument(otherPrevious,scan,otherConflict,{state,fetcher,now:new Date('2026-12-03T12:00Z')})).requests,1);
 });
+
+test('A06.11.4 cooldown por fonte e competencia preserva pendencia e permite rodizio',async()=>{
+ const {planContractRecovery,contractMonthKey}=await import('../src/collect-procurement.mjs');
+ const now=new Date('2024-03-02T12:00:00Z'),coverage=['2024-01','2024-02'].flatMap(month=>['pncp','compras'].map(source=>({month,source,status:'partial',skipped:1})));
+ const state={[contractMonthKey('2024-01','pncp')]:'2024-03-02',[contractMonthKey('2024-01','compras')]:'2024-03-02'};
+ assert.deepEqual(planContractRecovery(coverage,[],{now,slot:1,state}),{month:'2024-02',missing:[],pending:['pncp','compras']});
+ state[contractMonthKey('2024-02','pncp')]='2024-03-02';
+ assert.deepEqual(planContractRecovery(coverage,[{signed:'2024-02-01'}],{now,slot:4,state}),{month:'2024-02',missing:[],pending:['compras']});
+ state[contractMonthKey('2024-02','compras')]='2024-03-02';
+ assert.deepEqual(planContractRecovery(coverage,[],{now,slot:1,state}),{reason:'cooldown',pending:[]});
+ assert.notEqual(planContractRecovery(coverage,[],{now:new Date('2024-03-04T12:00:00Z'),slot:1,state}).reason,'cooldown');
+ assert.equal(coverage.every(c=>c.status==='partial'),true);
+});

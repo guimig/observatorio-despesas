@@ -87,7 +87,7 @@ export async function refreshNarratives({
   const fail=(stage,reason)=>{report.failures++;const k=stage+'_'+reason;report.failureReasons[k]=(report.failureReasons[k]||0)+1;};
   if(classificationDays)Object.assign(report,{classificationSelection,classificationDates:classificationPlan.length,reviewedClassificationDates:0,classifiedDocuments:0,classificationSkipped:0,ndRecovered:0,ndConflicts:0,classificationFailedAttempts:0,classificationUnmatchedDates:0,administrativeContext:{reviewedDates:0,failedDates:0,targeted:0,matched:0,conflicts:0,processRecovered:0,creditorRecovered:0,documentsRecovered:0,eligibleAfter:0}});
   if(dryRun)return report;
-  report.narrativeReview={commitment:{},financial:{},individual:{},individualByGroup:{commitment:{statuses:{},identity:{},phase:{},patchReasons:{},comparisons:{},dateProvenance:{},amountProvenance:{}},financial:{statuses:{},identity:{},phase:{},patchReasons:{},comparisons:{},dateProvenance:{},amountProvenance:{}}},cooldownRecorded:{commitment:0,financial:0},requestsByStage:{commitment:0,financial:0,individual:0},invalidValueRows:{commitment:0,liquidation:0,payment:0}};
+  report.narrativeReview={commitment:{},financial:{},individual:{},individualByGroup:{commitment:{statuses:{},identity:{},phase:{},patchReasons:{},comparisons:{},dateProvenance:{},amountProvenance:{}},financial:{statuses:{},identity:{},phase:{},patchReasons:{},comparisons:{},dateProvenance:{},amountProvenance:{}}},cooldownRecorded:{commitment:0,financial:0},requestsByStage:{commitment:0,financial:0,individual:0},invalidValueRows:{commitment:0,liquidation:0,payment:0},invalidValueKinds:{commitment:{},liquidation:{},payment:{}}};
   let nextNotices=notices,nextContracts=contracts;
   for(const item of noticePlan){
     try{
@@ -162,11 +162,16 @@ export async function refreshNarratives({
   const reviewText=async(date,phase,stage)=>{
     let failureStage='collection_exception';const before=requests();
     try{
-      const patch=await collect(brDate(date),phase,{token,maxPages:30,maxImpactPages:8,deferLiquidationValues:phase===2,...(budget?{budget}:{})});
+      const patch=await collect(brDate(date),phase,{token,maxPages:30,maxImpactPages:8,deferLiquidationValues:phase===2,diagnoseInvalidValues:true,...(budget?{budget}:{})});
       if(patch.coverage.complete!==true||patch.coverage.invalid!==0){
         if(Number.isSafeInteger(patch.coverage.invalid)&&patch.coverage.invalid>0){
           const key=phase===1?'commitment':phase===2?'liquidation':'payment';
+          const kinds=patch.invalidValueKinds??{unknown:patch.coverage.invalid};
+          const allowed=['missing','blank','non_numeric_syntax','numeric_uninterpretable','unsafe_range','nonfinite','unsupported_type','unknown'];
+          if(Object.entries(kinds).some(([k,n])=>!allowed.includes(k)||!Number.isSafeInteger(n)||n<0)||Object.values(kinds).reduce((n,v)=>n+v,0)!==patch.coverage.invalid)throw Error('Invalid value diagnostic conservation failure');
           report.narrativeReview.invalidValueRows[key]+=patch.coverage.invalid;
+          const bucket=report.narrativeReview.invalidValueKinds[key];
+          for(const [k,n] of Object.entries(kinds))bucket[k]=(bucket[k]||0)+n;
         }
         if(patch.coverage.complete===true&&Number.isSafeInteger(patch.coverage.invalid)&&patch.coverage.invalid>0)markCooling(date,phase,stage);
         fail(stage,coverageFailure(patch.coverage));return;
@@ -245,8 +250,8 @@ export async function refreshNarratives({
      groups.some(g=>total(g.identity)!==total(g.phase)||total(g.identity)>total(g.statuses)||
        total(g.patchReasons)!==(g.statuses.identity_unverified||0)||
        total(g.comparisons)!==(g.patchReasons.detail_date_mismatch||0)+(g.statuses.amountConflict||0)||
-       ['localCoverage','sourceData','sourceEmission','sourceDocument','alternateListing'].some(k=>total(g.dateProvenance[k]||{})!==(g.patchReasons.detail_date_mismatch||0))||
-       ['localCoverage','amountSide','remoteValue','localValueSource'].some(k=>total(g.amountProvenance[k]||{})!==(g.comparisons.amount_unavailable||0))))
+       ['localCoverage','sourceData','sourceEmission','sourceDocument','alternateListing','alternateCoverage'].some(k=>total(g.dateProvenance[k]||{})!==(g.patchReasons.detail_date_mismatch||0))||
+       ['localCoverage','amountSide','remoteValue','localValueSource','remoteInputKind'].some(k=>total(g.amountProvenance[k]||{})!==(g.comparisons.amount_unavailable||0))))
    throw Error('Narrative individual diagnostic conservation failure');
   report.narrativeReview.individualDeferred=selectedDetails-attemptedDetails;
   if(report.narrativeReview.individualDeferred<0||attemptedDetails!==report.reviewedIndividualDocuments+

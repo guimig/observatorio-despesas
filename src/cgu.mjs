@@ -39,6 +39,21 @@ export function parseMoneyCents(value) {
   return Number.isSafeInteger(cents) ? cents : null;
 }
 
+/** Categoria fechada do valor de origem, sem o divulgar ou alterar o parser. */
+export function moneyInputKind(value) {
+  if (value === undefined || value === null) return 'missing';
+  if (typeof value === 'string' && !value.trim()) return 'blank';
+  if (parseMoneyCents(value) !== null) return 'normalized';
+  if (typeof value === 'number') return Number.isFinite(value) ? 'unsafe_range' : 'nonfinite';
+  if (typeof value !== 'string') return 'unsupported_type';
+  let candidate=value.trim().replace(/\s|R\$/gi,'');
+  if (/^\(.*\)$/.test(candidate)) candidate=candidate.slice(1,-1);
+  if (!/^-?[\d.,]+$/.test(candidate)) return 'non_numeric_syntax';
+  if (candidate.includes(',')) candidate=candidate.replace(/\./g,'').replace(',','.');
+  else if (/^-?\d{1,3}(?:\.\d{3})+$/.test(candidate)) candidate=candidate.replace(/\./g,'');
+  return Number.isFinite(Number(candidate)) ? 'unsafe_range' : 'numeric_uninterpretable';
+}
+
 export function isoDate(brDate) {
   if (!/^\d{2}\/\d{2}\/20\d{2}$/.test(brDate)) throw Error('Data CGU inválida');
   const [d, m, y] = brDate.split('/').map(Number);
@@ -277,11 +292,11 @@ export async function resolveLiquidation(id, {
 
 export async function collectDayPhase(date, phase, {
   token, maxPages = 30, maxImpactPages = 8,
-  getDocuments = requestDocuments, getImpacts = requestImpacts, budget, deferLiquidationValues=false
+  getDocuments = requestDocuments, getImpacts = requestImpacts, budget, deferLiquidationValues=false, diagnoseInvalidValues=false
 } = {}) {
   if(!inScopeDate(isoDate(date)))throw Error('Consulta anterior ao recorte de 2024');
   const limit = integer(maxPages, 30, 80);
-  const found = new Map(), pageKeys = new Set();
+  const found = new Map(), pageKeys = new Set(), valueKinds = new Map();
   const links = [];
   let complete = false, reason = null;
   for (let page = 1; page <= limit; page++) {
@@ -296,6 +311,7 @@ export async function collectDayPhase(date, phase, {
       const previous = found.get(doc.id);
       if (previous && previous.cents !== doc.cents) throw Error('Documento CGU duplicado divergente');
       found.set(doc.id, doc);
+      if(diagnoseInvalidValues&&doc.cents===null)valueKinds.set(doc.id,moneyInputKind(row.valor));
     }
   }
   if (!complete && !reason) reason = 'limite_paginas';
@@ -322,7 +338,12 @@ export async function collectDayPhase(date, phase, {
     ...(reason ? { reason } : {}),
     ...(unresolvedLinks ? { unlinked: unresolvedLinks } : {})
   };
-  return { documents, links, coverage };
+  const invalidValueKinds={};
+  if(diagnoseInvalidValues)for(const doc of documents)if(doc.cents===null){
+    const kind=valueKinds.get(doc.id)||'unknown';
+    invalidValueKinds[kind]=(invalidValueKinds[kind]||0)+1;
+  }
+  return { documents, links, coverage, ...(diagnoseInvalidValues?{invalidValueKinds}:{}) };
 }
 
 export async function collectWindow({

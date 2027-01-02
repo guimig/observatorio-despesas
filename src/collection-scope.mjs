@@ -25,7 +25,7 @@ export function scopeMonths(now=new Date(),{includeCurrent=true}={}){
 /** Uma consulta integral durante o mes corrente nao comprova cobertura do mes encerrado. */
 export function closedCatalogCoverage(c){return c?.status==='complete'&&(c.skipped||0)===0&&c.closedMonth===true}
 /** Completo exige evidencia por fonte/modalidade; ausencia nunca e zero. */
-export function planCatalogMonth(coverage,{keys,kind,now=new Date(),slot=Math.floor(now.getTime()/28800000)}={}){
+export function planCatalogMonth(coverage,{keys,kind,now=new Date(),slot=Math.floor(now.getTime()/28800000),eligible=()=>true}={}){
  if(!Array.isArray(keys)||!keys.length||!['source','modality'].includes(kind)||!Number.isSafeInteger(slot)||slot<0)
   throw Error('Plano de cobertura contratual invalido');
  const months=scopeMonths(now,{includeCurrent:false}),byMonth=new Map();
@@ -35,7 +35,7 @@ export function planCatalogMonth(coverage,{keys,kind,now=new Date(),slot=Math.fl
  }
  const pending=months.map(month=>{
   const checks=byMonth.get(month)||new Map();
-  return {month,missing:keys.filter(k=>!checks.has(k)),pending:keys.filter(k=>!closedCatalogCoverage(checks.get(k)))};
+  return {month,missing:keys.filter(k=>!checks.has(k)&&eligible(month,k)),pending:keys.filter(k=>!closedCatalogCoverage(checks.get(k))&&eligible(month,k))};
  }).filter(x=>x.pending.length);
  const never=pending.filter(x=>x.missing.length);
  const candidates=never.length?never:pending;
