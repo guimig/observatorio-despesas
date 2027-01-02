@@ -11,7 +11,7 @@ import {extractAraquariNeEvidence} from '../assets/procurement-links.js';
 import {readFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {normalizeDocument} from './cgu.mjs';
+import {normalizeDocument,moneyInputKind} from './cgu.mjs';
 import {detailUrl} from './inspect-cgu-siafi.mjs';
 import {persistTargetedOriginal,persistTargetedDocument,validateManifest,validateMonth,validatePublishedData}
  from './store.mjs';
@@ -221,14 +221,15 @@ export function summarizeNarrativeProvenance({target,payload,row,month,months=[]
   };
   const observed=local.phase===1&&months.some(m=>m.commitmentObservations?.some(o=>o.id===local.id&&o.ownerDate===local.date&&o.date===row.date));
   return {localCoverage,sourceData:relation(payload.data),sourceEmission:relation(payload.dataEmissao),sourceDocument:relation(payload.dataDocumento),
-   alternateListing:local.phase===1?(observed?'detail_date_observed':'detail_date_not_observed'):'not_applicable'};
+   alternateListing:local.phase===1?(observed?'detail_date_observed':'detail_date_not_observed'):'not_applicable',
+   alternateCoverage:!observed?'not_applicable':months.some(m=>m.coverage?.some(c=>c.date===row.date&&c.phase===1&&c.complete===true))?'listing_complete':'listing_not_complete_or_absent'};
  }
  if(comparison==='amount_unavailable'){
   const localKnown=Number.isSafeInteger(local.cents),remoteKnown=Number.isSafeInteger(row.cents);
   const raw=payload.valor;
   return {localCoverage,amountSide:!localKnown&&!remoteKnown?'both_unavailable':localKnown&&!remoteKnown?'remote_unavailable':!localKnown&&remoteKnown?'local_unavailable':'both_available',
    remoteValue:raw===undefined||raw===null||typeof raw==='string'&&!raw.trim()?'not_provided':remoteKnown?'normalized':'not_normalized',
-   localValueSource:local.valueSource==='impactos_cgu'?'impactos_cgu':'no_explicit_value_source'};
+   localValueSource:local.valueSource==='impactos_cgu'?'impactos_cgu':'no_explicit_value_source',remoteInputKind:moneyInputKind(raw)};
  }
  throw coded('detail_invalid');
 }

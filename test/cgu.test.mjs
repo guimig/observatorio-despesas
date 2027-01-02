@@ -242,3 +242,23 @@ test('janela recente inclui o dia corrente de Brasília e retém outras fases se
     onPhaseFailure:()=>{}
   }),/toda a janela/);
 });
+
+test('A06.2.4.4 classifica valores rejeitados sem divulgar conteudo nem alterar cobertura',async()=>{
+ const {moneyInputKind}=await import('../src/cgu.mjs');
+ assert.equal(moneyInputKind(null),'missing');
+ assert.equal(moneyInputKind(' '),'blank');
+ assert.equal(moneyInputKind('texto privado'),'non_numeric_syntax');
+ assert.equal(moneyInputKind('1,2,3'),'numeric_uninterpretable');
+ assert.equal(moneyInputKind(1e30),'unsafe_range');
+ assert.equal(moneyInputKind({valor:12}),'unsupported_type');
+ assert.equal(moneyInputKind(0),'normalized');
+ const rows=[row(ns,'texto privado'),row('158459000012026NS000002',null),row('158459000012026NS000003',0)];
+ const getDocuments=async(_date,_phase,page)=>page===1?rows:[];
+ const base={getDocuments,deferLiquidationValues:true};
+ const standard=await collectDayPhase('18/11/2026',2,base);
+ const {invalidValueKinds,...diagnostic}=await collectDayPhase('18/11/2026',2,{...base,diagnoseInvalidValues:true});
+ assert.deepEqual(diagnostic,standard);
+ assert.deepEqual(invalidValueKinds,{non_numeric_syntax:1,missing:1});
+ assert.equal(standard.coverage.invalid,2);
+ assert.ok(!JSON.stringify(invalidValueKinds).includes('privado'));
+});

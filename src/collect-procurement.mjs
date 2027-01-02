@@ -98,8 +98,12 @@ export async function diagnoseOmittedInstrument(previous,scan,conflict,{maxPages
 /** Uma rodada a cada quatro privilegia meses de assinatura CGU e seguintes ainda
  * sem cobertura PNCP. Assinatura nao e publicacao: trata-se de busca
  * exploratoria, nao de equivalencia ou cobertura de um contrato. */
-export function planContractRecovery(coverage,cguContracts,{now=new Date(),slot=Math.floor(now.getTime()/28800000)}={}){
- const regular=planCatalogMonth(coverage,{keys:['pncp','compras'],kind:'source',now,slot});
+export const contractMonthKey=(month,source)=>pncpAttemptKey('contract_month_partial',month,source);
+export function planContractRecovery(coverage,cguContracts,{now=new Date(),slot=Math.floor(now.getTime()/28800000),state={}}={}){
+ const eligible=(month,source)=>!pncpAttemptCooling(state,contractMonthKey(month,source),now);
+ const opts={keys:['pncp','compras'],kind:'source',now,slot};
+ const regular=planCatalogMonth(coverage,{...opts,eligible});
+ if(!regular&&planCatalogMonth(coverage,opts))return {reason:'cooldown',pending:[]};
  if(!regular||slot%4!==0)return regular;
  const current=brazilMonth(now),counts=new Map();
  for(const c of cguContracts||[]){
@@ -110,7 +114,7 @@ export function planContractRecovery(coverage,cguContracts,{now=new Date(),slot=
   for(let offset=0;offset<=2;offset++){
    const date=new Date(first+'-01T00:00:00Z');date.setUTCMonth(date.getUTCMonth()+offset);
    const month=date.toISOString().slice(0,7);
-   if(month<current&&!closedCatalogCoverage((coverage||[]).find(x=>x.source==='pncp'&&x.month===month)))
+   if(month<current&&eligible(month,'pncp')&&!closedCatalogCoverage((coverage||[]).find(x=>x.source==='pncp'&&x.month===month)))
     counts.set(month,(counts.get(month)||0)+3-offset);
   }
  }
@@ -122,7 +126,14 @@ export function planContractRecovery(coverage,cguContracts,{now=new Date(),slot=
 async function main(){
   const previous=await readProcurement(process.cwd());
   const historical=!process.env.PROC_MONTH&&process.env.PROC_HISTORICAL==='true';
-  const plan=historical?planContractRecovery(previous?.coverage,(await readCguContractEvidence(process.cwd())).contracts):null;
+  const statePath=process.env.PROC_OMISSION_STATE_PATH;
+  const now=new Date(),state=await readOperationalState(statePath,{now});
+  const plan=historical?planContractRecovery(previous?.coverage,(await readCguContractEvidence(process.cwd())).contracts,{now,state}):null;
+  if(plan?.reason==='cooldown'){
+    console.log('Recuperacao historica contratual adiada: competencias pendentes em cooldown, nenhuma consulta.');
+    if(!process.argv.includes('--dry-run')&&process.env.GITHUB_OUTPUT)await appendFile(process.env.GITHUB_OUTPUT,'status=partial\n');
+    return;
+  }
   if(historical&&!plan){console.log('Cobertura historica contratual completa no recorte.');if(!process.argv.includes('--dry-run'))await reportSourceStatus([]);return}
   const month=plan?.month||selectedMonth();
   monthBounds(month);
@@ -150,11 +161,17 @@ async function main(){
     }
   }
   const outcome=await writeProcurement(process.cwd(),scans);
-  const statePath=process.env.PROC_OMISSION_STATE_PATH;
-  const state=await readOperationalState(statePath);
   for(const scan of scans){
     const conflict=(outcome.rejected||[]).find(r=>r.source===scan.source&&r.month===scan.month);
-    if(scan.source==='pncp'&&conflict)scan.omissionDiagnostic=await diagnoseOmittedInstrument(previous,scan,conflict,{state});
+    if(scan.source==='pncp'&&conflict)scan.omissionDiagnostic=await diagnoseOmittedInstrument(previous,scan,conflict,{state,now});
+    // Apenas agenda historica: nao encerrar competencia por cooldown nem
+    // bloquear fonte independente. Restricoes HTTP nao viram tentativa normal.
+    if(historical){
+      const key=contractMonthKey(scan.month,scan.source);
+      const restricted=[scan,...(scan.scopeResults||[])].some(r=>[401,403,429].includes(r.httpStatus));
+      if(!restricted&&(scan.status==='partial'||conflict?.reason==='listing_regression'))state[key]=now.toISOString().slice(0,10);
+      else if(scan.status==='complete'&&!conflict)delete state[key];
+    }
   }
   await saveOperationalState(statePath,state);
   await reportSourceStatus(scans,outcome.rejected||[]);

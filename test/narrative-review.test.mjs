@@ -437,7 +437,7 @@ test('A06.2.4.3 proveniencia de data distingue campos oficiais e aparicao local 
  const months=[month,{commitmentObservations:[{id:target.id,ownerDate:target.date,date:row.date}]}];
  const before=structuredClone([target,row,month,raw,months]);
  const result=summarizeNarrativeProvenance({target,payload:raw,row,month,months,comparison:'date_other_month_same_year'});
- assert.deepEqual(result,{localCoverage:'listing_complete',sourceData:'matches_detail',sourceEmission:'matches_detail',sourceDocument:'matches_local',alternateListing:'detail_date_observed'});
+ assert.deepEqual(result,{localCoverage:'listing_complete',sourceData:'matches_detail',sourceEmission:'matches_detail',sourceDocument:'matches_local',alternateListing:'detail_date_observed',alternateCoverage:'listing_not_complete_or_absent'});
  assert.deepEqual([target,row,month,raw,months],before);
  assert.ok(!JSON.stringify(result).includes(target.id));assert.ok(!JSON.stringify(result).includes(target.date));
  assert.equal(summarizeNarrativeProvenance({target,payload:{data:raw.data},row,month,comparison:'date_other_month_same_year'}).sourceEmission,'not_provided');
@@ -447,7 +447,7 @@ test('A06.2.4.3 valor indisponivel distingue lado, ausencia e falha de normaliza
  const target={id:'158459264222026NS000015',date:'2026-11-18',phase:2,cents:0,valueSource:'impactos_cgu'};
  const month={documents:[target],coverage:[{date:target.date,phase:2,complete:false,reason:'consulta_individual'}]};
  const run=(payload,row,local=target)=>summarizeNarrativeProvenance({target,payload,row,month:{...month,documents:[local]},comparison:'amount_unavailable'});
- assert.deepEqual(run({}, {...target,cents:null}),{localCoverage:'partial_individual_marker',amountSide:'remote_unavailable',remoteValue:'not_provided',localValueSource:'impactos_cgu'});
+ assert.deepEqual(run({}, {...target,cents:null}),{localCoverage:'partial_individual_marker',amountSide:'remote_unavailable',remoteValue:'not_provided',localValueSource:'impactos_cgu',remoteInputKind:'missing'});
  assert.equal(run({valor:'invalido'}, {...target,cents:null}).remoteValue,'not_normalized');
  assert.equal(run({valor:0},target,{...target,cents:null,valueSource:undefined}).amountSide,'local_unavailable');
  assert.equal(run({valor:null},{...target,cents:null},{...target,cents:null,valueSource:undefined}).amountSide,'both_unavailable');
